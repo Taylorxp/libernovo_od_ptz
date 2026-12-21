@@ -51,6 +51,15 @@ esp_err_t as5600_init(const as5600_config_t* config, as5600_t* encoder);
 esp_err_t as5600_read_raw_angle(as5600_t* encoder, uint16_t* raw_angle);
 
 /**
+ * @brief 读取 AS5600 状态寄存器（0x0B），用于诊断磁铁是否就位。
+ *
+ * @param[in] encoder 编码器实例。
+ * @param[out] status 状态字节：bit5 MD 检测到磁铁、bit4 ML 磁铁太弱、bit3 MH 磁铁太强。
+ * @return 成功返回 `ESP_OK`，未初始化或通信失败返回错误码。
+ */
+esp_err_t as5600_read_status(as5600_t* encoder, uint8_t* status);
+
+/**
  * @brief 将 12 位原始角度换算为 [0, 2*pi) 弧度的机械角度。
  *
  * @param[in] raw_angle 原始角度值，范围 0~4095。

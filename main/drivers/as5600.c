@@ -12,8 +12,9 @@
 
 static const char* TAG = "[as5600]";
 
-/* AS5600 角度寄存器起始地址与角度满量程。 */
+/* AS5600 角度寄存器起始地址、状态寄存器与角度满量程。 */
 enum {
+    AS5600_REG_STATUS = 0x0B,
     AS5600_REG_RAW_ANGLE_MSB = 0x0C,
     AS5600_RAW_ANGLE_MAX = 4096,
     AS5600_I2C_TIMEOUT_MS = 20,
@@ -62,7 +63,30 @@ esp_err_t as5600_init(const as5600_config_t* config, as5600_t* encoder) {
     encoder->is_initialized = true;
     APP_LOGI(TAG, "as5600 initialized, port=%d sda=%d scl=%d", config->i2c_port, config->sda_gpio,
              config->scl_gpio);
+    /* 读取磁铁状态寄存器，辅助定位编码器角度恒为 0 是否由磁铁缺失导致。 */
+    uint8_t status = 0U;
+    if (as5600_read_status(encoder, &status) == ESP_OK) {
+        APP_LOGI(TAG, "as5600 status=0x%02X md=%d ml=%d mh=%d", (unsigned)status,
+                 (int)((status >> 5) & 0x01U), (int)((status >> 4) & 0x01U), (int)((status >> 3) & 0x01U));
+    } else {
+        APP_LOGW(TAG, "as5600 status read failed, port=%d", config->i2c_port);
+    }
     return ESP_OK;
+}
+
+/* 读取 AS5600 状态寄存器（0x0B）。 */
+esp_err_t as5600_read_status(as5600_t* encoder, uint8_t* status) {
+    if ((encoder == NULL) || (status == NULL)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!encoder->is_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    const uint8_t register_address = AS5600_REG_STATUS;
+    return i2c_master_transmit_receive(encoder->device, &register_address, 1, status, 1,
+                                       AS5600_I2C_TIMEOUT_MS);
 }
 
 /* 通过 I2C 读取原始角度寄存器并拼接为 12 位无符号值。 */
