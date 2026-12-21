@@ -81,9 +81,10 @@ enum {
 #define FOC_DEFAULT_VEL_LOOP_KP             0.1f
 #define FOC_DEFAULT_VEL_LOOP_KI             5.0f
 #define FOC_DEFAULT_VEL_LOOP_KD             0.0f
-#define FOC_DEFAULT_ANGLE_LOOP_KP           20.0f
+/* 位置环增益实机标定：P=8、D=0.1 稳定无饱和（默认 P=20/D=0.5 会抖振）。 */
+#define FOC_DEFAULT_ANGLE_LOOP_KP           8.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KI           0.0f
-#define FOC_DEFAULT_ANGLE_LOOP_KD           0.5f
+#define FOC_DEFAULT_ANGLE_LOOP_KD           0.1f
 #define FOC_DEFAULT_VELOCITY_LPF_TC_S       0.01f
 #define FOC_DEFAULT_ALIGN_VOLTAGE_V         3.0f
 #define FOC_DEFAULT_AUTO_RUN_VELOCITY_RAD_S 5.0f
