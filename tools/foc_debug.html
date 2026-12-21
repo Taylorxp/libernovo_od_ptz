@@ -1,0 +1,1071 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simple FOC 串口调试台</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --ink-primary: #191919;
+    --ink-secondary: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;
+    --reference: #666666;
+    --good: #0aac23;
+    --warning: #fbb315;
+    --critical: #dc3c3d;
+    --neutral-dot: #9c9c9c;
+    --field-bg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --ink-primary: #efefef;
+      --ink-secondary: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --reference: #9c9c9c;
+      --field-bg: #202020;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink-primary: #efefef;
+    --ink-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #338ced;
+    --reference: #9c9c9c;
+    --field-bg: #202020;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    background: var(--page);
+    color: var(--ink-primary);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
+  h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; color: var(--ink-primary); }
+  .subtitle { color: var(--ink-secondary); margin: 0 0 14px; font-size: 12px; }
+  .layout { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+  }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar .spacer { flex: 1 1 auto; }
+  .status-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border);
+    font-size: 12px; color: var(--ink-primary); background: var(--page);
+  }
+  .status-badge .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--neutral-dot); }
+  .status-badge[data-state="run"] .dot { background: var(--good); }
+  .status-badge[data-state="align"] .dot { background: var(--warning); }
+  .status-badge[data-state="fault"] .dot { background: var(--critical); }
+  button {
+    font: inherit; padding: 7px 12px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--page); color: var(--ink-primary);
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--axis); }
+  button.primary { background: var(--series-1); border-color: var(--series-1); color: #ffffff; }
+  button.danger { color: var(--critical); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  input, select {
+    font: inherit; padding: 6px 8px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--field-bg); color: var(--ink-primary);
+    min-width: 0;
+  }
+  input[type="number"] { width: 82px; }
+  label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-secondary); font-size: 12px; }
+  .grid-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+  .field-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .field-row:last-child { margin-bottom: 0; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .tile .label { font-size: 12px; color: var(--ink-secondary); }
+  .tile .value { font-size: 20px; font-weight: 600; margin-top: 2px; }
+  .tile .unit { font-size: 12px; color: var(--ink-secondary); font-weight: 400; margin-left: 2px; }
+  .chart-card { padding-bottom: 8px; }
+  .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .chart-title { font-size: 14px; font-weight: 600; }
+  .chart-note { font-size: 12px; color: var(--ink-secondary); }
+  .chart-wrap { position: relative; width: 100%; }
+  canvas { display: block; width: 100%; outline: none; touch-action: none; }
+  canvas:focus-visible { box-shadow: 0 0 0 2px var(--series-1); border-radius: 6px; }
+  .tooltip {
+    position: absolute; pointer-events: none; display: none; z-index: 5;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 9px; font-size: 12px; min-width: 132px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  }
+  .tooltip .row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+  .tooltip .key { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-secondary); }
+  .tooltip .stroke { width: 12px; height: 2px; border-radius: 1px; display: inline-block; }
+  .tooltip .num { font-weight: 600; color: var(--ink-primary); font-variant-numeric: tabular-nums; }
+  details.table-view { margin-top: 6px; font-size: 12px; color: var(--ink-secondary); }
+  details.table-view summary { cursor: pointer; }
+  table { border-collapse: collapse; width: 100%; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--grid); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--ink-secondary); font-weight: 500; }
+  .log {
+    height: 150px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px;
+    background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 8px;
+    color: var(--ink-primary);
+  }
+  .log .tx { color: var(--series-1); }
+  .log .rx { color: var(--ink-secondary); }
+  .log .err { color: var(--critical); }
+  .hint { font-size: 12px; color: var(--ink-secondary); }
+  @media (max-width: 640px) {
+    body { padding: 10px; }
+    .tile .value { font-size: 17px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <div>
+    <h1>Simple FOC 串口调试台</h1>
+    <p class="subtitle">通过 Web Serial 连接 ESP32-S3 USB Serial/JTAG（需 Chrome / Edge，115200 波特率）。</p>
+  </div>
+
+  <section class="card">
+    <div class="toolbar">
+      <button id="btnConnect" class="primary">连接串口</button>
+      <button id="btnDisconnect" disabled>断开</button>
+      <label>当前电机
+        <select id="motorSelect">
+          <option value="1">电机 1</option>
+          <option value="2">电机 2</option>
+        </select>
+      </label>
+      <span class="spacer"></span>
+      <span id="connState" class="status-badge" data-state="offline"><span class="dot"></span><span id="connStateText">未连接</span></span>
+      <button id="btnTheme" title="切换浅色/深色">主题</button>
+    </div>
+    <p class="hint" id="serialHint" style="margin:10px 0 0;">点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。</p>
+  </section>
+
+  <section class="tiles">
+    <div class="tile"><div class="label">运行状态</div><div class="value" id="tileState">-</div></div>
+    <div class="tile"><div class="label">控制模式</div><div class="value" id="tileMode">-</div></div>
+    <div class="tile"><div class="label">角度</div><div class="value"><span id="tileAngle">-</span><span class="unit">rad</span></div></div>
+    <div class="tile"><div class="label">速度</div><div class="value"><span id="tileVel">-</span><span class="unit">rad/s</span></div></div>
+    <div class="tile"><div class="label">目标值</div><div class="value" id="tileTarget">-</div></div>
+    <div class="tile"><div class="label">Uq / Ud</div><div class="value"><span id="tileUq">-</span><span class="unit">/</span><span id="tileUd">-</span><span class="unit">V</span></div></div>
+    <div class="tile"><div class="label">驱动使能</div><div class="value" id="tileEn">-</div></div>
+  </section>
+
+  <section class="card">
+    <h2>运动控制（作用于当前电机）</h2>
+    <div class="field-row">
+      <label>模式
+        <select id="modeSelect">
+          <option value="VELOCITY">速度闭环</option>
+          <option value="POSITION">位置闭环</option>
+        </select>
+      </label>
+      <label>目标 <input id="targetInput" type="number" step="0.1" value="5"></label>
+      <button id="btnApplyMode" class="primary">设置模式与目标</button>
+      <button id="btnApplyTarget">仅更新目标</button>
+    </div>
+    <div class="field-row">
+      <button id="btnStop" class="danger">停止 STOP</button>
+      <button id="btnAlign">重新对齐 ALIGN</button>
+      <button id="btnGet">读取参数 GET</button>
+      <button id="btnStats">资源统计 STATS</button>
+    </div>
+  </section>
+
+  <section class="grid-controls">
+    <div class="card">
+      <h2>速度环 PID</h2>
+      <div class="field-row">
+        <label>P <input id="velKp" type="number" step="0.01" value="0.2"></label>
+        <label>I <input id="velKi" type="number" step="0.1" value="20"></label>
+        <label>D <input id="velKd" type="number" step="0.01" value="0"></label>
+      </div>
+      <div class="field-row"><button id="btnSetVelPid">下发速度环 PID</button></div>
+
+      <h2 style="margin-top:14px;">位置环 PID</h2>
+      <div class="field-row">
+        <label>P <input id="angKp" type="number" step="0.1" value="20"></label>
+        <label>I <input id="angKi" type="number" step="0.1" value="0"></label>
+        <label>D <input id="angKd" type="number" step="0.05" value="0.5"></label>
+      </div>
+      <div class="field-row"><button id="btnSetAngPid">下发位置环 PID</button></div>
+
+      <h2 style="margin-top:14px;">限幅与滤波</h2>
+      <div class="field-row">
+        <label>电压限幅 <input id="voltLimit" type="number" step="0.1" value="2"></label>
+        <label>速度限幅 <input id="velLimit" type="number" step="1" value="40"></label>
+      </div>
+      <div class="field-row">
+        <button id="btnSetLimit">下发限幅</button>
+        <label>LPF 时间常数 <input id="lpfTc" type="number" step="0.001" value="0.01"></label>
+        <button id="btnSetLpf">下发 LPF</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>电机与遥测配置</h2>
+      <div class="field-row">
+        <label>极对数 <input id="polePairs" type="number" step="1" min="1" max="64" value="7"></label>
+        <label>供电电压 <input id="supplyV" type="number" step="0.5" value="12"></label>
+      </div>
+      <div class="field-row">
+        <button id="btnSetMotor">下发电机参数</button>
+        <span class="hint">修改极对数会触发重新对齐</span>
+      </div>
+      <div class="field-row">
+        <label>遥测频率 <input id="telemHz" type="number" step="1" min="1" max="100" value="50"></label>
+        <button id="btnSetTelem">下发遥测频率</button>
+      </div>
+      <div class="field-row">
+        <button id="btnClearLog">清空日志</button>
+        <label><input id="chkShowTele" type="checkbox"> 日志显示 TELE 遥测行</label>
+      </div>
+      <p class="hint">参数以固件返回的 OK 应答为准；若被固件拒绝会在日志中显示 ERR。</p>
+    </div>
+  </section>
+
+  <section class="card chart-card">
+    <div class="chart-head">
+      <div class="chart-title">速度跟踪（rad/s）</div>
+      <div class="chart-note">实线：实测速度 · 虚线：目标速度</div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="velCanvas" tabindex="0" aria-label="速度跟踪曲线"></canvas>
+      <div class="tooltip" id="velTooltip"></div>
+    </div>
+    <details class="table-view">
+      <summary>速度数据表（最近样本）</summary>
+      <table>
+        <thead><tr><th>时间 (s)</th><th>速度 (rad/s)</th><th>目标 (rad/s)</th></tr></thead>
+        <tbody id="velTableBody"></tbody>
+      </table>
+    </details>
+  </section>
+
+  <section class="card chart-card">
+    <div class="chart-head">
+      <div class="chart-title">位置跟踪（rad）</div>
+      <div class="chart-note">实线：实测角度 · 虚线：目标角度</div>
+    </div>
+    <div class="chart-wrap">
+      <canvas id="posCanvas" tabindex="0" aria-label="位置跟踪曲线"></canvas>
+      <div class="tooltip" id="posTooltip"></div>
+    </div>
+    <details class="table-view">
+      <summary>位置数据表（最近样本）</summary>
+      <table>
+        <thead><tr><th>时间 (s)</th><th>角度 (rad)</th><th>目标 (rad)</th></tr></thead>
+        <tbody id="posTableBody"></tbody>
+      </table>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>串口日志</h2>
+    <div id="logBox" class="log" aria-live="off"></div>
+  </section>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* 采样窗口上限：50 Hz 下约 600 点即 12 秒滚动窗口。 */
+  const MAX_SAMPLES = 600;
+  /* 图表边距与时间轴跨度（秒）。 */
+  const CHART_MARGIN = { left: 52, right: 18, top: 16, bottom: 26 };
+  const WINDOW_SECONDS = 12;
+  const TABLE_ROWS = 16;
+
+  const state = {
+    port: null,
+    reader: null,
+    writer: null,
+    readLoopActive: false,
+    rxBuffer: '',
+    connected: false,
+    /** 当前在页面显示与控制的电机编号（1 或 2）。 */
+    selectedMotor: 1,
+    /** 每台电机独立的滚动样本数组，按电机编号索引。 */
+    samplesByMotor: { 1: [], 2: [] },
+    /** 每个图表独立的悬停索引（-1 表示未悬停）。 */
+    hover: { vel: -1, pos: -1 },
+  };
+
+  /** 返回当前选中电机的样本数组。 */
+  function currentSamples() {
+    return state.samplesByMotor[state.selectedMotor];
+  }
+
+  const els = {
+    btnConnect: document.getElementById('btnConnect'),
+    btnDisconnect: document.getElementById('btnDisconnect'),
+    connState: document.getElementById('connState'),
+    connStateText: document.getElementById('connStateText'),
+    btnTheme: document.getElementById('btnTheme'),
+    serialHint: document.getElementById('serialHint'),
+    motorSelect: document.getElementById('motorSelect'),
+    tileState: document.getElementById('tileState'),
+    tileMode: document.getElementById('tileMode'),
+    tileAngle: document.getElementById('tileAngle'),
+    tileVel: document.getElementById('tileVel'),
+    tileTarget: document.getElementById('tileTarget'),
+    tileUq: document.getElementById('tileUq'),
+    tileUd: document.getElementById('tileUd'),
+    tileEn: document.getElementById('tileEn'),
+    logBox: document.getElementById('logBox'),
+    velCanvas: document.getElementById('velCanvas'),
+    posCanvas: document.getElementById('posCanvas'),
+    velTooltip: document.getElementById('velTooltip'),
+    posTooltip: document.getElementById('posTooltip'),
+    velTableBody: document.getElementById('velTableBody'),
+    posTableBody: document.getElementById('posTableBody'),
+    chkShowTele: document.getElementById('chkShowTele'),
+  };
+
+  /* 读取 CSS 变量，保证 Canvas 颜色随浅色/深色主题变化。 */
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function logLine(text, kind) {
+    const div = document.createElement('div');
+    div.className = kind;
+    div.textContent = text;
+    els.logBox.appendChild(div);
+    while (els.logBox.childElementCount > 300) {
+      els.logBox.removeChild(els.logBox.firstElementChild);
+    }
+    els.logBox.scrollTop = els.logBox.scrollHeight;
+  }
+
+  function setConnected(connected) {
+    state.connected = connected;
+    els.btnConnect.disabled = connected;
+    els.btnDisconnect.disabled = !connected;
+    els.connState.dataset.state = connected ? 'run' : 'offline';
+    els.connStateText.textContent = connected ? '已连接' : '未连接';
+    els.serialHint.textContent = connected
+      ? '已连接 USB Serial/JTAG，固件会自动开始上电对齐并持续输出遥测。'
+      : '点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。';
+  }
+
+  async function sendCommand(cmd) {
+    if (!state.writer) {
+      logLine('未连接，无法发送：' + cmd, 'err');
+      return;
+    }
+    try {
+      await state.writer.write(new TextEncoder().encode(cmd + '\n'));
+      logLine('> ' + cmd, 'tx');
+    } catch (err) {
+      logLine('发送失败：' + err.message, 'err');
+    }
+  }
+
+  async function connect() {
+    if (!('serial' in navigator)) {
+      els.serialHint.textContent = '当前浏览器不支持 Web Serial，请使用 Chrome 或 Edge。';
+      return;
+    }
+    try {
+      const port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      state.port = port;
+      state.writer = port.writable.getWriter();
+      state.reader = port.readable.getReader();
+      state.readLoopActive = true;
+      state.rxBuffer = '';
+      setConnected(true);
+      logLine('[已打开串口]', 'rx');
+      readLoop();
+      await sendCommand('TELEM 50');
+      await sendCommand('STATS');
+    } catch (err) {
+      logLine('连接失败：' + err.message, 'err');
+      setConnected(false);
+    }
+  }
+
+  async function disconnect() {
+    if (!state.port) {
+      return;
+    }
+    state.readLoopActive = false;
+    try {
+      if (state.reader) {
+        await state.reader.cancel();
+      }
+    } catch (err) { /* 忽略取消读取错误 */ }
+    try {
+      state.reader.releaseLock();
+    } catch (err) { /* 忽略释放锁错误 */ }
+    state.reader = null;
+    try {
+      state.writer.releaseLock();
+    } catch (err) { /* 忽略释放锁错误 */ }
+    state.writer = null;
+    try {
+      await state.port.close();
+    } catch (err) { /* 忽略关闭错误 */ }
+    state.port = null;
+    setConnected(false);
+    logLine('[已断开串口]', 'rx');
+  }
+
+  async function readLoop() {
+    const decoder = new TextDecoder();
+    while (state.readLoopActive && state.reader) {
+      try {
+        const { value, done } = await state.reader.read();
+        if (done) {
+          break;
+        }
+        state.rxBuffer += decoder.decode(value, { stream: true });
+        let newlineIndex = state.rxBuffer.indexOf('\n');
+        while (newlineIndex >= 0) {
+          const line = state.rxBuffer.slice(0, newlineIndex).replace(/\r$/, '');
+          state.rxBuffer = state.rxBuffer.slice(newlineIndex + 1);
+          if (line.length > 0) {
+            handleLine(line);
+          }
+          newlineIndex = state.rxBuffer.indexOf('\n');
+        }
+      } catch (err) {
+        if (state.readLoopActive) {
+          logLine('读取异常：' + err.message, 'err');
+        }
+        break;
+      }
+    }
+  }
+
+  /* 解析 TELE 行中的 key=value 字段。 */
+  function parseTelemetry(line) {
+    const fields = {};
+    const parts = line.split(/\s+/);
+    for (let i = 1; i < parts.length; i += 1) {
+      const eq = parts[i].indexOf('=');
+      if (eq > 0) {
+        fields[parts[i].slice(0, eq)] = parts[i].slice(eq + 1);
+      }
+    }
+    const sample = {
+      id: Number(fields.id),
+      t: Number(fields.t),
+      mode: fields.mode,
+      state: fields.state,
+      ang: Number(fields.ang),
+      vel: Number(fields.vel),
+      tgt: Number(fields.tgt),
+      uq: Number(fields.uq),
+      ud: Number(fields.ud),
+      en: Number(fields.en),
+    };
+    if (![sample.id, sample.t, sample.ang, sample.vel, sample.tgt, sample.uq, sample.ud].every(Number.isFinite)) {
+      return null;
+    }
+    /* tgt 语义随模式变化，按模式拆分为速度目标与位置目标，避免另一张图误用目标值。 */
+    sample.velTgt = sample.mode === 'v' ? sample.tgt : null;
+    sample.posTgt = sample.mode === 'p' ? sample.tgt : null;
+    return sample;
+  }
+
+  const STATE_TEXT = { idle: '空闲 IDLE', align: '对齐中 ALIGN', run: '运行 RUN', fault: '故障 FAULT' };
+  const MODE_TEXT = { v: '速度 VEL', p: '位置 POS' };
+
+  function updateTiles(sample) {
+    els.tileState.textContent = STATE_TEXT[sample.state] || sample.state;
+    els.tileMode.textContent = MODE_TEXT[sample.mode] || sample.mode;
+    els.tileAngle.textContent = sample.ang.toFixed(3);
+    els.tileVel.textContent = sample.vel.toFixed(3);
+    els.tileTarget.textContent = sample.tgt.toFixed(3);
+    els.tileUq.textContent = sample.uq.toFixed(3);
+    els.tileUd.textContent = sample.ud.toFixed(3);
+    els.tileEn.textContent = sample.en ? 'ON' : 'OFF';
+    if (state.connected) {
+      els.connState.dataset.state = sample.state;
+    }
+  }
+
+  function handleLine(line) {
+    /* 遥测行只做曲线更新，默认不写入日志，避免刷屏。 */
+    if (line.startsWith('TELE ')) {
+      const sample = parseTelemetry(line);
+      if (sample) {
+        const motorSamples = state.samplesByMotor[sample.id];
+        if (motorSamples) {
+          motorSamples.push(sample);
+          while (motorSamples.length > MAX_SAMPLES) {
+            motorSamples.shift();
+          }
+        }
+        if (sample.id === state.selectedMotor) {
+          updateTiles(sample);
+        }
+        if (els.chkShowTele.checked) {
+          logLine('< ' + line, 'rx');
+        }
+      }
+      return;
+    }
+    if (line.startsWith('OK ') || line.startsWith('ERR ')) {
+      logLine('< ' + line, line.startsWith('ERR ') ? 'err' : 'rx');
+      if (line.startsWith('OK PARAMS ')) {
+        fillParamInputs(line);
+      } else if (line.startsWith('OK M1 PARAMS ')) {
+        fillParamInputs(line);
+      } else if (line.startsWith('OK M2 PARAMS ')) {
+        fillParamInputs(line);
+      }
+      return;
+    }
+    /* 其他日志行仅在连接后保留简短输出，不参与遥测解析。 */
+    logLine('< ' + line, 'rx');
+  }
+
+  /* 将 GET 返回的参数回填到输入控件；仅当应答电机与当前选中电机一致时回填。 */
+  function fillParamInputs(line) {
+    let body = line;
+    const match = line.match(/^OK M(\d+) PARAMS (.*)$/);
+    if (match) {
+      if (Number(match[1]) !== state.selectedMotor) {
+        return;
+      }
+      body = 'OK PARAMS ' + match[2];
+    }
+    const fields = {};
+    body.split(/\s+/).slice(2).forEach((part) => {
+      const eq = part.indexOf('=');
+      if (eq > 0) {
+        fields[part.slice(0, eq)] = part.slice(eq + 1);
+      }
+    });
+    const mapping = [
+      ['polePairs', 'pole_pairs'], ['supplyV', 'supply'], ['voltLimit', 'vlim'],
+      ['velLimit', 'vel_lim'], ['velKp', 'vp'], ['velKi', 'vi'], ['velKd', 'vd'],
+      ['angKp', 'ap'], ['angKi', 'ai'], ['angKd', 'ad'], ['lpfTc', 'lpf'], ['telemHz', 'telem_hz'],
+    ];
+    mapping.forEach(([id, key]) => {
+      const el = document.getElementById(id);
+      if (el && key in fields && Number.isFinite(Number(fields[key]))) {
+        el.value = fields[key];
+      }
+    });
+  }
+
+  /* 计算合适的 Y 轴刻度与范围。 */
+  function computeYRange(values, minSpan) {
+    let min = Math.min(...values);
+    let max = Math.max(...values);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      min = -1;
+      max = 1;
+    }
+    if (max - min < minSpan) {
+      const mid = (max + min) / 2;
+      min = mid - minSpan / 2;
+      max = mid + minSpan / 2;
+    }
+    const pad = (max - min) * 0.12;
+    min -= pad;
+    max += pad;
+    const span = max - min;
+    const rawStep = span / 4;
+    const mag = Math.pow(10, Math.floor(Math.log10(rawStep || 1)));
+    const norm = rawStep / mag;
+    let step;
+    if (norm <= 1) { step = 1 * mag; }
+    else if (norm <= 2) { step = 2 * mag; }
+    else if (norm <= 5) { step = 5 * mag; }
+    else { step = 10 * mag; }
+    const niceMin = Math.floor(min / step) * step;
+    const niceMax = Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
+      ticks.push(Number(v.toFixed(6)));
+    }
+    return { min: niceMin, max: niceMax, ticks };
+  }
+
+  function formatTick(value, step) {
+    const decimals = step < 1 ? Math.min(3, Math.ceil(-Math.log10(step))) : 0;
+    return value.toFixed(decimals);
+  }
+
+  /* 绘制一张折线图：实测实线 + 目标虚线，悬停十字线与提示框。 */
+  function drawChart(canvas, tooltip, config) {
+    const dpr = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight || 220;
+    if (width <= 0) {
+      return;
+    }
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const samples = currentSamples();
+    const plot = {
+      x: CHART_MARGIN.left,
+      y: CHART_MARGIN.top,
+      w: width - CHART_MARGIN.left - CHART_MARGIN.right,
+      h: height - CHART_MARGIN.top - CHART_MARGIN.bottom,
+    };
+    if (plot.w <= 20 || plot.h <= 20) {
+      return;
+    }
+
+    const surface = cssVar('--surface');
+    const inkPrimary = cssVar('--ink-primary');
+    const inkSecondary = cssVar('--ink-secondary');
+    const grid = cssVar('--grid');
+    const axis = cssVar('--axis');
+    const seriesColor = cssVar('--series-1');
+    const referenceColor = cssVar('--reference');
+
+    if (samples.length === 0) {
+      ctx.fillStyle = inkSecondary;
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('等待遥测数据（连接串口后自动刷新）', width / 2, height / 2);
+      return;
+    }
+
+    const tEnd = samples[samples.length - 1].t;
+    const tStart = tEnd - WINDOW_SECONDS * 1000;
+    const windowSamples = samples.filter((s) => s.t >= tStart);
+    const values = [];
+    windowSamples.forEach((s) => {
+      values.push(s[config.valueKey]);
+      if (s[config.targetKey] !== null) {
+        values.push(s[config.targetKey]);
+      }
+    });
+    const yRange = computeYRange(values, config.minSpan);
+
+    const xOf = (t) => plot.x + ((t - tStart) / (WINDOW_SECONDS * 1000)) * plot.w;
+    const yOf = (v) => plot.y + plot.h - ((v - yRange.min) / (yRange.max - yRange.min)) * plot.h;
+
+    /* 水平网格线与 Y 轴刻度，采用细实线。 */
+    ctx.lineWidth = 1;
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < yRange.ticks.length; i += 1) {
+      const tickValue = yRange.ticks[i];
+      const y = Math.round(yOf(tickValue)) + 0.5;
+      if (y < plot.y - 1 || y > plot.y + plot.h + 1) {
+        continue;
+      }
+      ctx.strokeStyle = grid;
+      ctx.beginPath();
+      ctx.moveTo(plot.x, y);
+      ctx.lineTo(plot.x + plot.w, y);
+      ctx.stroke();
+      ctx.fillStyle = inkSecondary;
+      const step = yRange.ticks.length > 1 ? yRange.ticks[1] - yRange.ticks[0] : 1;
+      ctx.fillText(formatTick(tickValue, step), plot.x - 8, y);
+    }
+
+    /* X 轴底线与秒刻度。 */
+    const baseY = Math.round(plot.y + plot.h) + 0.5;
+    ctx.strokeStyle = axis;
+    ctx.beginPath();
+    ctx.moveTo(plot.x, baseY);
+    ctx.lineTo(plot.x + plot.w, baseY);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = inkSecondary;
+    const xTickStep = 2;
+    for (let offset = 0; offset <= WINDOW_SECONDS; offset += xTickStep) {
+      const x = plot.x + (offset / WINDOW_SECONDS) * plot.w;
+      ctx.fillText((offset - WINDOW_SECONDS).toFixed(0) + 's', x, baseY + 6);
+    }
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(plot.x, plot.y, plot.w, plot.h);
+    ctx.clip();
+
+    /* 目标值虚线：使用次级墨色，与实测曲线区分；模式切换处断开。 */
+    ctx.strokeStyle = referenceColor;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    let hasTargetPoint = false;
+    windowSamples.forEach((s) => {
+      const target = s[config.targetKey];
+      if (target === null) {
+        hasTargetPoint = false;
+        return;
+      }
+      const x = xOf(s.t);
+      const y = yOf(target);
+      if (!hasTargetPoint) {
+        ctx.moveTo(x, y);
+        hasTargetPoint = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    /* 实测值实线：2px 圆角连接。 */
+    ctx.strokeStyle = seriesColor;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    windowSamples.forEach((s, index) => {
+      const x = xOf(s.t);
+      const y = yOf(s[config.valueKey]);
+      if (index === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+    });
+    ctx.stroke();
+    ctx.restore();
+
+    /* 末端直接标注当前值，文本使用主墨色。 */
+    const last = windowSamples[windowSamples.length - 1];
+    const endX = xOf(last.t);
+    const endY = yOf(last[config.valueKey]);
+    ctx.fillStyle = surface;
+    ctx.beginPath();
+    ctx.arc(endX, endY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = seriesColor;
+    ctx.beginPath();
+    ctx.arc(endX, endY, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = inkPrimary;
+    ctx.font = '600 12px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(last[config.valueKey].toFixed(2), endX - 8, Math.max(plot.y + 10, endY - 6));
+    const lastTarget = last[config.targetKey];
+    if (lastTarget !== null) {
+      ctx.fillStyle = inkSecondary;
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.fillText('目标 ' + lastTarget.toFixed(2), endX - 8, Math.min(plot.y + plot.h - 2, endY + 16));
+    }
+
+    /* 悬停十字线与提示框。 */
+    const hoverIndex = state.hover[config.key];
+    if (hoverIndex >= 0 && hoverIndex < windowSamples.length) {
+      const hoverSample = windowSamples[hoverIndex];
+      const hx = Math.round(xOf(hoverSample.t)) + 0.5;
+      ctx.strokeStyle = inkSecondary;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, plot.y);
+      ctx.lineTo(hx, plot.y + plot.h);
+      ctx.stroke();
+
+      tooltip.style.display = 'block';
+      tooltip.replaceChildren();
+      const rows = [
+        { name: config.valueLabel, color: seriesColor, value: hoverSample[config.valueKey] },
+        { name: config.targetLabel, color: referenceColor, value: hoverSample[config.targetKey] },
+      ];
+      const timeRow = document.createElement('div');
+      timeRow.className = 'row';
+      const timeKey = document.createElement('span');
+      timeKey.className = 'key';
+      timeKey.textContent = '时间';
+      const timeVal = document.createElement('span');
+      timeVal.className = 'num';
+      timeVal.textContent = ((hoverSample.t - tEnd) / 1000).toFixed(2) + ' s';
+      timeRow.append(timeKey, timeVal);
+      tooltip.appendChild(timeRow);
+      rows.forEach((row) => {
+        if (row.value === null) {
+          return;
+        }
+        const rowEl = document.createElement('div');
+        rowEl.className = 'row';
+        const keyEl = document.createElement('span');
+        keyEl.className = 'key';
+        const strokeEl = document.createElement('span');
+        strokeEl.className = 'stroke';
+        strokeEl.style.background = row.color;
+        keyEl.append(strokeEl, document.createTextNode(row.name));
+        const valEl = document.createElement('span');
+        valEl.className = 'num';
+        valEl.textContent = row.value.toFixed(3);
+        rowEl.append(keyEl, valEl);
+        tooltip.appendChild(rowEl);
+      });
+      const tipWidth = tooltip.offsetWidth || 140;
+      const tipLeft = hx + 12 + tipWidth > width ? hx - tipWidth - 12 : hx + 12;
+      tooltip.style.left = Math.max(4, tipLeft) + 'px';
+      tooltip.style.top = Math.max(4, plot.y + 8) + 'px';
+    } else {
+      tooltip.style.display = 'none';
+    }
+  }
+
+  function updateTable(tableBody, valueKey, targetKey) {
+    const samples = currentSamples();
+    const recent = samples.slice(-TABLE_ROWS);
+    tableBody.replaceChildren();
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const s = recent[i];
+      const tr = document.createElement('tr');
+      const target = s[targetKey];
+      const values = [
+        ((s.t - samples[samples.length - 1].t) / 1000).toFixed(2),
+        s[valueKey].toFixed(3),
+        target === null ? '-' : target.toFixed(3),
+      ];
+      values.forEach((text) => {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.appendChild(td);
+      });
+      tableBody.appendChild(tr);
+    }
+  }
+
+  /* 绑定画布悬停与键盘浏览事件，更新悬停索引。 */
+  function bindChartInteraction(canvas, tooltip, config) {
+    const updateFromX = (clientX) => {
+      const samples = currentSamples();
+      if (samples.length === 0) {
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const x = clientX - rect.left;
+      const tEnd = samples[samples.length - 1].t;
+      const tStart = tEnd - WINDOW_SECONDS * 1000;
+      const plotX = CHART_MARGIN.left;
+      const plotW = rect.width - CHART_MARGIN.left - CHART_MARGIN.right;
+      if (x < plotX || x > plotX + plotW) {
+        state.hover[config.key] = -1;
+        return;
+      }
+      const targetT = tStart + ((x - plotX) / plotW) * WINDOW_SECONDS * 1000;
+      const windowSamples = samples.filter((s) => s.t >= tStart);
+      let nearest = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < windowSamples.length; i += 1) {
+        const dist = Math.abs(windowSamples[i].t - targetT);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = i;
+        }
+      }
+      state.hover[config.key] = nearest;
+    };
+
+    canvas.addEventListener('pointermove', (event) => {
+      updateFromX(event.clientX);
+      renderAll();
+    });
+    canvas.addEventListener('pointerleave', () => {
+      state.hover[config.key] = -1;
+      renderAll();
+    });
+    canvas.addEventListener('blur', () => {
+      state.hover[config.key] = -1;
+      renderAll();
+    });
+    canvas.addEventListener('keydown', (event) => {
+      const samples = currentSamples();
+      if (samples.length === 0) {
+        return;
+      }
+      const tEnd = samples[samples.length - 1].t;
+      const tStart = tEnd - WINDOW_SECONDS * 1000;
+      const count = samples.filter((s) => s.t >= tStart).length;
+      if (count === 0) {
+        return;
+      }
+      let idx = state.hover[config.key];
+      if (event.key === 'ArrowLeft') {
+        idx = idx <= 0 ? 0 : idx - 1;
+      } else if (event.key === 'ArrowRight') {
+        idx = idx < 0 ? count - 1 : Math.min(count - 1, idx + 1);
+      } else if (event.key === 'Home') {
+        idx = 0;
+      } else if (event.key === 'End') {
+        idx = count - 1;
+      } else if (event.key === 'Escape') {
+        state.hover[config.key] = -1;
+        renderAll();
+        return;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      state.hover[config.key] = idx;
+      renderAll();
+    });
+  }
+
+  const velConfig = {
+    key: 'vel', valueKey: 'vel', targetKey: 'velTgt',
+    valueLabel: '实测速度', targetLabel: '目标速度', minSpan: 2,
+  };
+  const posConfig = {
+    key: 'pos', valueKey: 'ang', targetKey: 'posTgt',
+    valueLabel: '实测角度', targetLabel: '目标角度', minSpan: 1,
+  };
+
+  function renderCharts() {
+    drawChart(els.velCanvas, els.velTooltip, velConfig);
+    drawChart(els.posCanvas, els.posTooltip, posConfig);
+  }
+
+  let tableTick = 0;
+  function renderAll() {
+    renderCharts();
+  }
+
+  /* 按固定节拍刷新图表，避免每条遥测都重绘。 */
+  setInterval(() => {
+    renderAll();
+    tableTick += 1;
+    if (tableTick % 10 === 0) {
+      updateTable(els.velTableBody, 'vel', 'velTgt');
+      updateTable(els.posTableBody, 'ang', 'posTgt');
+    }
+  }, 50);
+
+  /** 生成带当前电机前缀的命令文本。 */
+  function motorCommand(text) {
+    return `M${state.selectedMotor} ${text}`;
+  }
+
+  /** 清空当前电机的遥测样本、悬停状态和卡片显示。 */
+  function resetMotorView() {
+    state.hover.vel = -1;
+    state.hover.pos = -1;
+    els.tileState.textContent = '-';
+    els.tileMode.textContent = '-';
+    els.tileAngle.textContent = '-';
+    els.tileVel.textContent = '-';
+    els.tileTarget.textContent = '-';
+    els.tileUq.textContent = '-';
+    els.tileUd.textContent = '-';
+    els.tileEn.textContent = '-';
+    els.connState.dataset.state = state.connected ? 'run' : 'offline';
+    renderAll();
+  }
+
+  /* 绑定按钮事件。 */
+  function bindButtons() {
+    els.btnConnect.addEventListener('click', connect);
+    els.btnDisconnect.addEventListener('click', disconnect);
+    els.btnTheme.addEventListener('click', () => {
+      const root = document.documentElement;
+      const isDark = root.dataset.theme === 'dark' ||
+        (!root.dataset.theme && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      root.dataset.theme = isDark ? 'light' : 'dark';
+      renderAll();
+    });
+    els.motorSelect.addEventListener('change', (event) => {
+      state.selectedMotor = Number(event.target.value);
+      resetMotorView();
+      if (state.connected) {
+        sendCommand(motorCommand('GET'));
+      }
+    });
+
+    document.getElementById('btnApplyMode').addEventListener('click', () => {
+      const mode = document.getElementById('modeSelect').value;
+      const target = document.getElementById('targetInput').value;
+      sendCommand(motorCommand(`MODE ${mode} ${target}`));
+    });
+    document.getElementById('btnApplyTarget').addEventListener('click', () => {
+      const target = document.getElementById('targetInput').value;
+      sendCommand(motorCommand(`TARGET ${target}`));
+    });
+    document.getElementById('btnStop').addEventListener('click', () => sendCommand(motorCommand('STOP')));
+    document.getElementById('btnAlign').addEventListener('click', () => sendCommand(motorCommand('ALIGN')));
+    document.getElementById('btnGet').addEventListener('click', () => sendCommand(motorCommand('GET')));
+    document.getElementById('btnStats').addEventListener('click', () => sendCommand('STATS'));
+
+    document.getElementById('btnSetVelPid').addEventListener('click', () => {
+      sendCommand(motorCommand(`PID VEL ${document.getElementById('velKp').value} ${document.getElementById('velKi').value} ${document.getElementById('velKd').value}`));
+    });
+    document.getElementById('btnSetAngPid').addEventListener('click', () => {
+      sendCommand(motorCommand(`PID ANG ${document.getElementById('angKp').value} ${document.getElementById('angKi').value} ${document.getElementById('angKd').value}`));
+    });
+    document.getElementById('btnSetLimit').addEventListener('click', () => {
+      sendCommand(motorCommand(`LIMIT ${document.getElementById('voltLimit').value} ${document.getElementById('velLimit').value}`));
+    });
+    document.getElementById('btnSetLpf').addEventListener('click', () => {
+      sendCommand(motorCommand(`LPF ${document.getElementById('lpfTc').value}`));
+    });
+    document.getElementById('btnSetMotor').addEventListener('click', () => {
+      sendCommand(motorCommand(`MOTOR ${document.getElementById('polePairs').value} ${document.getElementById('supplyV').value}`));
+    });
+    document.getElementById('btnSetTelem').addEventListener('click', () => {
+      sendCommand(`TELEM ${document.getElementById('telemHz').value}`);
+    });
+    document.getElementById('btnClearLog').addEventListener('click', () => {
+      els.logBox.replaceChildren();
+    });
+    document.getElementById('modeSelect').addEventListener('change', (event) => {
+      const targetInput = document.getElementById('targetInput');
+      /* 切换模式时给出合理默认目标，避免把速度目标误用作位置目标。 */
+      if (event.target.value === 'POSITION') {
+        targetInput.value = '0';
+        targetInput.step = '0.1';
+      } else {
+        targetInput.value = '5';
+        targetInput.step = '0.1';
+      }
+    });
+  }
+
+  /* 初始化画布高度并监听尺寸变化。 */
+  function setupCanvases() {
+    [els.velCanvas, els.posCanvas].forEach((canvas) => {
+      canvas.style.height = '220px';
+    });
+    bindChartInteraction(els.velCanvas, els.velTooltip, velConfig);
+    bindChartInteraction(els.posCanvas, els.posTooltip, posConfig);
+    window.addEventListener('resize', () => renderAll());
+  }
+
+  setupCanvases();
+  bindButtons();
+  renderAll();
+})();
+</script>
+</body>
+</html>

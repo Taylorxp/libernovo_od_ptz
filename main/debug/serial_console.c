@@ -1,0 +1,569 @@
+/**
+ * @file serial_console.c
+ * @brief 串口调试控制台实现：双电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
+ *
+ * 行协议：
+ * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 或 `M2` 开头：
+ *   `M1 MODE VELOCITY <rad/s>`、`M2 MODE POSITION <rad>`、`M1 TARGET <v>`、`M1 STOP`、`M1 ALIGN`、
+ *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel>`、`M1 LPF <tc>`、
+ *   `M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
+ * - 全局命令：`TELEM <hz>`、`STATS`、`HELP`。
+ * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
+ */
+
+#include "serial_console.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+
+#include "app_log.h"
+#include "foc_config.h"
+#include "foc_motor.h"
+
+static const char* TAG = "[serial_console]";
+
+/* 控制台任务周期：10 ms 轮询收发与遥测节拍。 */
+enum {
+    SERIAL_CONSOLE_POLL_MS = 10,
+    SERIAL_CONSOLE_STATS_PERIOD_MS = 5000,
+    SERIAL_CONSOLE_MAX_ARGS = 8,
+    SERIAL_CONSOLE_FORMAT_BUFFER_BYTES = 256,
+};
+
+/* 行缓冲与命令解析状态。 */
+typedef struct {
+    char line[FOC_CONSOLE_LINE_MAX_BYTES];
+    size_t length;
+    bool is_overflow;
+} serial_line_buffer_t;
+
+static TaskHandle_t s_console_task;
+static serial_line_buffer_t s_line_buffer;
+static uint32_t s_telemetry_hz = FOC_DEFAULT_TELEMETRY_HZ;
+static char s_format_buffer[SERIAL_CONSOLE_FORMAT_BUFFER_BYTES];
+/* 日志与命令回复共用的发送互斥锁，保证整行输出不交错。 */
+static SemaphoreHandle_t s_tx_mutex;
+/* 日志钩子使用的静态格式化缓冲区，仅持锁期间使用。 */
+static char s_log_buffer[SERIAL_CONSOLE_FORMAT_BUFFER_BYTES];
+
+/* 通过 USB Serial/JTAG 驱动发送一行文本，持锁保证整行原子输出。 */
+static void prv_write_line(const char* text) {
+    if (text == NULL) {
+        return;
+    }
+
+    const size_t length = strlen(text);
+    if (s_tx_mutex != NULL) {
+        (void)xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+    }
+    /* 阻塞等待短暂超时，避免无主机时卡死控制台任务。 */
+    (void)usb_serial_jtag_write_bytes(text, length, pdMS_TO_TICKS(20));
+    if (s_tx_mutex != NULL) {
+        xSemaphoreGive(s_tx_mutex);
+    }
+}
+
+/* 日志输出钩子：将 ESP_LOG 格式化后的整行内容走同一发送通道，避免与遥测行交错。 */
+static int prv_log_vprintf(const char* format, va_list args) {
+    if (s_tx_mutex == NULL) {
+        return vprintf(format, args);
+    }
+
+    (void)xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+    const int written = vsnprintf(s_log_buffer, sizeof(s_log_buffer), format, args);
+    if (written > 0) {
+        const size_t length = ((size_t)written < sizeof(s_log_buffer)) ? (size_t)written
+                                                                       : (sizeof(s_log_buffer) - 1U);
+        (void)usb_serial_jtag_write_bytes(s_log_buffer, length, pdMS_TO_TICKS(20));
+    }
+    xSemaphoreGive(s_tx_mutex);
+    return written;
+}
+
+/* 使用受限缓冲区格式化回复行并发送，超长时截断保护。 */
+static void prv_reply(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int written = vsnprintf(s_format_buffer, sizeof(s_format_buffer), format, args);
+    va_end(args);
+    if (written < 0) {
+        return;
+    }
+
+    s_format_buffer[sizeof(s_format_buffer) - 1U] = '\0';
+    prv_write_line(s_format_buffer);
+}
+
+/* 将外部传入的 M1/M2 前缀解析为内部电机编号（0/1）；格式非法返回 false。 */
+static bool prv_parse_motor_prefix(const char* text, uint8_t* motor_id) {
+    if ((text == NULL) || (motor_id == NULL) || (text[0] != 'M') || (text[1] == '\0') ||
+        (text[2] != '\0')) {
+        return false;
+    }
+
+    if ((text[1] < '1') || (text[1] > (char)('0' + FOC_MOTOR_COUNT))) {
+        return false;
+    }
+
+    *motor_id = (uint8_t)(text[1] - '1');
+    return true;
+}
+
+/* 解析浮点数，必须完整消耗字符串且为有限值。 */
+static bool prv_parse_float(const char* text, float* value) {
+    if ((text == NULL) || (value == NULL)) {
+        return false;
+    }
+
+    char* end = NULL;
+    const float parsed = strtof(text, &end);
+    if ((end == text) || (*end != '\0') || !isfinite(parsed)) {
+        return false;
+    }
+
+    *value = parsed;
+    return true;
+}
+
+/* 解析无符号整数，必须完整消耗字符串。 */
+static bool prv_parse_u32(const char* text, uint32_t* value) {
+    if ((text == NULL) || (value == NULL)) {
+        return false;
+    }
+
+    char* end = NULL;
+    const unsigned long parsed = strtoul(text, &end, 10);
+    if ((end == text) || (*end != '\0')) {
+        return false;
+    }
+
+    *value = (uint32_t)parsed;
+    return true;
+}
+
+/* 输出指定电机的参数摘要行，供 GET 与连接后初始同步使用。 */
+static void prv_reply_params(uint8_t motor_id) {
+    foc_params_t params;
+    foc_motor_get_params(motor_id, &params);
+    prv_reply("OK M%u PARAMS pole_pairs=%u supply=%.3f vlim=%.3f vel_lim=%.3f align=%.3f lpf=%.4f "
+              "vp=%.4f vi=%.4f vd=%.4f ap=%.4f ai=%.4f ad=%.4f telem_hz=%u\r\n",
+              (unsigned)(motor_id + 1U), (unsigned)params.pole_pairs, (double)params.supply_voltage_v,
+              (double)params.voltage_limit_v, (double)params.velocity_limit_rad_s,
+              (double)params.align_voltage_v, (double)params.velocity_lpf_tc_s, (double)params.velocity_kp,
+              (double)params.velocity_ki, (double)params.velocity_kd, (double)params.angle_kp,
+              (double)params.angle_ki, (double)params.angle_kd, (unsigned)s_telemetry_hz);
+}
+
+/* 输出任务栈高水位与堆统计行。 */
+static void prv_reply_stats(void) {
+    const uint32_t control_hwm = foc_motor_get_stack_high_water_mark();
+    const uint32_t console_hwm = serial_console_get_stack_high_water_mark();
+    const uint32_t free_heap = (uint32_t)esp_get_free_heap_size();
+    const uint32_t min_free_heap = (uint32_t)esp_get_minimum_free_heap_size();
+    prv_reply("OK STATS foc_hwm=%u console_hwm=%u heap=%u heap_min=%u\r\n", (unsigned)control_hwm,
+              (unsigned)console_hwm, (unsigned)free_heap, (unsigned)min_free_heap);
+}
+
+/* 输出命令帮助说明。 */
+static void prv_reply_help(void) {
+    prv_reply("OK HELP commands: M<1|2> MODE VELOCITY <v> | M<1|2> MODE POSITION <rad> | M<1|2> TARGET <v> | "
+              "M<1|2> STOP | M<1|2> ALIGN | M<1|2> PID VEL <p> <i> <d> | M<1|2> PID ANG <p> <i> <d> | "
+              "M<1|2> LIMIT <v_lim> <vel_lim> | M<1|2> LPF <tc> | M<1|2> MOTOR <pole_pairs> <supply_v> | "
+              "M<1|2> GET | TELEM <hz> | STATS | HELP\r\n");
+}
+
+/* 处理 PID 子命令：VEL 或 ANG。 */
+static void prv_handle_pid_command(uint8_t motor_id, char* const args[], int argc) {
+    if ((argc < 5) || (args[1] == NULL)) {
+        prv_reply("ERR usage: PID VEL|ANG <p> <i> <d>\r\n");
+        return;
+    }
+
+    foc_pid_gains_t gains = {0};
+    if (!prv_parse_float(args[2], &gains.kp) || !prv_parse_float(args[3], &gains.ki) ||
+        !prv_parse_float(args[4], &gains.kd)) {
+        prv_reply("ERR invalid pid value\r\n");
+        return;
+    }
+
+    esp_err_t err;
+    if (strcmp(args[1], "VEL") == 0) {
+        err = foc_motor_set_velocity_pid(motor_id, gains);
+    } else if (strcmp(args[1], "ANG") == 0) {
+        err = foc_motor_set_angle_pid(motor_id, gains);
+    } else {
+        prv_reply("ERR unknown pid loop\r\n");
+        return;
+    }
+
+    if (err == ESP_OK) {
+        prv_reply("OK M%u PID %s p=%.4f i=%.4f d=%.4f\r\n", (unsigned)(motor_id + 1U), args[1],
+                  (double)gains.kp, (double)gains.ki, (double)gains.kd);
+    } else {
+        prv_reply("ERR pid set failed, code=%d\r\n", (int)err);
+    }
+}
+
+/* 处理 MODE 子命令：切换速度/位置模式并下发目标。 */
+static void prv_handle_mode_command(uint8_t motor_id, char* const args[], int argc) {
+    if ((argc < 3) || (args[1] == NULL) || (args[2] == NULL)) {
+        prv_reply("ERR usage: MODE VELOCITY|POSITION <target>\r\n");
+        return;
+    }
+
+    foc_mode_t mode;
+    if (strcmp(args[1], "VELOCITY") == 0) {
+        mode = FOC_MODE_VELOCITY;
+    } else if (strcmp(args[1], "POSITION") == 0) {
+        mode = FOC_MODE_POSITION;
+    } else {
+        prv_reply("ERR unknown mode\r\n");
+        return;
+    }
+
+    float target = 0.0f;
+    if (!prv_parse_float(args[2], &target)) {
+        prv_reply("ERR invalid target\r\n");
+        return;
+    }
+
+    const esp_err_t err = foc_motor_set_mode(motor_id, mode, target);
+    if (err == ESP_OK) {
+        prv_reply("OK M%u MODE %s %.4f\r\n", (unsigned)(motor_id + 1U), args[1], (double)target);
+    } else {
+        prv_reply("ERR mode rejected, code=%d\r\n", (int)err);
+    }
+}
+
+/* 处理 TARGET 命令：更新当前模式目标值。 */
+static void prv_handle_target_command(uint8_t motor_id, char* const args[], int argc) {
+    if ((argc < 2) || (args[1] == NULL)) {
+        prv_reply("ERR usage: TARGET <value>\r\n");
+        return;
+    }
+
+    float target = 0.0f;
+    if (!prv_parse_float(args[1], &target)) {
+        prv_reply("ERR invalid target\r\n");
+        return;
+    }
+
+    const esp_err_t err = foc_motor_set_target(motor_id, target);
+    if (err == ESP_OK) {
+        prv_reply("OK M%u TARGET %.4f\r\n", (unsigned)(motor_id + 1U), (double)target);
+    } else {
+        prv_reply("ERR target rejected, code=%d\r\n", (int)err);
+    }
+}
+
+/* 处理单台电机的 LIMIT、LPF、MOTOR 等参数命令；args[0] 为命令字。 */
+static void prv_handle_config_command(uint8_t motor_id, char* const args[], int argc) {
+    if (strcmp(args[0], "LIMIT") == 0) {
+        float voltage_limit = 0.0f;
+        float velocity_limit = 0.0f;
+        if ((argc < 3) || !prv_parse_float(args[1], &voltage_limit) ||
+            !prv_parse_float(args[2], &velocity_limit)) {
+            prv_reply("ERR usage: LIMIT <v_lim> <vel_lim>\r\n");
+            return;
+        }
+        const esp_err_t err = foc_motor_set_limits(motor_id, voltage_limit, velocity_limit);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u LIMIT v=%.3f vel=%.3f\r\n", (unsigned)(motor_id + 1U), (double)voltage_limit,
+                      (double)velocity_limit);
+        } else {
+            prv_reply("ERR limit rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(args[0], "LPF") == 0) {
+        float tc = 0.0f;
+        if ((argc < 2) || !prv_parse_float(args[1], &tc)) {
+            prv_reply("ERR usage: LPF <tc>\r\n");
+            return;
+        }
+        const esp_err_t err = foc_motor_set_velocity_lpf(motor_id, tc);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u LPF %.4f\r\n", (unsigned)(motor_id + 1U), (double)tc);
+        } else {
+            prv_reply("ERR lpf rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(args[0], "MOTOR") == 0) {
+        uint32_t pole_pairs = 0U;
+        float supply = 0.0f;
+        if ((argc < 3) || !prv_parse_u32(args[1], &pole_pairs) || !prv_parse_float(args[2], &supply) ||
+            (pole_pairs == 0U) || (pole_pairs > 64U)) {
+            prv_reply("ERR usage: MOTOR <pole_pairs> <supply_v>\r\n");
+            return;
+        }
+        const esp_err_t err = foc_motor_set_motor_config(motor_id, (uint8_t)pole_pairs, supply);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u MOTOR pole_pairs=%u supply=%.3f\r\n", (unsigned)(motor_id + 1U),
+                      (unsigned)pole_pairs, (double)supply);
+        } else {
+            prv_reply("ERR motor config rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    prv_reply("ERR unknown command, type HELP\r\n");
+}
+
+/* 处理全局命令：TELEM、STATS、HELP、GET。返回值表示是否已处理。 */
+static bool prv_handle_global_command(char* const args[], int argc) {
+    if (strcmp(args[0], "STATS") == 0) {
+        prv_reply_stats();
+        return true;
+    }
+
+    if (strcmp(args[0], "HELP") == 0) {
+        prv_reply_help();
+        return true;
+    }
+
+    if (strcmp(args[0], "TELEM") == 0) {
+        uint32_t hz = 0U;
+        if ((argc < 2) || !prv_parse_u32(args[1], &hz) || (hz == 0U) || (hz > (uint32_t)FOC_MAX_TELEMETRY_HZ)) {
+            prv_reply("ERR usage: TELEM <1..%d>\r\n", FOC_MAX_TELEMETRY_HZ);
+            return true;
+        }
+        s_telemetry_hz = hz;
+        prv_reply("OK TELEM %u\r\n", (unsigned)s_telemetry_hz);
+        return true;
+    }
+
+    return false;
+}
+
+/* 处理带电机前缀的单台电机命令；命令字位于 args[1]。 */
+static void prv_dispatch_motor_command(uint8_t motor_id, char* const args[], int argc) {
+    if (argc < 2) {
+        prv_reply("ERR missing motor command, type HELP\r\n");
+        return;
+    }
+
+    /* 以电机命令视图复用现有子处理函数：args[0] 视为电机命令字。 */
+    char* const* motor_args = &args[1];
+    const int motor_argc = argc - 1;
+    const char* command = motor_args[0];
+
+    if (strcmp(command, "MODE") == 0) {
+        prv_handle_mode_command(motor_id, motor_args, motor_argc);
+    } else if (strcmp(command, "TARGET") == 0) {
+        prv_handle_target_command(motor_id, motor_args, motor_argc);
+    } else if (strcmp(command, "STOP") == 0) {
+        foc_motor_stop(motor_id);
+        prv_reply("OK M%u STOP\r\n", (unsigned)(motor_id + 1U));
+    } else if (strcmp(command, "ALIGN") == 0) {
+        foc_motor_request_align(motor_id);
+        prv_reply("OK M%u ALIGN\r\n", (unsigned)(motor_id + 1U));
+    } else if (strcmp(command, "PID") == 0) {
+        prv_handle_pid_command(motor_id, motor_args, motor_argc);
+    } else if (strcmp(command, "GET") == 0) {
+        prv_reply_params(motor_id);
+    } else if ((strcmp(command, "LIMIT") == 0) || (strcmp(command, "LPF") == 0) ||
+               (strcmp(command, "MOTOR") == 0)) {
+        prv_handle_config_command(motor_id, motor_args, motor_argc);
+    } else {
+        prv_reply("ERR unknown command, type HELP\r\n");
+    }
+}
+
+/* 将一行命令按空格切分后分发执行；命令关键字大小写敏感（使用大写）。 */
+static void prv_dispatch_line(char* line) {
+    char* args[SERIAL_CONSOLE_MAX_ARGS] = {NULL};
+    int argc = 0;
+    char* cursor = line;
+    while ((*cursor != '\0') && (argc < SERIAL_CONSOLE_MAX_ARGS)) {
+        while ((*cursor == ' ') || (*cursor == '\t')) {
+            ++cursor;
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+        args[argc++] = cursor;
+        while ((*cursor != '\0') && (*cursor != ' ') && (*cursor != '\t')) {
+            ++cursor;
+        }
+        if (*cursor != '\0') {
+            *cursor = '\0';
+            ++cursor;
+        }
+    }
+
+    if (argc == 0) {
+        return;
+    }
+
+    if (prv_handle_global_command(args, argc)) {
+        return;
+    }
+
+    uint8_t motor_id = 0U;
+    if (!prv_parse_motor_prefix(args[0], &motor_id)) {
+        /* 不带 M1/M2 前缀的命令提示格式，便于调试。 */
+        prv_reply("ERR motor prefix M1/M2 required, type HELP\r\n");
+        return;
+    }
+
+    prv_dispatch_motor_command(motor_id, args, argc);
+}
+
+/* 将读入字节拼装为命令行，超长行丢弃并回报错误。 */
+static void prv_feed_byte(uint8_t byte) {
+    if ((byte == '\r') || (byte == '\n')) {
+        if (s_line_buffer.is_overflow) {
+            prv_reply("ERR line too long\r\n");
+        } else if (s_line_buffer.length > 0U) {
+            s_line_buffer.line[s_line_buffer.length] = '\0';
+            prv_dispatch_line(s_line_buffer.line);
+        }
+        s_line_buffer.length = 0U;
+        s_line_buffer.is_overflow = false;
+        return;
+    }
+
+    if (s_line_buffer.length < (sizeof(s_line_buffer.line) - 1U)) {
+        s_line_buffer.line[s_line_buffer.length++] = (char)byte;
+    } else {
+        s_line_buffer.is_overflow = true;
+    }
+}
+
+/* 输出指定电机的一行遥测数据，供网页端解析并绘制曲线。 */
+static void prv_publish_telemetry_line(uint8_t motor_id) {
+    foc_telemetry_t telemetry;
+    foc_motor_get_telemetry(motor_id, &telemetry);
+    const char* mode_name = (telemetry.mode == FOC_MODE_VELOCITY) ? "v" : "p";
+    const char* state_name = "idle";
+    switch (telemetry.state) {
+        case FOC_STATE_ALIGNING:
+            state_name = "align";
+            break;
+        case FOC_STATE_RUNNING:
+            state_name = "run";
+            break;
+        case FOC_STATE_FAULT:
+            state_name = "fault";
+            break;
+        case FOC_STATE_IDLE:
+        default:
+            state_name = "idle";
+            break;
+    }
+
+    prv_reply("TELE id=%u t=%u mode=%s state=%s ang=%.4f vel=%.4f tgt=%.4f uq=%.4f ud=%.4f en=%d\r\n",
+              (unsigned)(motor_id + 1U), (unsigned)telemetry.timestamp_ms, mode_name, state_name,
+              (double)telemetry.angle_rad, (double)telemetry.velocity_rad_s, (double)telemetry.target,
+              (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0);
+}
+
+/* 串口控制台任务主循环：收命令、按节奏输出两台电机遥测与周期资源统计。 */
+static void prv_console_task(void* argument) {
+    (void)argument;
+    uint8_t rx_buffer[64];
+    uint32_t telemetry_accum_ms = 0U;
+    uint32_t stats_accum_ms = 0U;
+    uint32_t last_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    prv_reply_help();
+    for (uint8_t motor_id = 0U; motor_id < (uint8_t)FOC_MOTOR_COUNT; ++motor_id) {
+        prv_reply_params(motor_id);
+    }
+
+    while (true) {
+        const int bytes_read = usb_serial_jtag_read_bytes(rx_buffer, sizeof(rx_buffer),
+                                                          pdMS_TO_TICKS(SERIAL_CONSOLE_POLL_MS));
+        for (int index = 0; index < bytes_read; ++index) {
+            prv_feed_byte(rx_buffer[index]);
+        }
+
+        const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+        const uint32_t elapsed_ms = (now_ms >= last_ms) ? (now_ms - last_ms) : 0U;
+        last_ms = now_ms;
+        telemetry_accum_ms += elapsed_ms;
+        stats_accum_ms += elapsed_ms;
+
+        const uint32_t telemetry_period_ms = (s_telemetry_hz > 0U) ? (1000U / s_telemetry_hz) : 20U;
+        if (telemetry_accum_ms >= telemetry_period_ms) {
+            telemetry_accum_ms = 0U;
+            for (uint8_t motor_id = 0U; motor_id < (uint8_t)FOC_MOTOR_COUNT; ++motor_id) {
+                prv_publish_telemetry_line(motor_id);
+            }
+        }
+
+        if (stats_accum_ms >= (uint32_t)SERIAL_CONSOLE_STATS_PERIOD_MS) {
+            stats_accum_ms = 0U;
+            /* 周期资源统计使用 DEBUG 等级，默认 INFO 下不输出。 */
+            APP_LOGD(TAG, "stats foc_hwm=%u console_hwm=%u heap=%u heap_min=%u",
+                     (unsigned)foc_motor_get_stack_high_water_mark(),
+                     (unsigned)serial_console_get_stack_high_water_mark(),
+                     (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
+        }
+    }
+}
+
+/* 安装 USB Serial/JTAG 驱动并创建控制台任务。 */
+esp_err_t serial_console_start(void) {
+    usb_serial_jtag_driver_config_t driver_config = {
+        .tx_buffer_size = FOC_CONSOLE_TX_BUFFER_BYTES,
+        .rx_buffer_size = FOC_CONSOLE_RX_BUFFER_BYTES,
+    };
+    esp_err_t err = usb_serial_jtag_driver_install(&driver_config);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "usb serial jtag driver install failed, err=%d", (int)err);
+        return err;
+    }
+
+    s_tx_mutex = xSemaphoreCreateMutex();
+    if (s_tx_mutex == NULL) {
+        APP_LOGE(TAG, "tx mutex create failed");
+        (void)usb_serial_jtag_driver_uninstall();
+        return ESP_ERR_NO_MEM;
+    }
+
+    /* 先接管日志输出钩子，再创建任务，避免任务启动输出与日志输出交错。 */
+    usb_serial_jtag_vfs_use_driver();
+    (void)esp_log_set_vprintf(prv_log_vprintf);
+
+    const BaseType_t created = xTaskCreate(prv_console_task, "serial_console", FOC_CONSOLE_TASK_STACK_BYTES,
+                                           NULL, FOC_CONSOLE_TASK_PRIORITY, &s_console_task);
+    if (created != pdPASS) {
+        APP_LOGE(TAG, "console task create failed");
+        (void)esp_log_set_vprintf(vprintf);
+        usb_serial_jtag_vfs_use_nonblocking();
+        vSemaphoreDelete(s_tx_mutex);
+        s_tx_mutex = NULL;
+        (void)usb_serial_jtag_driver_uninstall();
+        s_console_task = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    APP_LOGI(TAG, "serial console started, usb_serial_jtag ready");
+    return ESP_OK;
+}
+
+/* 读取控制台任务栈高水位，单位字节。 */
+uint32_t serial_console_get_stack_high_water_mark(void) {
+    if (s_console_task == NULL) {
+        return 0U;
+    }
+
+    return (uint32_t)uxTaskGetStackHighWaterMark(s_console_task);
+}
