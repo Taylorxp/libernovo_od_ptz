@@ -41,11 +41,12 @@ static const float s_velocity_limit_min_rad_s = 0.1f;
 static const float s_velocity_limit_max_rad_s = 200.0f;
 static const float s_lpf_tc_max_s = 1.0f;
 
-/* 对齐阶段枚举：保持对齐、缓转一整圈电角度、回零稳定。 */
+/* 对齐阶段枚举：按官方 SimpleFOC initFOC 流程执行。 */
 typedef enum {
-    FOC_ALIGN_PHASE_HOLD = 0,
-    FOC_ALIGN_PHASE_ROTATE = 1,
-    FOC_ALIGN_PHASE_SETTLE = 2,
+    FOC_ALIGN_PHASE_HOLD = 0,          /*!< 固定电角度 0 保持，确认转子被吸附。 */
+    FOC_ALIGN_PHASE_SWEEP_FORWARD = 1, /*!< 电角度从 0 正向扫到 2π，记录终点 mid 角度。 */
+    FOC_ALIGN_PHASE_SWEEP_BACKWARD = 2,/*!< 电角度从 2π 反向扫回 0，记录终点 end 角度。 */
+    FOC_ALIGN_PHASE_ZERO_HOLD = 3,     /*!< 固定电角度 0 保持 700ms 后记录零点。 */
 } foc_align_phase_t;
 
 /* 控制任务与串口任务共享、由实例互斥锁保护的命令槽。 */
@@ -94,7 +95,8 @@ typedef struct {
 typedef struct {
     foc_align_phase_t phase; /*!< 当前对齐阶段。 */
     uint32_t tick;           /*!< 当前阶段已运行周期数。 */
-    float start_angle;       /*!< 缓转开始前的机械角度。 */
+    float mid_angle;         /*!< 正向扫描结束时的机械角度。 */
+    float end_angle;         /*!< 反向扫描结束时的机械角度。 */
 } foc_align_runtime_t;
 
 /* 单台电机的完整运行实例，所有共享字段由该实例互斥锁保护。 */
@@ -270,13 +272,15 @@ static void prv_start_alignment(foc_motor_instance_t* motor, const foc_params_t*
     motor->deferred.valid = false;
     motor->align.phase = FOC_ALIGN_PHASE_HOLD;
     motor->align.tick = 0U;
-    motor->align.start_angle = motor->runtime.mech_angle;
+    motor->align.mid_angle = 0.0f;
+    motor->align.end_angle = 0.0f;
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
     prv_enable_zero_vector(motor);
     prv_set_state(motor, FOC_STATE_ALIGNING);
-    APP_LOGI(TAG, "motor=%u alignment started, align_voltage=%.2fV hold=%dms rotate=%dms",
-             (unsigned)motor->motor_id, (double)params->align_voltage_v, FOC_ALIGN_HOLD_MS, FOC_ALIGN_ROTATE_MS);
+    APP_LOGI(TAG, "motor=%u alignment started, align_voltage=%.2fV hold=%dms sweep=%dms zero_hold=%dms",
+             (unsigned)motor->motor_id, (double)params->align_voltage_v, FOC_ALIGN_HOLD_MS, FOC_ALIGN_SWEEP_MS,
+             FOC_ALIGN_ZERO_HOLD_MS);
 }
 
 /* 应用模式与目标命令；未运行时切入闭环运行状态。 */
@@ -410,13 +414,14 @@ static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params
     return true;
 }
 
-/* 对齐完成判定：由机械角增量符号确定方向并记录零点。 */
+/* 对齐完成判定：按官方 SimpleFOC 正向/反向扫描的终点差确定方向，零点取稳定结束位置。 */
 static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t* params) {
-    const float delta_mech = motor->runtime.mech_angle - motor->align.start_angle;
+    /* 正向扫描后转子位于约 +极距处，反向扫描回到起点；mid-end 的符号即转向。 */
+    const float delta_mech = motor->align.mid_angle - motor->align.end_angle;
     const float expected_mech = s_two_pi / (float)params->pole_pairs;
-    const float threshold = 0.5f * expected_mech;
+    const float threshold = 0.25f * expected_mech;
     if (!prv_is_finite(delta_mech) || fabsf(delta_mech) < threshold) {
-        APP_LOGE(TAG, "motor=%u alignment failed: delta=%.4f expected_abs>=%.4f", (unsigned)motor->motor_id,
+        APP_LOGE(TAG, "motor=%u alignment failed: sweep delta=%.4f expected_abs>=%.4f", (unsigned)motor->motor_id,
                  (double)delta_mech, (double)threshold);
         prv_enter_fault(motor, "alignment motion not detected");
         return;
@@ -429,9 +434,10 @@ static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t
     motor->runtime.velocity_filt = 0.0f;
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
-    APP_LOGI(TAG, "motor=%u alignment done, direction=%d zero_angle=%.4f delta=%.4f",
+    APP_LOGI(TAG, "motor=%u alignment done, direction=%d zero_angle=%.4f sweep_delta=%.4f mid=%.4f end=%.4f",
              (unsigned)motor->motor_id, (int)motor->runtime.direction,
-             (double)motor->runtime.zero_mech_angle, (double)delta_mech);
+             (double)motor->runtime.zero_mech_angle, (double)delta_mech, (double)motor->align.mid_angle,
+             (double)motor->align.end_angle);
 
     if (motor->deferred.valid) {
         const foc_mode_target_t mode_target = {.mode = motor->deferred.mode, .target = motor->deferred.target};
@@ -456,36 +462,47 @@ static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t
     prv_set_state(motor, FOC_STATE_IDLE);
 }
 
-/* 对齐阶段周期执行：保持对齐 -> 缓转一整圈电角度 -> 稳定后判定方向。 */
+/* 对齐阶段周期执行：按官方 SimpleFOC initFOC 流程：保持 -> 正向扫一圈 -> 反向扫回 -> 零点保持。 */
 static void prv_align_tick(foc_motor_instance_t* motor, const foc_params_t* params) {
     const uint32_t hold_ticks = (uint32_t)((FOC_ALIGN_HOLD_MS * FOC_CONTROL_LOOP_HZ) / 1000);
-    const uint32_t rotate_ticks = (uint32_t)((FOC_ALIGN_ROTATE_MS * FOC_CONTROL_LOOP_HZ) / 1000);
-    const uint32_t settle_ticks = (uint32_t)(FOC_CONTROL_LOOP_HZ / 10);
+    const uint32_t sweep_ticks = (uint32_t)((FOC_ALIGN_SWEEP_MS * FOC_CONTROL_LOOP_HZ) / 1000);
+    const uint32_t zero_hold_ticks = (uint32_t)((FOC_ALIGN_ZERO_HOLD_MS * FOC_CONTROL_LOOP_HZ) / 1000);
     float field_angle = 0.0f;
 
     switch (motor->align.phase) {
         case FOC_ALIGN_PHASE_HOLD:
             ++motor->align.tick;
             if (motor->align.tick >= hold_ticks) {
-                motor->align.start_angle = motor->runtime.mech_angle;
-                motor->align.phase = FOC_ALIGN_PHASE_ROTATE;
+                motor->align.phase = FOC_ALIGN_PHASE_SWEEP_FORWARD;
                 motor->align.tick = 0U;
             }
             break;
 
-        case FOC_ALIGN_PHASE_ROTATE:
+        case FOC_ALIGN_PHASE_SWEEP_FORWARD:
             ++motor->align.tick;
-            field_angle = s_two_pi * (float)motor->align.tick / (float)rotate_ticks;
-            if (motor->align.tick >= rotate_ticks) {
-                motor->align.phase = FOC_ALIGN_PHASE_SETTLE;
+            field_angle = s_two_pi * (float)motor->align.tick / (float)sweep_ticks;
+            if (motor->align.tick >= sweep_ticks) {
+                /* 正向扫描到 2π 时记录机械角度 mid，用于与反向扫描终点比较确定方向。 */
+                motor->align.mid_angle = motor->runtime.mech_angle;
+                motor->align.phase = FOC_ALIGN_PHASE_SWEEP_BACKWARD;
                 motor->align.tick = 0U;
             }
             break;
 
-        case FOC_ALIGN_PHASE_SETTLE:
+        case FOC_ALIGN_PHASE_SWEEP_BACKWARD:
+            ++motor->align.tick;
+            field_angle = s_two_pi * (1.0f - (float)motor->align.tick / (float)sweep_ticks);
+            if (motor->align.tick >= sweep_ticks) {
+                motor->align.end_angle = motor->runtime.mech_angle;
+                motor->align.phase = FOC_ALIGN_PHASE_ZERO_HOLD;
+                motor->align.tick = 0U;
+            }
+            break;
+
+        case FOC_ALIGN_PHASE_ZERO_HOLD:
             field_angle = 0.0f;
             ++motor->align.tick;
-            if (motor->align.tick >= settle_ticks) {
+            if (motor->align.tick >= zero_hold_ticks) {
                 prv_finish_alignment(motor, params);
                 return;
             }

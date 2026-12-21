@@ -68,13 +68,14 @@ enum {
     FOC_MAX_TELEMETRY_HZ = 100,
     FOC_MAX_I2C_FAIL_COUNT = 10,
     FOC_ALIGN_HOLD_MS = 300,
-    FOC_ALIGN_ROTATE_MS = 800,
+    FOC_ALIGN_SWEEP_MS = 1000,
+    FOC_ALIGN_ZERO_HOLD_MS = 700,
     FOC_AUTO_RUN_AFTER_ALIGN = 1,
 };
 
 /* 默认控制参数结构对应的常量值，使用 float 便于初始化结构体。 */
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
-#define FOC_DEFAULT_VOLTAGE_LIMIT_V         2.0f
+#define FOC_DEFAULT_VOLTAGE_LIMIT_V         3.0f
 #define FOC_DEFAULT_VELOCITY_LIMIT_RAD_S    40.0f
 /* 速度环增益按实机调参收敛：P=0.1、I=5、D=0，避免 I=20 时输出饱和振荡。 */
 #define FOC_DEFAULT_VEL_LOOP_KP             0.1f
@@ -84,7 +85,7 @@ enum {
 #define FOC_DEFAULT_ANGLE_LOOP_KI           0.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KD           0.5f
 #define FOC_DEFAULT_VELOCITY_LPF_TC_S       0.01f
-#define FOC_DEFAULT_ALIGN_VOLTAGE_V         2.0f
+#define FOC_DEFAULT_ALIGN_VOLTAGE_V         3.0f
 #define FOC_DEFAULT_AUTO_RUN_VELOCITY_RAD_S 5.0f
 
 #ifdef __cplusplus
