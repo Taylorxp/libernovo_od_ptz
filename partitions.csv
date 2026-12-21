@@ -1,0 +1,6 @@
+# 双 OTA 槽与独立 NVS，保证 BLE OTA 失败后可回滚。
+nvs, data, nvs, 0x9000, 0x70000,
+otadata, data, ota, 0x79000, 0x2000,
+phy_init, data, phy, 0x7B000, 0x1000,
+app0, app, ota_0, 0x80000, 0x3C0000,
+app1, app, ota_1, 0x440000, 0x3C0000,
