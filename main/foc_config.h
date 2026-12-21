@@ -76,8 +76,9 @@ enum {
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
 #define FOC_DEFAULT_VOLTAGE_LIMIT_V         2.0f
 #define FOC_DEFAULT_VELOCITY_LIMIT_RAD_S    40.0f
-#define FOC_DEFAULT_VEL_LOOP_KP             0.2f
-#define FOC_DEFAULT_VEL_LOOP_KI             20.0f
+/* 速度环增益按实机调参收敛：P=0.1、I=5、D=0，避免 I=20 时输出饱和振荡。 */
+#define FOC_DEFAULT_VEL_LOOP_KP             0.1f
+#define FOC_DEFAULT_VEL_LOOP_KI             5.0f
 #define FOC_DEFAULT_VEL_LOOP_KD             0.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KP           20.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KI           0.0f
