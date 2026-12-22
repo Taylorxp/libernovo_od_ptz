@@ -1,5 +1,23 @@
 # 当前状态
 
+## 2026-12-22 移植参考双云台安全版功能（文本协议扩展）
+
+- 用户确认：保留文本协议并扩展、完全对齐参考安全版、电压限幅放开到供电电压且默认 5 V、不移植 WiFi SoftAP 与 BOOTLOADER。
+- 新增 `main/foc/foc_motion.h/.c`：移植 `AxisMotion/stepMotion` 位置速度/加速度限幅轨迹与速度加速度斜坡，已注册到 `main/CMakeLists.txt`。
+- `main/foc/foc_pid.h/.c`：新增输出斜坡 `output_ramp`、`foc_pid_set_output_ramp()`，`foc_pid_update()` 限制每周期输出变化，`foc_pid_reset()` 同步清零输出历史。
+- `main/foc_config.h`：默认电压限幅 5.0 V，新增 `FOC_DEFAULT_ACCELERATION_RAD_S2`（60 RPM/s）、`FOC_DEFAULT_VELOCITY_RAMP_V_S`（1000 V/s）与 `FOC_MOTION_PROTECTIONS` 开关；移除对齐后自动运行宏。
+- `main/foc/foc_motor.h/.c`：
+  - 参数增加加速度与电压斜坡；遥测增加 `foc_ok/feedback_valid/aligned/sensor_present/magnet_status/sensor_direction/sample_count/read_failures/last_sample_age_ms/fault_stops/tracking_error_rad/trajectory_rad/stop_reason`。
+  - 对齐完成后保持 `IDLE`，必须 `foc_motor_set_enabled(true)` 经 preflight（对齐、50 ms 反馈、磁状态）后使能；`MODE` 在运行中只允许同模式更新目标，切模式需先停止。
+  - 自适应速度估计改为 32 样本历史、2 ms/8 计数/20 ms 窗口；保留 int64 机械计数、双精度控制角、LPF 与独立保护滤波。
+  - 新增保护：心跳 1500 ms、反馈 50 ms、磁状态 20/100 ms 轮询与 MD/非法位、角度跳变 12000 RPM、位置扰动 200°、超速保留、非有限/编码器异常分类；心跳/磁状态/扰动/超速保留对齐，采样间隔/I2C/角度跳变/对齐失败清除对齐。
+  - 电压限幅上限由供电一半改为供电电压；速度超过 200 RPM 时速度环 P/I 按 2/3、8/15 缩放；在线改 PID/限幅/斜坡时复位速度环积分与斜坡历史。
+- `main/debug/serial_console.c`：新增 `M1 ENABLE/DISABLE/HEARTBEAT/ACCEL/RAMP`，`M1 GET` 增加 `accel/ramp`，`TELE` 末尾追加 `fb/foc/mag/err/fault/age/trj/terr/prot/stop` 字段；所有 `M1` 命令刷新心跳。
+- `tools/foc_debug.html`：新增使能/关闭输出、500 ms 自动心跳、加速度/电压斜坡控件、电压上限 12 V 默认 5 V、保护状态条、磁状态/反馈/停止原因卡片，位置图增加轨迹点线；`GET` 回填 accel/ramp。
+- `doc/FOC_DEBUG_GUIDE.md`：更新使能/心跳流程、命令、默认值和保护说明。
+- 资源估算：静态 RAM 增量约 0.8 KB（速度历史 512 B + 轨迹/保护/遥测字段），不新增任务、队列或堆分配；I2C 增加每 20 ms 一次磁状态读取。
+- 验证情况：`git diff --check`、网页脚本 JS 语法检查通过；尚未编译、烧录和实机验证。需验证对齐后保持停止、`ENABLE`/心跳超时、速度/位置轨迹、磁状态与保护分类、`TELE` 新字段及 `STATS` 连续两个周期的栈高水位/堆统计。
+
 ## 2026-12-22 单电机化改造（保留 M1 通道，清理诊断功能）
 
 - 用户确认现在只需要一台电机，保留原 M1 硬件通道并只保留单电机核心功能。`main/foc_config.h/.c` 将 `FOC_MOTOR_COUNT` 改为 1，配置表仅保留 PWM GPIO16/15/7、EN GPIO6、AS5600 SDA GPIO5 / SCL GPIO4、MCPWM group 0、I2C0 一项，删除 `FOC_M2_ENCODER_I2C_SPEED_HZ`；`main/app_main.c` 更新启动日志为 `single motor`。
