@@ -100,6 +100,7 @@
   label { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-secondary); font-size: 12px; }
   .status-line { font-size: 12px; color: var(--ink-secondary); margin: 6px 0 0; }
   .status-line.err { color: var(--critical); }
+  .status-line.ok { color: var(--good); }
   .grid-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
   .field-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .field-row:last-child { margin-bottom: 0; }
@@ -169,6 +170,7 @@
     </div>
     <p class="hint" id="serialHint" style="margin:10px 0 0;">点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。</p>
     <p id="actionStatus" class="status-line">最近应答：等待操作</p>
+    <p id="protectionState" class="status-line">保护状态：等待遥测</p>
   </section>
 
   <section class="tiles">
@@ -179,6 +181,9 @@
     <div class="tile"><div class="label">目标值</div><div class="value" id="tileTarget">-</div></div>
     <div class="tile"><div class="label">Uq / Ud</div><div class="value"><span id="tileUq">-</span><span class="unit">/</span><span id="tileUd">-</span><span class="unit">V</span></div></div>
     <div class="tile"><div class="label">驱动使能</div><div class="value" id="tileEn">-</div></div>
+    <div class="tile"><div class="label">反馈有效</div><div class="value" id="tileFb">-</div></div>
+    <div class="tile"><div class="label">磁状态</div><div class="value" id="tileMag">-</div></div>
+    <div class="tile"><div class="label">停止原因</div><div class="value" style="font-size:13px;" id="tileStop">-</div></div>
   </section>
 
   <section class="card">
@@ -211,12 +216,15 @@
       <button data-preset-mode="POSITION" data-preset-target="0">位置 0</button>
     </div>
     <div class="field-row">
+      <button id="btnEnable" class="primary">使能 ENABLE</button>
+      <button id="btnDisable">关闭输出 DISABLE</button>
       <button id="btnStop" class="danger">停止 STOP</button>
       <button id="btnStopAll" class="danger">全部停止 STOP ALL</button>
       <button id="btnAlign">重新对齐 ALIGN</button>
       <button id="btnGet">读取参数 GET</button>
       <button id="btnStats">资源统计 STATS</button>
     </div>
+    <p class="hint">上电对齐完成后保持停止：先“设置模式与目标”，再点“使能 ENABLE”。切换模式前必须先停止；运行中页面每 500 ms 自动发送心跳。</p>
   </section>
 
   <section class="grid-controls">
@@ -237,13 +245,19 @@
       </div>
       <div class="field-row"><button id="btnSetAngPid">下发位置环 PID</button></div>
 
-      <h2 style="margin-top:14px;">限幅与滤波</h2>
+      <h2 style="margin-top:14px;">限幅、轨迹与滤波</h2>
       <div class="field-row">
-        <label>电压限幅 <input id="voltLimit" type="number" step="0.1" value="3"></label>
+        <label>电压限幅 <input id="voltLimit" type="number" step="0.1" min="0.1" max="12" value="5"></label>
         <label>速度限幅 <input id="velLimit" type="number" step="1" value="40"></label>
       </div>
       <div class="field-row">
         <button id="btnSetLimit">下发限幅</button>
+        <label>加速度 <input id="accelInput" type="number" step="0.1" value="6.28"></label>
+        <button id="btnSetAccel">下发加速度</button>
+      </div>
+      <div class="field-row">
+        <label>电压斜坡 <input id="rampInput" type="number" step="10" value="1000"></label>
+        <button id="btnSetRamp">下发斜坡</button>
         <label>LPF 时间常数 <input id="lpfTc" type="number" step="0.001" value="0.01"></label>
         <button id="btnSetLpf">下发 LPF</button>
       </div>
@@ -293,7 +307,7 @@
   <section class="card chart-card">
     <div class="chart-head">
       <div class="chart-title">位置跟踪（rad）</div>
-      <div class="chart-note">实线：实测角度 · 虚线：目标角度</div>
+      <div class="chart-note">实线：实测角度 · 虚线：目标角度 · 点线：轨迹角度</div>
     </div>
     <div class="chart-wrap">
       <canvas id="posCanvas" tabindex="0" aria-label="位置跟踪曲线"></canvas>
@@ -334,6 +348,8 @@
     readLoopActive: false,
     rxBuffer: '',
     connected: false,
+    /** 运行心跳定时器，连接后每 500 ms 发送一次 M1 HEARTBEAT。 */
+    heartbeatTimer: null,
     /** 当前在页面显示与控制的电机编号（单电机固件固定为 1）。 */
     selectedMotor: 1,
     /** 电机滚动样本数组，按电机编号索引。 */
@@ -365,6 +381,10 @@
     tileUq: document.getElementById('tileUq'),
     tileUd: document.getElementById('tileUd'),
     tileEn: document.getElementById('tileEn'),
+    tileFb: document.getElementById('tileFb'),
+    tileMag: document.getElementById('tileMag'),
+    tileStop: document.getElementById('tileStop'),
+    protectionState: document.getElementById('protectionState'),
     logBox: document.getElementById('logBox'),
     velCanvas: document.getElementById('velCanvas'),
     posCanvas: document.getElementById('posCanvas'),
@@ -415,20 +435,46 @@
     els.connState.dataset.state = connected ? 'run' : 'offline';
     els.connStateText.textContent = connected ? '已连接' : '未连接';
     els.serialHint.textContent = connected
-      ? '已连接 USB Serial/JTAG，固件会自动开始上电对齐并持续输出遥测。'
+      ? '已连接 USB Serial/JTAG：对齐完成后保持停止，请先配置模式与目标再点击使能；运行中页面每 500 ms 发送心跳。'
       : '点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。';
   }
 
-  async function sendCommand(cmd) {
+  async function sendCommand(cmd, quiet = false) {
     if (!state.writer) {
-      logLine('未连接，无法发送：' + cmd, 'err');
+      if (!quiet) {
+        logLine('未连接，无法发送：' + cmd, 'err');
+      }
       return;
     }
     try {
       await state.writer.write(new TextEncoder().encode(cmd + '\n'));
-      logLine('> ' + cmd, 'tx');
+      if (!quiet) {
+        logLine('> ' + cmd, 'tx');
+      }
     } catch (err) {
-      logLine('发送失败：' + err.message, 'err');
+      if (!quiet) {
+        logLine('发送失败：' + err.message, 'err');
+      }
+    }
+  }
+
+  /* 启动上位机心跳，避免固件运行中 1.5 s 无命令自动保护停机。 */
+  function startHeartbeat() {
+    if (state.heartbeatTimer !== null) {
+      clearInterval(state.heartbeatTimer);
+    }
+    state.heartbeatTimer = setInterval(() => {
+      if (state.connected) {
+        sendCommand(motorCommand('HEARTBEAT'), true);
+      }
+    }, 500);
+  }
+
+  /* 停止上位机心跳定时器。 */
+  function stopHeartbeat() {
+    if (state.heartbeatTimer !== null) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
     }
   }
 
@@ -448,10 +494,12 @@
       setConnected(true);
       logLine('[已打开串口]', 'rx');
       readLoop();
+      startHeartbeat();
       await sendCommand('TELEM 50');
       await sendCommand('STATS');
     } catch (err) {
       logLine('连接失败：' + err.message, 'err');
+      stopHeartbeat();
       setConnected(false);
     }
   }
@@ -460,6 +508,7 @@
     if (!state.port) {
       return;
     }
+    stopHeartbeat();
     state.readLoopActive = false;
     try {
       if (state.reader) {
@@ -530,6 +579,16 @@
       uq: Number(fields.uq),
       ud: Number(fields.ud),
       en: Number(fields.en),
+      fb: Number(fields.fb),
+      foc: Number(fields.foc),
+      mag: Number(fields.mag),
+      err: Number(fields.err),
+      fault: Number(fields.fault),
+      age: Number(fields.age),
+      trj: Number(fields.trj),
+      terr: Number(fields.terr),
+      prot: Number(fields.prot),
+      stop: fields.stop || '',
     };
     if (![sample.id, sample.t, sample.ang, sample.vel, sample.tgt, sample.uq, sample.ud].every(Number.isFinite)) {
       return null;
@@ -537,6 +596,7 @@
     /* tgt 语义随模式变化，按模式拆分为速度目标与位置目标，避免另一张图误用目标值。 */
     sample.velTgt = sample.mode === 'v' ? sample.tgt : null;
     sample.posTgt = sample.mode === 'p' ? sample.tgt : null;
+    sample.posTrj = (sample.mode === 'p' && Number.isFinite(sample.trj)) ? sample.trj : null;
     return sample;
   }
 
@@ -552,6 +612,18 @@
     els.tileUq.textContent = sample.uq.toFixed(3);
     els.tileUd.textContent = sample.ud.toFixed(3);
     els.tileEn.textContent = sample.en ? 'ON' : 'OFF';
+    els.tileFb.textContent = Number.isFinite(sample.fb) ? (sample.fb ? '有效' : '无效') : '-';
+    els.tileMag.textContent = Number.isFinite(sample.mag) ? '0x' + sample.mag.toString(16).padStart(2, '0') : '-';
+    els.tileStop.textContent = sample.stop || '-';
+    if (Number.isFinite(sample.prot)) {
+      if (sample.prot) {
+        els.protectionState.textContent = '保护状态：安全模式（自动运动保护已启用）';
+        els.protectionState.className = 'status-line ok';
+      } else {
+        els.protectionState.textContent = '保护状态：调试旁路（自动运动保护已关闭）';
+        els.protectionState.className = 'status-line err';
+      }
+    }
     if (state.connected) {
       els.connState.dataset.state = sample.state;
     }
@@ -613,6 +685,7 @@
       ['polePairs', 'pole_pairs'], ['supplyV', 'supply'], ['voltLimit', 'vlim'],
       ['velLimit', 'vel_lim'], ['velKp', 'vp'], ['velKi', 'vi'], ['velKd', 'vd'],
       ['angKp', 'ap'], ['angKi', 'ai'], ['angKd', 'ad'], ['lpfTc', 'lpf'], ['telemHz', 'telem_hz'],
+      ['accelInput', 'accel'], ['rampInput', 'ramp'],
     ];
     mapping.forEach(([id, key]) => {
       const el = document.getElementById(id);
@@ -713,6 +786,9 @@
       if (s[config.targetKey] !== null) {
         values.push(s[config.targetKey]);
       }
+      if (config.trajectoryKey && s[config.trajectoryKey] !== null && Number.isFinite(s[config.trajectoryKey])) {
+        values.push(s[config.trajectoryKey]);
+      }
     });
     const yRange = computeYRange(values, config.minSpan);
 
@@ -785,6 +861,32 @@
     ctx.stroke();
     ctx.setLineDash([]);
 
+    /* 位置轨迹点线：显示速度/加速度限幅后的内部轨迹，仅在位置模式下绘制。 */
+    if (config.trajectoryKey) {
+      ctx.strokeStyle = seriesColor;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([2, 3]);
+      ctx.beginPath();
+      let hasTrajectoryPoint = false;
+      windowSamples.forEach((s) => {
+        const trajectory = s[config.trajectoryKey];
+        if (trajectory === null || !Number.isFinite(trajectory)) {
+          hasTrajectoryPoint = false;
+          return;
+        }
+        const x = xOf(s.t);
+        const y = yOf(trajectory);
+        if (!hasTrajectoryPoint) {
+          ctx.moveTo(x, y);
+          hasTrajectoryPoint = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+      });
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     /* 实测值实线：2px 圆角连接。 */
     ctx.strokeStyle = seriesColor;
     ctx.lineWidth = 2;
@@ -841,6 +943,9 @@
         { name: config.valueLabel, color: seriesColor, value: hoverSample[config.valueKey] },
         { name: config.targetLabel, color: referenceColor, value: hoverSample[config.targetKey] },
       ];
+      if (config.trajectoryKey) {
+        rows.push({ name: config.trajectoryLabel, color: seriesColor, value: hoverSample[config.trajectoryKey] });
+      }
       const timeRow = document.createElement('div');
       timeRow.className = 'row';
       const timeKey = document.createElement('span');
@@ -981,8 +1086,8 @@
     valueLabel: '实测速度', targetLabel: '目标速度', minSpan: 2,
   };
   const posConfig = {
-    key: 'pos', valueKey: 'ang', targetKey: 'posTgt',
-    valueLabel: '实测角度', targetLabel: '目标角度', minSpan: 1,
+    key: 'pos', valueKey: 'ang', targetKey: 'posTgt', trajectoryKey: 'posTrj',
+    valueLabel: '实测角度', targetLabel: '目标角度', trajectoryLabel: '轨迹角度', minSpan: 1,
   };
 
   function renderCharts() {
@@ -1014,7 +1119,8 @@
       const meanVel = mean(velVals);
       const meanTgt = mean(tgtVals);
       const stdVel = Math.sqrt(mean(velVals.map((v) => (v - meanVel) ** 2)));
-      const satCount = velSamples.filter((s) => Math.abs(s.uq) > 1.95).length;
+      const voltageLimit = Number(document.getElementById('voltLimit').value) || 5;
+      const satCount = velSamples.filter((s) => Math.abs(s.uq) > voltageLimit * 0.98).length;
       const errPct = Math.abs(meanTgt) > 0.01 ? (Math.abs(meanVel - meanTgt) / Math.abs(meanTgt)) * 100 : 0;
       els.velStats.textContent =
         `统计（速度，最近 ${velSamples.length} 点）：均值 ${meanVel.toFixed(2)} rad/s · 目标 ${meanTgt.toFixed(2)} ·` +
@@ -1082,6 +1188,11 @@
     els.tileUq.textContent = '-';
     els.tileUd.textContent = '-';
     els.tileEn.textContent = '-';
+    els.tileFb.textContent = '-';
+    els.tileMag.textContent = '-';
+    els.tileStop.textContent = '-';
+    els.protectionState.textContent = '保护状态：等待遥测';
+    els.protectionState.className = 'status-line';
     els.connState.dataset.state = state.connected ? 'run' : 'offline';
     renderAll();
   }
@@ -1168,6 +1279,8 @@
       const target = els.targetInput.value;
       sendCommand(motorCommand(`TARGET ${target}`));
     });
+    document.getElementById('btnEnable').addEventListener('click', () => sendCommand(motorCommand('ENABLE')));
+    document.getElementById('btnDisable').addEventListener('click', () => sendCommand(motorCommand('DISABLE')));
     document.getElementById('btnStop').addEventListener('click', () => sendCommand(motorCommand('STOP')));
     document.getElementById('btnStopAll').addEventListener('click', async () => {
       /* 单电机固件只需停止 M1。 */
@@ -1185,6 +1298,12 @@
     });
     document.getElementById('btnSetLimit').addEventListener('click', () => {
       sendCommand(motorCommand(`LIMIT ${document.getElementById('voltLimit').value} ${document.getElementById('velLimit').value}`));
+    });
+    document.getElementById('btnSetAccel').addEventListener('click', () => {
+      sendCommand(motorCommand(`ACCEL ${document.getElementById('accelInput').value}`));
+    });
+    document.getElementById('btnSetRamp').addEventListener('click', () => {
+      sendCommand(motorCommand(`RAMP ${document.getElementById('rampInput').value}`));
     });
     document.getElementById('btnSetLpf').addEventListener('click', () => {
       sendCommand(motorCommand(`LPF ${document.getElementById('lpfTc').value}`));
