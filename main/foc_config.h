@@ -81,11 +81,14 @@ enum {
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
 /* 电压限幅默认 5 V，对应参考安全版默认最大 Vq 输出电压。 */
 #define FOC_DEFAULT_VOLTAGE_LIMIT_V         5.0f
-#define FOC_DEFAULT_VELOCITY_LIMIT_RAD_S    40.0f
-/* 轨迹加速度默认 60 RPM/s，换算为 2*pi rad/s²。 */
-#define FOC_DEFAULT_ACCELERATION_RAD_S2     6.2831853f
+/* 对外速度与加速度统一使用 RPM、RPM/s；默认速度限幅 382 RPM 约等于 40 rad/s。 */
+#define FOC_DEFAULT_VELOCITY_LIMIT_RPM      382.0f
+#define FOC_DEFAULT_ACCELERATION_RPM_S      60.0f
 /* 速度环输出斜坡默认 1000 V/s，与参考实现一致。 */
 #define FOC_DEFAULT_VELOCITY_RAMP_V_S       1000.0f
+/* RPM 到 rad/s 的换算系数：2*pi/60；反向换算为其倒数。 */
+#define FOC_RPM_TO_RAD_S                    0.10471975511965977f
+#define FOC_RAD_S_TO_RPM                    9.549296585513721f
 /* 速度环增益按实机调参收敛：P=0.1、I=5、D=0，避免 I=20 时输出饱和振荡。 */
 #define FOC_DEFAULT_VEL_LOOP_KP             0.1f
 #define FOC_DEFAULT_VEL_LOOP_KI             5.0f

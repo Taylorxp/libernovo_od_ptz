@@ -22,7 +22,7 @@ extern "C" {
 
 /** 电机运动控制模式。 */
 typedef enum {
-    FOC_MODE_VELOCITY = 0, /*!< 速度闭环模式，目标单位为 rad/s。 */
+    FOC_MODE_VELOCITY = 0, /*!< 速度闭环模式，目标单位为 RPM。 */
     FOC_MODE_POSITION = 1, /*!< 位置闭环模式，目标单位为 rad。 */
 } foc_mode_t;
 
@@ -42,8 +42,8 @@ typedef struct {
     uint8_t pole_pairs;            /*!< 电机极对数，范围 1~64。 */
     float supply_voltage_v;        /*!< 供电电压，单位 V，范围 3.0~60.0。 */
     float voltage_limit_v;         /*!< 电压限幅，单位 V，范围 0.1~supply。 */
-    float velocity_limit_rad_s;    /*!< 速度限幅，单位 rad/s，范围 0.1~200。 */
-    float acceleration_rad_s2;     /*!< 运动轨迹加速度限幅，单位 rad/s²。 */
+    float velocity_limit_rpm;      /*!< 速度限幅，单位 RPM，范围 1~3000。 */
+    float acceleration_rpm_s;      /*!< 运动轨迹加速度限幅，单位 RPM/s，范围 1~30000。 */
     float velocity_ramp_v_s;       /*!< 速度环电压输出斜坡，单位 V/s。 */
     float align_voltage_v;         /*!< 对齐电压，单位 V，范围 0.1~voltage_limit。 */
     float velocity_lpf_tc_s;       /*!< 速度低通滤波时间常数，单位 s，范围 0~1。 */
@@ -61,8 +61,8 @@ typedef struct {
     foc_mode_t mode;               /*!< 当前控制模式。 */
     foc_state_t state;             /*!< 当前控制状态。 */
     double angle_rad;              /*!< 电机轴多圈机械角度，单位 rad，保留长期运行的计数精度。 */
-    float velocity_rad_s;          /*!< 滤波后的电机轴速度，单位 rad/s。 */
-    double target;                 /*!< 当前目标值：速度模式为 rad/s，位置模式为 rad。 */
+    float velocity_rpm;            /*!< 滤波后的电机轴速度，单位 RPM。 */
+    double target;                 /*!< 当前目标值：速度模式为 RPM，位置模式为 rad。 */
     float uq_v;                    /*!< 交轴电压输出，单位 V。 */
     float ud_v;                    /*!< 直轴电压输出，单位 V。 */
     bool is_enabled;               /*!< 驱动使能引脚当前电平状态。 */
@@ -100,7 +100,7 @@ esp_err_t foc_motor_init(uint8_t motor_id);
  *
  * @param[in] motor_id 电机编号。
  * @param[in] mode 目标模式。
- * @param[in] target 目标值：速度模式为 rad/s，位置模式为 rad。
+ * @param[in] target 目标值：速度模式为 RPM，位置模式为 rad。
  * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`，
  *         运行中尝试切换模式返回 `ESP_ERR_INVALID_STATE`。
  */
@@ -129,7 +129,7 @@ void foc_motor_heartbeat(uint8_t motor_id);
  * @brief 在运行状态下更新指定电机的目标值。
  *
  * @param[in] motor_id 电机编号。
- * @param[in] target 目标值：速度模式为 rad/s，位置模式为 rad。
+ * @param[in] target 目标值：速度模式为 RPM，位置模式为 rad。
  * @return 成功返回 `ESP_OK`，参数非法返回 `ESP_ERR_INVALID_ARG`，
  *         非运行状态返回 `ESP_ERR_INVALID_STATE`。
  */
@@ -172,10 +172,10 @@ esp_err_t foc_motor_set_angle_pid(uint8_t motor_id, foc_pid_gains_t gains);
  *
  * @param[in] motor_id 电机编号。
  * @param[in] voltage_limit_v 电压限幅，单位 V。
- * @param[in] velocity_limit_rad_s 速度限幅，单位 rad/s。
+ * @param[in] velocity_limit_rpm 速度限幅，单位 RPM，范围 1~3000。
  * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
  */
-esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float velocity_limit_rad_s);
+esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float velocity_limit_rpm);
 
 /**
  * @brief 更新指定电机速度低通滤波时间常数。
@@ -190,10 +190,10 @@ esp_err_t foc_motor_set_velocity_lpf(uint8_t motor_id, float time_constant_s);
  * @brief 更新指定电机运动轨迹加速度限幅。
  *
  * @param[in] motor_id 电机编号。
- * @param[in] acceleration_rad_s2 加速度限幅，单位 rad/s²，范围 0.1~3141.6。
+ * @param[in] acceleration_rpm_s 加速度限幅，单位 RPM/s，范围 1~30000。
  * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
  */
-esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rad_s2);
+esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rpm_s);
 
 /**
  * @brief 更新指定电机速度环电压输出斜坡。

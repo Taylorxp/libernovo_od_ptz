@@ -4,9 +4,9 @@
  *
  * 行协议：
  * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 开头：
- *   `M1 MODE VELOCITY <rad/s>`、`M1 MODE POSITION <rad>`、`M1 TARGET <v>`、`M1 STOP`、`M1 ALIGN`、
- *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel>`、`M1 LPF <tc>`、
- *   `M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
+ *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
+ *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
+ *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
  * - 全局命令：`TELEM <hz>`、`STATS`、`HELP`。
  * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
  */
@@ -176,10 +176,10 @@ static void prv_reply_params(uint8_t motor_id) {
     prv_reply("OK M%u PARAMS pole_pairs=%u supply=%.3f vlim=%.3f vel_lim=%.3f align=%.3f lpf=%.4f "
               "vp=%.4f vi=%.4f vd=%.4f ap=%.4f ai=%.4f ad=%.4f accel=%.4f ramp=%.2f telem_hz=%u\r\n",
               (unsigned)(motor_id + 1U), (unsigned)params.pole_pairs, (double)params.supply_voltage_v,
-              (double)params.voltage_limit_v, (double)params.velocity_limit_rad_s,
+              (double)params.voltage_limit_v, (double)params.velocity_limit_rpm,
               (double)params.align_voltage_v, (double)params.velocity_lpf_tc_s, (double)params.velocity_kp,
               (double)params.velocity_ki, (double)params.velocity_kd, (double)params.angle_kp,
-              (double)params.angle_ki, (double)params.angle_kd, (double)params.acceleration_rad_s2,
+              (double)params.angle_ki, (double)params.angle_kd, (double)params.acceleration_rpm_s,
               (double)params.velocity_ramp_v_s, (unsigned)s_telemetry_hz);
 }
 
@@ -196,9 +196,9 @@ static void prv_reply_stats(void) {
 /* 输出命令帮助说明。 */
 static void prv_reply_help(void) {
     /* 单电机固件只接受 M1 前缀。 */
-    prv_reply("OK HELP commands: M1 MODE VELOCITY <v> | M1 MODE POSITION <rad> | M1 TARGET <v> | "
+    prv_reply("OK HELP commands: M1 MODE VELOCITY <rpm> | M1 MODE POSITION <rad> | M1 TARGET <rpm|rad> | "
               "M1 ENABLE | M1 DISABLE | M1 HEARTBEAT | M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | "
-              "M1 PID ANG <p> <i> <d> | M1 LIMIT <v_lim> <vel_lim> | M1 LPF <tc> | M1 ACCEL <rad_s2> | "
+              "M1 PID ANG <p> <i> <d> | M1 LIMIT <v_lim> <vel_lim_rpm> | M1 LPF <tc> | M1 ACCEL <rpm_s> | "
               "M1 RAMP <v_s> | M1 MOTOR <pole_pairs> <supply_v> | M1 GET | TELEM <hz> | STATS | HELP\r\n");
 }
 
@@ -295,7 +295,7 @@ static void prv_handle_config_command(uint8_t motor_id, char* const args[], int 
         float velocity_limit = 0.0f;
         if ((argc < 3) || !prv_parse_float(args[1], &voltage_limit) ||
             !prv_parse_float(args[2], &velocity_limit)) {
-            prv_reply("ERR usage: LIMIT <v_lim> <vel_lim>\r\n");
+            prv_reply("ERR usage: LIMIT <v_lim> <vel_lim_rpm>\r\n");
             return;
         }
         const esp_err_t err = foc_motor_set_limits(motor_id, voltage_limit, velocity_limit);
@@ -326,12 +326,12 @@ static void prv_handle_config_command(uint8_t motor_id, char* const args[], int 
     if (strcmp(args[0], "ACCEL") == 0) {
         float acceleration = 0.0f;
         if ((argc < 2) || !prv_parse_float(args[1], &acceleration)) {
-            prv_reply("ERR usage: ACCEL <rad_s2>\r\n");
+            prv_reply("ERR usage: ACCEL <rpm_s>\r\n");
             return;
         }
         const esp_err_t err = foc_motor_set_acceleration(motor_id, acceleration);
         if (err == ESP_OK) {
-            prv_reply("OK M%u ACCEL %.4f\r\n", (unsigned)(motor_id + 1U), (double)acceleration);
+            prv_reply("OK M%u ACCEL %.2f\r\n", (unsigned)(motor_id + 1U), (double)acceleration);
         } else {
             prv_reply("ERR accel rejected, code=%d\r\n", (int)err);
         }
@@ -547,7 +547,7 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
     prv_reply("TELE id=%u t=%u mode=%s state=%s ang=%.4f vel=%.4f tgt=%.4f uq=%.4f ud=%.4f en=%d "
               "fb=%d foc=%d mag=%u err=%u fault=%u age=%u trj=%.4f terr=%.4f prot=%d stop=%s\r\n",
               (unsigned)(motor_id + 1U), (unsigned)telemetry.timestamp_ms, mode_name, state_name,
-              (double)telemetry.angle_rad, (double)telemetry.velocity_rad_s, (double)telemetry.target,
+              (double)telemetry.angle_rad, (double)telemetry.velocity_rpm, (double)telemetry.target,
               (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0,
               telemetry.feedback_valid ? 1 : 0, telemetry.foc_ok ? 1 : 0, (unsigned)telemetry.magnet_status,
               (unsigned)telemetry.read_failures, (unsigned)telemetry.fault_stops,

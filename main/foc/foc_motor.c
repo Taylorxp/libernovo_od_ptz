@@ -73,10 +73,10 @@ static const double s_rad_per_count = 6.28318530717958647692 / (double)AS5600_CO
 static const float s_supply_voltage_min_v = 3.0f;
 static const float s_supply_voltage_max_v = 60.0f;
 static const float s_voltage_limit_min_v = 0.1f;
-static const float s_velocity_limit_min_rad_s = 0.1f;
-static const float s_velocity_limit_max_rad_s = 200.0f;
-static const float s_acceleration_min_rad_s2 = 0.1f;
-static const float s_acceleration_max_rad_s2 = 3141.6f;
+static const float s_velocity_limit_min_rpm = 1.0f;
+static const float s_velocity_limit_max_rpm = 3000.0f;
+static const float s_acceleration_min_rpm_s = 1.0f;
+static const float s_acceleration_max_rpm_s = 30000.0f;
 static const float s_ramp_min_v_s = 10.0f;
 static const float s_ramp_max_v_s = 100000.0f;
 static const float s_lpf_tc_max_s = 1.0f;
@@ -85,8 +85,8 @@ static const float s_protection_filter_tc_s = 0.01f;
 static const float s_overspeed_margin_rad_s = 2.0f;
 static const float s_overspeed_margin_ratio = 0.1f;
 static const float s_severe_overspeed_ratio = 2.0f;
-/* 速度超过 200 RPM（20.94 rad/s）时降低速度环增益，与参考实现一致。 */
-static const float s_high_speed_threshold_rad_s = 20.943951f;
+/* 速度超过 200 RPM 时降低速度环增益，与参考实现一致。 */
+static const float s_high_speed_threshold_rpm = 200.0f;
 static const float s_high_speed_p_scale = 2.0f / 3.0f;
 static const float s_high_speed_i_scale = 8.0f / 15.0f;
 /* 位置模式外部扰动上限 200°。 */
@@ -165,14 +165,14 @@ typedef struct {
     float applied_angle_ki;    /*!< 已应用位置环 Ki。 */
     float applied_angle_kd;    /*!< 已应用位置环 Kd。 */
     float applied_voltage_limit_v; /*!< 已应用电压限幅。 */
-    float applied_velocity_limit_rad_s; /*!< 已应用速度限幅。 */
+    float applied_velocity_limit_rpm; /*!< 已应用速度限幅，单位 RPM。 */
     float applied_velocity_ramp_v_s; /*!< 已应用电压输出斜坡。 */
 } foc_runtime_t;
 
 /* 暂存的目标命令：模式与目标值。 */
 typedef struct {
     foc_mode_t mode; /*!< 请求的控制模式。 */
-    double target;   /*!< 请求的目标值：速度模式为 rad/s，位置模式为 rad。 */
+    double target;   /*!< 请求的目标值：速度模式为 RPM，位置模式为 rad。 */
 } foc_mode_target_t;
 
 /* 对齐完成前收到的模式命令，暂存到对齐结束后执行。 */
@@ -214,8 +214,8 @@ static const foc_params_t s_default_params = {
     .pole_pairs = (uint8_t)FOC_DEFAULT_POLE_PAIRS,
     .supply_voltage_v = FOC_DEFAULT_SUPPLY_VOLTAGE_V,
     .voltage_limit_v = FOC_DEFAULT_VOLTAGE_LIMIT_V,
-    .velocity_limit_rad_s = FOC_DEFAULT_VELOCITY_LIMIT_RAD_S,
-    .acceleration_rad_s2 = FOC_DEFAULT_ACCELERATION_RAD_S2,
+    .velocity_limit_rpm = FOC_DEFAULT_VELOCITY_LIMIT_RPM,
+    .acceleration_rpm_s = FOC_DEFAULT_ACCELERATION_RPM_S,
     .velocity_ramp_v_s = FOC_DEFAULT_VELOCITY_RAMP_V_S,
     .align_voltage_v = FOC_DEFAULT_ALIGN_VOLTAGE_V,
     .velocity_lpf_tc_s = FOC_DEFAULT_VELOCITY_LPF_TC_S,
@@ -266,8 +266,8 @@ static float prv_clamp(float value, float min_value, float max_value) {
 /* 校验并归一化速度目标值到速度限幅范围。 */
 static double prv_clamp_target(foc_mode_t mode, double target, const foc_params_t* params) {
     if (mode == FOC_MODE_VELOCITY) {
-        /* 先在双精度域限幅，避免大数值转换为 float 后溢出。 */
-        const double limit = (double)params->velocity_limit_rad_s;
+        /* 速度目标对外单位为 RPM，先在双精度域限幅。 */
+        const double limit = (double)params->velocity_limit_rpm;
         if (target > limit) {
             return limit;
         }
@@ -406,7 +406,8 @@ static void prv_publish_telemetry(foc_motor_instance_t* motor) {
     motor->telemetry.mode = motor->runtime.mode;
     motor->telemetry.state = motor->runtime.state;
     motor->telemetry.angle_rad = motor->runtime.control_angle;
-    motor->telemetry.velocity_rad_s = motor->runtime.velocity_filt;
+    /* 遥测速度按 RPM 输出，内部控制与轨迹仍使用 rad/s。 */
+    motor->telemetry.velocity_rpm = motor->runtime.velocity_filt * FOC_RAD_S_TO_RPM;
     motor->telemetry.target = motor->runtime.target;
     motor->telemetry.uq_v = motor->runtime.uq_v;
     motor->telemetry.ud_v = motor->runtime.ud_v;
@@ -579,7 +580,7 @@ static void prv_sync_pid_config(foc_motor_instance_t* motor, const foc_params_t*
          (params->angle_ki != runtime->applied_angle_ki) ||
          (params->angle_kd != runtime->applied_angle_kd) ||
          (params->voltage_limit_v != runtime->applied_voltage_limit_v) ||
-         (params->velocity_limit_rad_s != runtime->applied_velocity_limit_rad_s) ||
+         (params->velocity_limit_rpm != runtime->applied_velocity_limit_rpm) ||
          (params->velocity_ramp_v_s != runtime->applied_velocity_ramp_v_s));
     if (is_changed && (runtime->state == FOC_STATE_RUNNING)) {
         /* 在线修改增益、限幅或斜坡时只清速度环积分与斜坡历史，保持轨迹不变。 */
@@ -600,9 +601,10 @@ static void prv_sync_pid_config(foc_motor_instance_t* motor, const foc_params_t*
     (void)foc_pid_set_gains(&motor->velocity_pid, velocity_gains);
     (void)foc_pid_set_output_limits(&motor->velocity_pid, -params->voltage_limit_v, params->voltage_limit_v);
     (void)foc_pid_set_output_ramp(&motor->velocity_pid, params->velocity_ramp_v_s);
+    /* 位置环输出是速度参考，内部限幅换算为 rad/s。 */
+    const float velocity_limit_rad_s = params->velocity_limit_rpm * FOC_RPM_TO_RAD_S;
     (void)foc_pid_set_gains(&motor->angle_pid, angle_gains);
-    (void)foc_pid_set_output_limits(&motor->angle_pid, -params->velocity_limit_rad_s,
-                                    params->velocity_limit_rad_s);
+    (void)foc_pid_set_output_limits(&motor->angle_pid, -velocity_limit_rad_s, velocity_limit_rad_s);
     (void)foc_pid_set_output_ramp(&motor->angle_pid, 0.0f);
 
     runtime->applied_valid = true;
@@ -613,7 +615,7 @@ static void prv_sync_pid_config(foc_motor_instance_t* motor, const foc_params_t*
     runtime->applied_angle_ki = params->angle_ki;
     runtime->applied_angle_kd = params->angle_kd;
     runtime->applied_voltage_limit_v = params->voltage_limit_v;
-    runtime->applied_velocity_limit_rad_s = params->velocity_limit_rad_s;
+    runtime->applied_velocity_limit_rpm = params->velocity_limit_rpm;
     runtime->applied_velocity_ramp_v_s = params->velocity_ramp_v_s;
 }
 
@@ -816,8 +818,9 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
 /* 检测实际超速的持续时间，保护判断先于闭环或对齐的下一次电压输出。 */
 static bool prv_check_overspeed(foc_motor_instance_t* motor, const foc_params_t* params, int64_t now_us) {
     const float speed = motor->runtime.protection_speed_rad_s;
-    const float threshold = params->velocity_limit_rad_s +
-        fmaxf(s_overspeed_margin_rad_s, params->velocity_limit_rad_s * s_overspeed_margin_ratio);
+    const float limit_rad_s = params->velocity_limit_rpm * FOC_RPM_TO_RAD_S;
+    const float threshold = limit_rad_s +
+        fmaxf(s_overspeed_margin_rad_s, limit_rad_s * s_overspeed_margin_ratio);
     const float severe_threshold = threshold * s_severe_overspeed_ratio;
 
     if (speed > threshold) {
@@ -1098,21 +1101,23 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
     }
 
     prv_sync_pid_config(motor, params);
+    /* 对外目标与限幅为 RPM/RPM/s，进入轨迹规划前换算为内部 rad/s、rad/s²。 */
     const foc_motion_command_t motion_command = {
         .target_rad = motor->runtime.target,
-        .velocity_target_rad_s = motor->runtime.target,
+        .velocity_target_rad_s = (motor->runtime.mode == FOC_MODE_VELOCITY) ?
+            motor->runtime.target * (double)FOC_RPM_TO_RAD_S : 0.0,
         .shaft_rad = motor->runtime.control_angle,
-        .velocity_limit_rad_s = (double)params->velocity_limit_rad_s,
-        .acceleration_rad_s2 = (double)params->acceleration_rad_s2,
+        .velocity_limit_rad_s = (double)params->velocity_limit_rpm * (double)FOC_RPM_TO_RAD_S,
+        .acceleration_rad_s2 = (double)params->acceleration_rpm_s * (double)FOC_RPM_TO_RAD_S,
         .velocity_mode = (motor->runtime.mode == FOC_MODE_VELOCITY),
         .feedback_valid = motor->runtime.feedback_valid,
     };
     const double velocity_reference = foc_motion_step(&motor->runtime.motion, &motion_command, (double)dt_s);
 
     /* 目标/轨迹速度超过 200 RPM 时按参考实现降低速度环增益，用户显示值仍为基准参数。 */
-    const double speed_reference = (motor->runtime.mode == FOC_MODE_VELOCITY) ?
-        motor->runtime.target : velocity_reference;
-    const bool is_high_speed = fabs(speed_reference) > (double)s_high_speed_threshold_rad_s;
+    const double speed_reference_rpm = (motor->runtime.mode == FOC_MODE_VELOCITY) ?
+        motor->runtime.target : velocity_reference * (double)FOC_RAD_S_TO_RPM;
+    const bool is_high_speed = fabs(speed_reference_rpm) > (double)s_high_speed_threshold_rpm;
     const foc_pid_gains_t velocity_gains = {
         .kp = params->velocity_kp * (is_high_speed ? s_high_speed_p_scale : 1.0f),
         .ki = params->velocity_ki * (is_high_speed ? s_high_speed_i_scale : 1.0f),
@@ -1236,12 +1241,13 @@ static esp_err_t prv_init_pids(foc_motor_instance_t* motor) {
         .output_max = motor->params.voltage_limit_v,
         .output_ramp = motor->params.velocity_ramp_v_s,
     };
+    const float velocity_limit_rad_s = motor->params.velocity_limit_rpm * FOC_RPM_TO_RAD_S;
     const foc_pid_config_t angle_config = {
         .kp = motor->params.angle_kp,
         .ki = motor->params.angle_ki,
         .kd = motor->params.angle_kd,
-        .output_min = -motor->params.velocity_limit_rad_s,
-        .output_max = motor->params.velocity_limit_rad_s,
+        .output_min = -velocity_limit_rad_s,
+        .output_max = velocity_limit_rad_s,
         .output_ramp = 0.0f,
     };
 
@@ -1567,9 +1573,9 @@ esp_err_t foc_motor_set_angle_pid(uint8_t motor_id, foc_pid_gains_t gains) {
     return ESP_OK;
 }
 
-/* 更新电压限幅与速度限幅，电压限幅上限为供电电压。 */
-esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float velocity_limit_rad_s) {
-    if (!prv_is_finite(voltage_limit_v) || !prv_is_finite(velocity_limit_rad_s)) {
+/* 更新电压限幅与速度限幅，速度限幅对外单位为 RPM。 */
+esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float velocity_limit_rpm) {
+    if (!prv_is_finite(voltage_limit_v) || !prv_is_finite(velocity_limit_rpm)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -1585,12 +1591,11 @@ esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float ve
 
     const float max_voltage = motor->params.supply_voltage_v;
     if ((voltage_limit_v < s_voltage_limit_min_v) || (voltage_limit_v > max_voltage) ||
-        (velocity_limit_rad_s < s_velocity_limit_min_rad_s) ||
-        (velocity_limit_rad_s > s_velocity_limit_max_rad_s)) {
+        (velocity_limit_rpm < s_velocity_limit_min_rpm) || (velocity_limit_rpm > s_velocity_limit_max_rpm)) {
         result = ESP_ERR_INVALID_ARG;
     } else {
         motor->params.voltage_limit_v = voltage_limit_v;
-        motor->params.velocity_limit_rad_s = velocity_limit_rad_s;
+        motor->params.velocity_limit_rpm = velocity_limit_rpm;
         if (motor->params.align_voltage_v > voltage_limit_v) {
             motor->params.align_voltage_v = voltage_limit_v;
         }
@@ -1620,10 +1625,10 @@ esp_err_t foc_motor_set_velocity_lpf(uint8_t motor_id, float time_constant_s) {
     return ESP_OK;
 }
 
-/* 更新运动轨迹加速度限幅。 */
-esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rad_s2) {
-    if (!prv_is_finite(acceleration_rad_s2) || (acceleration_rad_s2 < s_acceleration_min_rad_s2) ||
-        (acceleration_rad_s2 > s_acceleration_max_rad_s2)) {
+/* 更新运动轨迹加速度限幅，单位 RPM/s。 */
+esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rpm_s) {
+    if (!prv_is_finite(acceleration_rpm_s) || (acceleration_rpm_s < s_acceleration_min_rpm_s) ||
+        (acceleration_rpm_s > s_acceleration_max_rpm_s)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -1637,8 +1642,8 @@ esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rad_s2
         return ESP_ERR_TIMEOUT;
     }
 
-    motor->params.acceleration_rad_s2 = acceleration_rad_s2;
-    APP_LOGD(TAG, "motor=%u acceleration set to %.3f rad/s2", (unsigned)motor_id, (double)acceleration_rad_s2);
+    motor->params.acceleration_rpm_s = acceleration_rpm_s;
+    APP_LOGD(TAG, "motor=%u acceleration set to %.3f RPM/s", (unsigned)motor_id, (double)acceleration_rpm_s);
     xSemaphoreGive(motor->mutex);
     return ESP_OK;
 }
