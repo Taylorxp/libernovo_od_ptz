@@ -177,7 +177,7 @@
     <div class="tile"><div class="label">运行状态</div><div class="value" id="tileState">-</div></div>
     <div class="tile"><div class="label">控制模式</div><div class="value" id="tileMode">-</div></div>
     <div class="tile"><div class="label">角度</div><div class="value"><span id="tileAngle">-</span><span class="unit">rad</span></div></div>
-    <div class="tile"><div class="label">速度</div><div class="value"><span id="tileVel">-</span><span class="unit">rad/s</span></div></div>
+    <div class="tile"><div class="label">速度</div><div class="value"><span id="tileVel">-</span><span class="unit">RPM</span></div></div>
     <div class="tile"><div class="label">目标值</div><div class="value" id="tileTarget">-</div></div>
     <div class="tile"><div class="label">Uq / Ud</div><div class="value"><span id="tileUq">-</span><span class="unit">/</span><span id="tileUd">-</span><span class="unit">V</span></div></div>
     <div class="tile"><div class="label">驱动使能</div><div class="value" id="tileEn">-</div></div>
@@ -195,21 +195,21 @@
           <option value="POSITION">位置闭环</option>
         </select>
       </label>
-      <label>目标 <input id="targetInput" type="number" step="0.1" value="5"></label>
+      <label>目标 <input id="targetInput" type="number" step="1" value="10"></label>
       <button id="btnTargetDown">目标 −</button>
       <button id="btnTargetUp">目标 +</button>
       <button id="btnApplyMode" class="primary">设置模式与目标</button>
       <button id="btnApplyTarget">仅更新目标</button>
     </div>
     <div class="field-row">
-      <label>滑块 <input id="targetSlider" type="range" min="-20" max="20" step="0.1" value="5"></label>
-      <span class="hint" id="targetHint">速度目标：rad/s</span>
+      <label>滑块 <input id="targetSlider" type="range" min="-3000" max="3000" step="1" value="10"></label>
+      <span class="hint" id="targetHint">速度目标：RPM</span>
     </div>
     <div class="field-row">
       <span class="hint">快捷预设：</span>
-      <button data-preset-mode="VELOCITY" data-preset-target="5">速度 5</button>
-      <button data-preset-mode="VELOCITY" data-preset-target="10">速度 10</button>
-      <button data-preset-mode="VELOCITY" data-preset-target="-5">速度 -5</button>
+      <button data-preset-mode="VELOCITY" data-preset-target="10">速度 10 RPM</button>
+      <button data-preset-mode="VELOCITY" data-preset-target="60">速度 60 RPM</button>
+      <button data-preset-mode="VELOCITY" data-preset-target="-10">速度 -10 RPM</button>
       <button data-preset-mode="VELOCITY" data-preset-target="0">速度 0</button>
       <button data-preset-mode="POSITION" data-preset-target="1.57">位置 1.57 (90°)</button>
       <button data-preset-mode="POSITION" data-preset-target="3.14">位置 3.14 (180°)</button>
@@ -248,11 +248,11 @@
       <h2 style="margin-top:14px;">限幅、轨迹与滤波</h2>
       <div class="field-row">
         <label>电压限幅 <input id="voltLimit" type="number" step="0.1" min="0.1" max="12" value="5"></label>
-        <label>速度限幅 <input id="velLimit" type="number" step="1" value="40"></label>
+        <label>速度限幅 (RPM) <input id="velLimit" type="number" step="1" min="1" max="3000" value="382"></label>
       </div>
       <div class="field-row">
         <button id="btnSetLimit">下发限幅</button>
-        <label>加速度 <input id="accelInput" type="number" step="0.1" value="6.28"></label>
+        <label>加速度 (RPM/s) <input id="accelInput" type="number" step="10" min="1" max="30000" value="60"></label>
         <button id="btnSetAccel">下发加速度</button>
       </div>
       <div class="field-row">
@@ -287,7 +287,7 @@
 
   <section class="card chart-card">
     <div class="chart-head">
-      <div class="chart-title">速度跟踪（rad/s）</div>
+      <div class="chart-title">速度跟踪（RPM）</div>
       <div class="chart-note">实线：实测速度 · 虚线：目标速度</div>
     </div>
     <div class="chart-wrap">
@@ -298,7 +298,7 @@
     <details class="table-view">
       <summary>速度数据表（最近样本）</summary>
       <table>
-        <thead><tr><th>时间 (s)</th><th>速度 (rad/s)</th><th>目标 (rad/s)</th></tr></thead>
+        <thead><tr><th>时间 (s)</th><th>速度 (RPM)</th><th>目标 (RPM)</th></tr></thead>
         <tbody id="velTableBody"></tbody>
       </table>
     </details>
@@ -1123,7 +1123,7 @@
       const satCount = velSamples.filter((s) => Math.abs(s.uq) > voltageLimit * 0.98).length;
       const errPct = Math.abs(meanTgt) > 0.01 ? (Math.abs(meanVel - meanTgt) / Math.abs(meanTgt)) * 100 : 0;
       els.velStats.textContent =
-        `统计（速度，最近 ${velSamples.length} 点）：均值 ${meanVel.toFixed(2)} rad/s · 目标 ${meanTgt.toFixed(2)} ·` +
+        `统计（速度，最近 ${velSamples.length} 点）：均值 ${meanVel.toFixed(2)} RPM · 目标 ${meanTgt.toFixed(2)} ·` +
         ` 标准差 ${stdVel.toFixed(2)} · 均值偏差 ${errPct.toFixed(1)}% · uq 饱和 ${satCount} 次`;
     } else {
       els.velStats.textContent = '统计：当前不在速度模式';
@@ -1147,17 +1147,17 @@
   /* 根据模式同步目标输入框、滑块范围与显示提示。 */
   function syncTargetControls(mode, value) {
     const isPosition = mode === 'POSITION';
-    const numeric = Number.isFinite(Number(value)) ? Number(value) : (isPosition ? 0 : 5);
+    const numeric = Number.isFinite(Number(value)) ? Number(value) : (isPosition ? 0 : 10);
     els.targetInput.value = String(numeric);
-    els.targetInput.step = '0.1';
-    els.targetSlider.min = isPosition ? '-6.28' : '-20';
-    els.targetSlider.max = isPosition ? '6.28' : '20';
-    els.targetSlider.step = '0.01';
+    els.targetInput.step = isPosition ? '0.1' : '1';
+    els.targetSlider.min = isPosition ? '-6.28' : '-3000';
+    els.targetSlider.max = isPosition ? '6.28' : '3000';
+    els.targetSlider.step = isPosition ? '0.01' : '1';
     els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
       Math.min(Number(els.targetSlider.max), numeric)));
     els.targetHint.textContent = isPosition
       ? `位置目标：${numeric.toFixed(2)} rad = ${(numeric * 180 / Math.PI).toFixed(0)}°`
-      : `速度目标：${numeric.toFixed(2)} rad/s`;
+      : `速度目标：${numeric.toFixed(2)} RPM`;
   }
 
   /* 按固定节拍刷新图表，避免每条遥测都重绘。 */
@@ -1222,7 +1222,7 @@
       const hintValue = Number(value);
       els.targetHint.textContent = els.modeSelect.value === 'POSITION'
         ? `位置目标：${hintValue.toFixed(2)} rad = ${(hintValue * 180 / Math.PI).toFixed(0)}°`
-        : `速度目标：${hintValue.toFixed(2)} rad/s`;
+        : `速度目标：${hintValue.toFixed(2)} RPM`;
     });
     els.targetSlider.addEventListener('change', () => {
       /* 松开滑块即下发当前目标，便于连续拖动观察跟随效果。 */
@@ -1239,10 +1239,10 @@
         Math.min(Number(els.targetSlider.max), value)));
       els.targetHint.textContent = els.modeSelect.value === 'POSITION'
         ? `位置目标：${value.toFixed(2)} rad = ${(value * 180 / Math.PI).toFixed(0)}°`
-        : `速度目标：${value.toFixed(2)} rad/s`;
+        : `速度目标：${value.toFixed(2)} RPM`;
     });
     document.getElementById('btnTargetDown').addEventListener('click', () => {
-      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 0.5;
+      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 10;
       const value = Number(els.targetInput.value) - stepSize;
       els.targetInput.value = value.toFixed(2);
       els.targetInput.dispatchEvent(new Event('input'));
@@ -1251,7 +1251,7 @@
       }
     });
     document.getElementById('btnTargetUp').addEventListener('click', () => {
-      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 0.5;
+      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 10;
       const value = Number(els.targetInput.value) + stepSize;
       els.targetInput.value = value.toFixed(2);
       els.targetInput.dispatchEvent(new Event('input'));
@@ -1329,7 +1329,7 @@
     });
     document.getElementById('modeSelect').addEventListener('change', (event) => {
       /* 切换模式时同步目标输入框、滑块和单位提示，避免把速度目标误用作位置目标。 */
-      syncTargetControls(event.target.value, event.target.value === 'POSITION' ? 0 : 5);
+      syncTargetControls(event.target.value, event.target.value === 'POSITION' ? 0 : 10);
     });
   }
 
