@@ -61,8 +61,9 @@ esp_err_t as5600_init(const as5600_config_t* config, as5600_t* encoder) {
     }
 
     encoder->is_initialized = true;
-    APP_LOGI(TAG, "as5600 initialized, port=%d sda=%d scl=%d", config->i2c_port, config->sda_gpio,
-             config->scl_gpio);
+    /* 记录实际配置的 I2C 引脚与速率，便于核对硬件接线。 */
+    APP_LOGI(TAG, "as5600 initialized, port=%d sda=%d scl=%d speed_hz=%u", config->i2c_port, config->sda_gpio,
+             config->scl_gpio, (unsigned)config->speed_hz);
     /* 读取磁铁状态寄存器，辅助定位编码器角度恒为 0 是否由磁铁缺失导致。 */
     uint8_t status = 0U;
     if (as5600_read_status(encoder, &status) == ESP_OK) {

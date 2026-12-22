@@ -662,6 +662,7 @@ static esp_err_t prv_init_hardware(foc_motor_instance_t* motor, const foc_motor_
         .scl_gpio = hw->scl_gpio,
         .i2c_port = hw->i2c_port,
         .address = hw->encoder_address,
+        /* 单电机统一使用配置的 AS5600 I2C 速率。 */
         .speed_hz = (uint32_t)FOC_ENCODER_I2C_SPEED_HZ,
     };
     err = as5600_init(&encoder_config, &motor->encoder);

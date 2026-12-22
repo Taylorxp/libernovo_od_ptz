@@ -7,6 +7,7 @@
  */
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "driver/mcpwm_prelude.h"
@@ -31,7 +32,7 @@ typedef struct {
     float w; /*!< W（in3）相占空比。 */
 } foc_pwm_duty_t;
 
-/** PWM 驱动实例，由调用方持有，支持多台电机独立初始化。 */
+/** PWM 驱动实例，由调用方持有。 */
 typedef struct {
     mcpwm_timer_handle_t timer;           /*!< MCPWM 定时器句柄。 */
     mcpwm_oper_handle_t operators[3];     /*!< 三相操作器句柄。 */
@@ -73,7 +74,7 @@ void foc_pwm_driver_set_enable(foc_pwm_driver_t* driver, bool is_enabled);
 /**
  * @brief 关闭驱动使能并释放该实例的 MCPWM 资源。
  *
- * 只释放本实例资源，不影响其他电机实例；可重复调用。
+ * 可重复调用。
  *
  * @param[in,out] driver 驱动实例。
  */

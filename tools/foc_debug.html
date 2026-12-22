@@ -161,7 +161,6 @@
       <label>当前电机
         <select id="motorSelect">
           <option value="1">电机 1</option>
-          <option value="2">电机 2</option>
         </select>
       </label>
       <span class="spacer"></span>
@@ -335,10 +334,10 @@
     readLoopActive: false,
     rxBuffer: '',
     connected: false,
-    /** 当前在页面显示与控制的电机编号（1 或 2）。 */
+    /** 当前在页面显示与控制的电机编号（单电机固件固定为 1）。 */
     selectedMotor: 1,
-    /** 每台电机独立的滚动样本数组，按电机编号索引。 */
-    samplesByMotor: { 1: [], 2: [] },
+    /** 电机滚动样本数组，按电机编号索引。 */
+    samplesByMotor: { 1: [] },
     /** 每个图表独立的悬停索引（-1 表示未悬停）。 */
     hover: { vel: -1, pos: -1 },
     /** 纯文本日志副本，用于导出。 */
@@ -583,8 +582,8 @@
       const isErr = line.startsWith('ERR ');
       logLine('< ' + line, isErr ? 'err' : 'rx');
       setActionStatus(line, isErr);
-      if (line.startsWith('OK PARAMS ') || line.startsWith('OK M1 PARAMS ') ||
-          line.startsWith('OK M2 PARAMS ')) {
+      /* 单电机固件只返回 M1 参数。 */
+      if (line.startsWith('OK PARAMS ') || line.startsWith('OK M1 PARAMS ')) {
         fillParamInputs(line);
       }
       return;
@@ -1171,8 +1170,8 @@
     });
     document.getElementById('btnStop').addEventListener('click', () => sendCommand(motorCommand('STOP')));
     document.getElementById('btnStopAll').addEventListener('click', async () => {
+      /* 单电机固件只需停止 M1。 */
       await sendCommand('M1 STOP');
-      await sendCommand('M2 STOP');
     });
     document.getElementById('btnAlign').addEventListener('click', () => sendCommand(motorCommand('ALIGN')));
     document.getElementById('btnGet').addEventListener('click', () => sendCommand(motorCommand('GET')));

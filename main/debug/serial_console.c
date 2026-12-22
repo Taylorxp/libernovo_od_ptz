@@ -1,10 +1,10 @@
 /**
  * @file serial_console.c
- * @brief 串口调试控制台实现：双电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
+ * @brief 串口调试控制台实现：单电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
  *
  * 行协议：
- * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 或 `M2` 开头：
- *   `M1 MODE VELOCITY <rad/s>`、`M2 MODE POSITION <rad>`、`M1 TARGET <v>`、`M1 STOP`、`M1 ALIGN`、
+ * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 开头：
+ *   `M1 MODE VELOCITY <rad/s>`、`M1 MODE POSITION <rad>`、`M1 TARGET <v>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel>`、`M1 LPF <tc>`、
  *   `M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
  * - 全局命令：`TELEM <hz>`、`STATS`、`HELP`。
@@ -108,7 +108,7 @@ static void prv_reply(const char* format, ...) {
     prv_write_line(s_format_buffer);
 }
 
-/* 将外部传入的 M1/M2 前缀解析为内部电机编号（0/1）；格式非法返回 false。 */
+/* 将外部传入的 M1 前缀解析为内部电机编号（0）；格式非法或编号超出当前电机数量时返回 false。 */
 static bool prv_parse_motor_prefix(const char* text, uint8_t* motor_id) {
     if ((text == NULL) || (motor_id == NULL) || (text[0] != 'M') || (text[1] == '\0') ||
         (text[2] != '\0')) {
@@ -180,10 +180,11 @@ static void prv_reply_stats(void) {
 
 /* 输出命令帮助说明。 */
 static void prv_reply_help(void) {
-    prv_reply("OK HELP commands: M<1|2> MODE VELOCITY <v> | M<1|2> MODE POSITION <rad> | M<1|2> TARGET <v> | "
-              "M<1|2> STOP | M<1|2> ALIGN | M<1|2> PID VEL <p> <i> <d> | M<1|2> PID ANG <p> <i> <d> | "
-              "M<1|2> LIMIT <v_lim> <vel_lim> | M<1|2> LPF <tc> | M<1|2> MOTOR <pole_pairs> <supply_v> | "
-              "M<1|2> GET | TELEM <hz> | STATS | HELP\r\n");
+    /* 单电机固件只接受 M1 前缀。 */
+    prv_reply("OK HELP commands: M1 MODE VELOCITY <v> | M1 MODE POSITION <rad> | M1 TARGET <v> | "
+              "M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | M1 PID ANG <p> <i> <d> | "
+              "M1 LIMIT <v_lim> <vel_lim> | M1 LPF <tc> | M1 MOTOR <pole_pairs> <supply_v> | "
+              "M1 GET | TELEM <hz> | STATS | HELP\r\n");
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -418,8 +419,8 @@ static void prv_dispatch_line(char* line) {
 
     uint8_t motor_id = 0U;
     if (!prv_parse_motor_prefix(args[0], &motor_id)) {
-        /* 不带 M1/M2 前缀的命令提示格式，便于调试。 */
-        prv_reply("ERR motor prefix M1/M2 required, type HELP\r\n");
+        /* 单电机固件只识别 M1 前缀，便于调试时快速发现前缀写错。 */
+        prv_reply("ERR motor prefix M1 required, type HELP\r\n");
         return;
     }
 
@@ -475,7 +476,7 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
               (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0);
 }
 
-/* 串口控制台任务主循环：收命令、按节奏输出两台电机遥测与周期资源统计。 */
+/* 串口控制台任务主循环：收命令、按节奏输出电机遥测与周期资源统计。 */
 static void prv_console_task(void* argument) {
     (void)argument;
     uint8_t rx_buffer[64];
