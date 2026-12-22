@@ -76,7 +76,9 @@
 ## 6. 故障排查
 
 - `state=fault` 且日志 `alignment failed`：对齐时电机没有动作，检查供电、驱动使能接线，排除后发 `M1 ALIGN` 重新对齐。
-- `state=fault` 且日志 `i2c read failed` / `as5600 init failed`：检查 AS5600 接线（电机 2 的 SDA 是 GPIO3），排除后发 `M1 ALIGN`。
+- `state=fault` 且日志 `i2c read failed` / `as5600 init failed`：检查 AS5600 接线（SDA 是 GPIO5、SCL 是 GPIO4），排除后发 `M1 ALIGN`。
+- `state=fault` 且日志 `actual overspeed`：实测速度触发保护，驱动已关断。默认限速 40 rad/s 时，普通超速门限 44 rad/s 持续 50 ms，严重超速门限 88 rad/s 持续 5 ms；门限随 LIMIT 速度限幅变化。检查负载、编码器与控制参数，确认停稳并排除原因后重新对齐。
+- 日志 `encoder measurement gap`：使能期间有效编码器采样间隔超过 10 ms，固件关闭驱动以避免跨半圈后速度或角度判断错误。
 - `ERR mode rejected`：电机处于 fault，先 `M1 ALIGN`。
-- `ERR motor prefix M1/M2 required`：命令缺少 `M1` 或 `M2` 前缀。
+- `ERR motor prefix M1 required`：命令缺少 `M1` 前缀。
 - 更多日志：勾选「日志显示 TELE 遥测行」，或使用「导出日志」保存。

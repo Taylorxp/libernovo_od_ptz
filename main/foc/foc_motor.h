@@ -55,9 +55,9 @@ typedef struct {
     uint32_t timestamp_ms;         /*!< 采样时间戳，单位 ms（单调运行时间）。 */
     foc_mode_t mode;               /*!< 当前控制模式。 */
     foc_state_t state;             /*!< 当前控制状态。 */
-    float angle_rad;               /*!< 电机轴多圈机械角度，单位 rad。 */
+    double angle_rad;              /*!< 电机轴多圈机械角度，单位 rad，保留长期运行的计数精度。 */
     float velocity_rad_s;          /*!< 滤波后的电机轴速度，单位 rad/s。 */
-    float target;                  /*!< 当前目标值：速度模式为 rad/s，位置模式为 rad。 */
+    double target;                 /*!< 当前目标值：速度模式为 rad/s，位置模式为 rad。 */
     float uq_v;                    /*!< 交轴电压输出，单位 V。 */
     float ud_v;                    /*!< 直轴电压输出，单位 V。 */
     bool is_enabled;               /*!< 驱动使能引脚当前电平状态。 */
@@ -82,7 +82,7 @@ esp_err_t foc_motor_init(uint8_t motor_id);
  * @param[in] target 目标值：速度模式为 rad/s，位置模式为 rad。
  * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
  */
-esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, float target);
+esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target);
 
 /**
  * @brief 在运行状态下更新指定电机的目标值。
@@ -92,7 +92,7 @@ esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, float target);
  * @return 成功返回 `ESP_OK`，参数非法返回 `ESP_ERR_INVALID_ARG`，
  *         非运行状态返回 `ESP_ERR_INVALID_STATE`。
  */
-esp_err_t foc_motor_set_target(uint8_t motor_id, float target);
+esp_err_t foc_motor_set_target(uint8_t motor_id, double target);
 
 /**
  * @brief 请求停止指定电机：关闭驱动并回到空闲状态。

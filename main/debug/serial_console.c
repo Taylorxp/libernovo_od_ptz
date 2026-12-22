@@ -139,6 +139,20 @@ static bool prv_parse_float(const char* text, float* value) {
     return true;
 }
 
+/* 解析位置和速度目标，避免大角度位置命令在串口入口被舍入为单精度。 */
+static bool prv_parse_double(const char* text, double* value) {
+    if ((text == NULL) || (value == NULL)) {
+        return false;
+    }
+    char* end = NULL;
+    const double parsed = strtod(text, &end);
+    if ((end == text) || (*end != '\0') || !isfinite(parsed)) {
+        return false;
+    }
+    *value = parsed;
+    return true;
+}
+
 /* 解析无符号整数，必须完整消耗字符串。 */
 static bool prv_parse_u32(const char* text, uint32_t* value) {
     if ((text == NULL) || (value == NULL)) {
@@ -236,8 +250,9 @@ static void prv_handle_mode_command(uint8_t motor_id, char* const args[], int ar
         return;
     }
 
-    float target = 0.0f;
-    if (!prv_parse_float(args[2], &target)) {
+    /* MODE 命令中的位置目标需保留多圈角度精度。 */
+    double target = 0.0;
+    if (!prv_parse_double(args[2], &target)) {
         prv_reply("ERR invalid target\r\n");
         return;
     }
@@ -257,8 +272,9 @@ static void prv_handle_target_command(uint8_t motor_id, char* const args[], int 
         return;
     }
 
-    float target = 0.0f;
-    if (!prv_parse_float(args[1], &target)) {
+    /* 在线目标更新与 MODE 采用同样的双精度解析。 */
+    double target = 0.0;
+    if (!prv_parse_double(args[1], &target)) {
         prv_reply("ERR invalid target\r\n");
         return;
     }

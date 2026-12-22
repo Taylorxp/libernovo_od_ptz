@@ -16,7 +16,6 @@ static const char* TAG = "[as5600]";
 enum {
     AS5600_REG_STATUS = 0x0B,
     AS5600_REG_RAW_ANGLE_MSB = 0x0C,
-    AS5600_RAW_ANGLE_MAX = 4096,
     AS5600_I2C_TIMEOUT_MS = 20,
 };
 
@@ -110,7 +109,7 @@ esp_err_t as5600_read_raw_angle(as5600_t* encoder, uint16_t* raw_angle) {
 
     *raw_angle = (uint16_t)(((uint16_t)rx_buffer[0] << 8) | (uint16_t)rx_buffer[1]);
     /* 原始角度只使用低 12 位有效数据。 */
-    *raw_angle &= 0x0FFFU;
+    *raw_angle &= (uint16_t)(AS5600_COUNTS_PER_REV - 1);
     return ESP_OK;
 }
 
@@ -118,7 +117,18 @@ esp_err_t as5600_read_raw_angle(as5600_t* encoder, uint16_t* raw_angle) {
 float as5600_raw_to_radians(uint16_t raw_angle) {
     /* 每圈 4096 计数对应 2*pi 弧度。 */
     const float full_circle_rad = 6.28318530717958647692f;
-    return ((float)(raw_angle % AS5600_RAW_ANGLE_MAX) * full_circle_rad) / (float)AS5600_RAW_ANGLE_MAX;
+    return ((float)(raw_angle % AS5600_COUNTS_PER_REV) * full_circle_rad) / (float)AS5600_COUNTS_PER_REV;
+}
+
+/* 在整数域处理跨圈回绕，避免将原始读数先转换为浮点角度再求差。 */
+int32_t as5600_angle_delta_counts(uint16_t current_angle, uint16_t previous_angle) {
+    int32_t delta = (int32_t)current_angle - (int32_t)previous_angle;
+    if (delta >= (AS5600_COUNTS_PER_REV / 2)) {
+        delta -= AS5600_COUNTS_PER_REV;
+    } else if (delta < -(AS5600_COUNTS_PER_REV / 2)) {
+        delta += AS5600_COUNTS_PER_REV;
+    }
+    return delta;
 }
 
 /* 删除设备与总线，允许重复调用。 */

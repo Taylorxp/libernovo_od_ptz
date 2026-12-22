@@ -16,6 +16,11 @@
 extern "C" {
 #endif
 
+/* AS5600 的 12 位原始角度分辨率，每机械圈 4096 个计数。 */
+enum {
+    AS5600_COUNTS_PER_REV = 4096,
+};
+
 /** 单台电机 AS5600 硬件配置。 */
 typedef struct {
     int sda_gpio;           /*!< I2C SDA 引脚。 */
@@ -66,6 +71,15 @@ esp_err_t as5600_read_status(as5600_t* encoder, uint8_t* status);
  * @return 机械角度（弧度）。
  */
 float as5600_raw_to_radians(uint16_t raw_angle);
+
+/**
+ * @brief 计算相邻原始角度的最短有符号计数差，正确跨越一圈的零点。
+ *
+ * @param[in] current_angle 当前原始计数，范围 0~4095。
+ * @param[in] previous_angle 上一笔原始计数，范围 0~4095。
+ * @return 计数差，范围 [-2048, 2047]。
+ */
+int32_t as5600_angle_delta_counts(uint16_t current_angle, uint16_t previous_angle);
 
 /**
  * @brief 释放编码器实例的 I2C 设备与总线资源，可重复调用。
