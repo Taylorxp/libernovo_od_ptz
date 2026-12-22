@@ -1,11 +1,14 @@
 /**
  * @file foc_motor.c
- * @brief 单电机 FOC 控制核心实现：隔离状态机、上电对齐与闭环控制。
+ * @brief 单电机 FOC 控制核心实现：隔离状态机、上电对齐、轨迹规划与安全保护。
  *
  * 任务划分：
- * - 控制任务以 1 kHz 周期处理已初始化电机：读取 AS5600、
- *   更新多圈角度与滤波速度、运行 PID、计算 SVPWM 占空比并写入 MCPWM 组。
+ * - 控制任务以 1 kHz 周期处理已初始化电机：读取 AS5600 与磁状态、
+ *   更新多圈角度与自适应速度、运行轨迹规划与 PID、计算 SVPWM 占空比并写入 MCPWM 组。
  * - 串口调试任务通过实例互斥锁访问参数槽与命令槽。
+ *
+ * 安全行为对齐参考安全版：上电对齐完成后保持停止，必须显式使能；
+ * 运行中受心跳超时、反馈超时、磁状态、角度跳变、超速与外部位置扰动保护。
  */
 
 #include "foc_motor.h"
@@ -13,6 +16,8 @@
 #include <float.h>
 #include <math.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -23,19 +28,44 @@
 #include "as5600.h"
 #include "foc_config.h"
 #include "foc_math.h"
+#include "foc_motion.h"
 #include "foc_pid.h"
 #include "foc_pwm_driver.h"
 
 static const char* TAG = "[foc_motor]";
 
-/* 参数校验边界常量。 */
+/* 参数校验边界与保护时间常量。 */
 enum {
     FOC_POLE_PAIRS_MIN = 1,
     FOC_POLE_PAIRS_MAX = 64,
-    FOC_OVERSPEED_HOLD_US = 50000,         /* 普通超速持续 50 ms 触发保护。 */
+    FOC_OVERSPEED_HOLD_US = 50000,          /* 普通超速持续 50 ms 触发保护。 */
     FOC_SEVERE_OVERSPEED_HOLD_US = 5000,    /* 严重超速持续 5 ms 触发保护。 */
     FOC_MAX_ENCODER_SAMPLE_GAP_US = 10000,  /* 运行中编码器采样间隔上限，避免跨半圈后误判方向。 */
+    FOC_FEEDBACK_TIMEOUT_US = 50000,        /* 反馈新鲜度上限 50 ms，对齐参考安全版。 */
+    FOC_HEARTBEAT_TIMEOUT_US = 1500000,     /* 运行中心跳超时 1500 ms。 */
+    FOC_MAGNET_POLL_ENABLED_US = 20000,     /* 使能时磁状态轮询周期 20 ms。 */
+    FOC_MAGNET_POLL_IDLE_US = 100000,       /* 空闲时磁状态轮询周期 100 ms。 */
+    FOC_MAGNET_MISSING_HOLD_US = 20000,     /* 未检测到磁铁持续 20 ms 后停机。 */
+    FOC_SPEED_HISTORY_SIZE = 32,            /* 自适应速度估计历史样本数，约 32 ms 窗口。 */
+    FOC_SPEED_MIN_COUNTS = 8,               /* 速度估计至少累计的编码器计数变化。 */
+    FOC_SPEED_MIN_WINDOW_US = 2000,         /* 速度估计最小时间窗口 2 ms。 */
+    FOC_SPEED_MAX_WINDOW_US = 20000,        /* 速度估计最大时间窗口 20 ms。 */
+    FOC_SPEED_MIN_US = 100,                 /* 有效速度估计的最小时间跨度。 */
+    FOC_ANGLE_JUMP_MAX_RPM = 12000,         /* 角度跳变合理性检查的最大折算转速。 */
 };
+
+/* 停止动作类型：命令停止、可恢复保护故障、需重新对齐的故障。 */
+typedef enum {
+    FOC_STOP_KIND_COMMAND = 0,       /*!< 显式停机或心跳超时，保留对齐。 */
+    FOC_STOP_KIND_SAFE_FAULT = 1,    /*!< 连续采样保护故障，保留对齐便于重新使能。 */
+    FOC_STOP_KIND_FAULT_REALIGN = 2, /*!< 编码器/对齐异常，清除对齐需重新 ALIGN。 */
+} foc_stop_kind_t;
+
+/* 自适应速度估计的历史样本。 */
+typedef struct {
+    int64_t stamp_us;   /*!< 采样时间戳，单位 us。 */
+    int64_t mech_count; /*!< 采样时的多圈机械整数计数。 */
+} foc_speed_sample_t;
 
 static const float s_two_pi = 6.28318530717958647692f;
 /* 原始整数计数到机械弧度的双精度比例，每圈固定 4096 个计数。 */
@@ -45,12 +75,24 @@ static const float s_supply_voltage_max_v = 60.0f;
 static const float s_voltage_limit_min_v = 0.1f;
 static const float s_velocity_limit_min_rad_s = 0.1f;
 static const float s_velocity_limit_max_rad_s = 200.0f;
+static const float s_acceleration_min_rad_s2 = 0.1f;
+static const float s_acceleration_max_rad_s2 = 3141.6f;
+static const float s_ramp_min_v_s = 10.0f;
+static const float s_ramp_max_v_s = 100000.0f;
 static const float s_lpf_tc_max_s = 1.0f;
 /* 超速检测独立于用户可调的速度环滤波参数。 */
 static const float s_protection_filter_tc_s = 0.01f;
 static const float s_overspeed_margin_rad_s = 2.0f;
 static const float s_overspeed_margin_ratio = 0.1f;
 static const float s_severe_overspeed_ratio = 2.0f;
+/* 速度超过 200 RPM（20.94 rad/s）时降低速度环增益，与参考实现一致。 */
+static const float s_high_speed_threshold_rad_s = 20.943951f;
+static const float s_high_speed_p_scale = 2.0f / 3.0f;
+static const float s_high_speed_i_scale = 8.0f / 15.0f;
+/* 位置模式外部扰动上限 200°。 */
+static const double s_disturbance_limit_rad = 3.490658503988659;
+/* 安全保护编译开关，0 时编译为台架旁路版本。 */
+static const bool s_protections_enabled = (FOC_MOTION_PROTECTIONS != 0);
 
 /* 对齐阶段枚举：按官方 SimpleFOC initFOC 流程执行。 */
 typedef enum {
@@ -68,6 +110,9 @@ typedef struct {
     foc_mode_t mode;      /*!< 请求的控制模式。 */
     bool target_valid;    /*!< 目标更新命令有效。 */
     double target;        /*!< 请求的目标值，位置命令保留双精度。 */
+    bool enable_valid;    /*!< 使能/停机请求有效。 */
+    bool enable;          /*!< true 请求使能，false 请求停机。 */
+    bool heartbeat;       /*!< 刷新心跳请求。 */
 } foc_command_slot_t;
 
 /* 仅控制任务访问的内部运行状态。 */
@@ -76,6 +121,9 @@ typedef struct {
     foc_mode_t mode;           /*!< 当前控制模式。 */
     double target;             /*!< 当前目标值。 */
     bool is_aligned;           /*!< 对齐零点是否有效。 */
+    bool foc_ok;               /*!< FOC 初始化与对齐是否有效。 */
+    bool sensor_present;       /*!< 启动/对齐探测时编码器与磁铁是否就绪。 */
+    bool feedback_valid;       /*!< 编码器反馈是否有效且未超时。 */
     int8_t direction;          /*!< 传感器方向：+1 或 -1。 */
     int64_t zero_mech_count;   /*!< 电角度为 0 时的原始机械多圈计数。 */
     int64_t mech_count;        /*!< 原始机械多圈整数计数，逐计数累计不丢精度。 */
@@ -91,6 +139,34 @@ typedef struct {
     float protection_speed_rad_s; /*!< 独立滤波后的实测速度绝对值。 */
     int64_t overspeed_since_us;   /*!< 普通超速开始时间，0 表示未持续超速。 */
     int64_t severe_overspeed_since_us; /*!< 严重超速开始时间，0 表示未持续超速。 */
+    foc_motion_t motion;       /*!< 轨迹规划状态。 */
+    int64_t last_good_sample_us; /*!< 最近一次有效采样的时间戳。 */
+    uint16_t last_good_raw;    /*!< 最近一次有效采样的原始计数。 */
+    bool has_last_good_raw;    /*!< 是否存在最近一次有效原始计数。 */
+    uint32_t sample_count;     /*!< 有效采样累计次数。 */
+    uint32_t read_failures;    /*!< 编码器读取失败累计次数。 */
+    uint32_t fault_stops;      /*!< 运行中保护停机累计次数。 */
+    uint8_t magnet_status;     /*!< 最近一次 AS5600 状态寄存器值。 */
+    bool magnet_valid;         /*!< 磁状态是否有效且检测到磁铁。 */
+    uint32_t magnet_read_failures; /*!< 磁状态读取失败累计次数。 */
+    int64_t magnet_good_us;    /*!< 最近一次磁状态有效时间。 */
+    int64_t magnet_bad_since_us; /*!< 未检测到磁铁开始时间。 */
+    int64_t last_magnet_poll_us; /*!< 最近一次磁状态轮询时间。 */
+    int64_t last_heartbeat_us; /*!< 最近一次心跳刷新时间。 */
+    char stop_reason[FOC_STOP_REASON_MAX_BYTES]; /*!< 最近一次停止或故障原因。 */
+    foc_speed_sample_t speed_history[FOC_SPEED_HISTORY_SIZE]; /*!< 自适应速度估计历史。 */
+    size_t speed_history_head; /*!< 历史环形缓冲写位置。 */
+    size_t speed_history_count; /*!< 历史有效样本数。 */
+    bool applied_valid;        /*!< 在线参数快照是否已初始化。 */
+    float applied_velocity_kp; /*!< 已应用速度环 Kp。 */
+    float applied_velocity_ki; /*!< 已应用速度环 Ki。 */
+    float applied_velocity_kd; /*!< 已应用速度环 Kd。 */
+    float applied_angle_kp;    /*!< 已应用位置环 Kp。 */
+    float applied_angle_ki;    /*!< 已应用位置环 Ki。 */
+    float applied_angle_kd;    /*!< 已应用位置环 Kd。 */
+    float applied_voltage_limit_v; /*!< 已应用电压限幅。 */
+    float applied_velocity_limit_rad_s; /*!< 已应用速度限幅。 */
+    float applied_velocity_ramp_v_s; /*!< 已应用电压输出斜坡。 */
 } foc_runtime_t;
 
 /* 暂存的目标命令：模式与目标值。 */
@@ -124,6 +200,7 @@ typedef struct {
     foc_command_slot_t command;            /*!< 命令槽。 */
     foc_telemetry_t telemetry;             /*!< 遥测快照。 */
     foc_state_t shared_state;              /*!< 共享状态快照。 */
+    foc_mode_t shared_mode;                /*!< 共享控制模式快照。 */
     foc_runtime_t runtime;                 /*!< 控制任务私有运行状态。 */
     foc_deferred_command_t deferred;       /*!< 暂存命令。 */
     foc_align_runtime_t align;             /*!< 对齐运行变量。 */
@@ -138,6 +215,8 @@ static const foc_params_t s_default_params = {
     .supply_voltage_v = FOC_DEFAULT_SUPPLY_VOLTAGE_V,
     .voltage_limit_v = FOC_DEFAULT_VOLTAGE_LIMIT_V,
     .velocity_limit_rad_s = FOC_DEFAULT_VELOCITY_LIMIT_RAD_S,
+    .acceleration_rad_s2 = FOC_DEFAULT_ACCELERATION_RAD_S2,
+    .velocity_ramp_v_s = FOC_DEFAULT_VELOCITY_RAMP_V_S,
     .align_voltage_v = FOC_DEFAULT_ALIGN_VOLTAGE_V,
     .velocity_lpf_tc_s = FOC_DEFAULT_VELOCITY_LPF_TC_S,
     .velocity_kp = FOC_DEFAULT_VEL_LOOP_KP,
@@ -163,6 +242,11 @@ static foc_motor_instance_t* prv_motor_from_id(uint8_t motor_id) {
 
 /* 判断数值是否为有限浮点数。 */
 static bool prv_is_finite(float value) {
+    return isfinite(value);
+}
+
+/* 判断数值是否为有限双精度浮点数。 */
+static bool prv_is_finite_double(double value) {
     return isfinite(value);
 }
 
@@ -203,11 +287,73 @@ static void prv_update_control_angle(foc_motor_instance_t* motor) {
     motor->runtime.control_angle = (double)count * s_rad_per_count;
 }
 
+/* 记录最近一次停止或故障原因，供遥测与诊断输出。 */
+static void prv_set_stop_reason(foc_motor_instance_t* motor, const char* reason) {
+    (void)snprintf(motor->runtime.stop_reason, sizeof(motor->runtime.stop_reason), "%s",
+                   (reason != NULL) ? reason : "");
+}
+
 /* 停止、故障及重新对齐时清除保护历史，防止旧计时影响下一次运动。 */
 static void prv_reset_speed_protection(foc_motor_instance_t* motor) {
     motor->runtime.protection_speed_rad_s = 0.0f;
     motor->runtime.overspeed_since_us = 0;
     motor->runtime.severe_overspeed_since_us = 0;
+}
+
+/* 清空自适应速度估计历史，重新建立窗口基准。 */
+static void prv_reset_speed_history(foc_motor_instance_t* motor) {
+    motor->runtime.speed_history_head = 0U;
+    motor->runtime.speed_history_count = 0U;
+}
+
+/* 向速度历史追加当前采样，环形覆盖最旧样本。 */
+static void prv_push_speed_sample(foc_motor_instance_t* motor, int64_t now_us) {
+    foc_runtime_t* runtime = &motor->runtime;
+    runtime->speed_history[runtime->speed_history_head].stamp_us = now_us;
+    runtime->speed_history[runtime->speed_history_head].mech_count = runtime->mech_count;
+    runtime->speed_history_head = (runtime->speed_history_head + 1U) % (size_t)FOC_SPEED_HISTORY_SIZE;
+    if (runtime->speed_history_count < (size_t)FOC_SPEED_HISTORY_SIZE) {
+        ++runtime->speed_history_count;
+    }
+}
+
+/* 按自适应时间/计数窗口估算原始机械角速度，无运动时精确返回 0。 */
+static float prv_estimate_velocity(foc_motor_instance_t* motor) {
+    const foc_runtime_t* runtime = &motor->runtime;
+    if (runtime->speed_history_count < 2U) {
+        return 0.0f;
+    }
+
+    const size_t newest_index = (runtime->speed_history_head + (size_t)FOC_SPEED_HISTORY_SIZE - 1U) %
+                                (size_t)FOC_SPEED_HISTORY_SIZE;
+    const foc_speed_sample_t* newest = &runtime->speed_history[newest_index];
+    const foc_speed_sample_t* oldest = newest;
+    for (size_t back = 1U; back < runtime->speed_history_count; ++back) {
+        const size_t index = (newest_index + (size_t)FOC_SPEED_HISTORY_SIZE - back) %
+                             (size_t)FOC_SPEED_HISTORY_SIZE;
+        const foc_speed_sample_t* candidate = &runtime->speed_history[index];
+        oldest = candidate;
+        const int64_t age_us = newest->stamp_us - candidate->stamp_us;
+        const int64_t count_delta = llabs(newest->mech_count - candidate->mech_count);
+        if ((count_delta >= (int64_t)FOC_SPEED_MIN_COUNTS) && (age_us >= (int64_t)FOC_SPEED_MIN_WINDOW_US)) {
+            break;
+        }
+        if (age_us >= (int64_t)FOC_SPEED_MAX_WINDOW_US) {
+            break;
+        }
+    }
+    if (oldest == newest) {
+        const size_t previous_index = (newest_index + (size_t)FOC_SPEED_HISTORY_SIZE - 1U) %
+                                      (size_t)FOC_SPEED_HISTORY_SIZE;
+        oldest = &runtime->speed_history[previous_index];
+    }
+
+    const int64_t span_us = newest->stamp_us - oldest->stamp_us;
+    if (span_us < (int64_t)FOC_SPEED_MIN_US) {
+        return 0.0f;
+    }
+    const double delta_rad = (double)(newest->mech_count - oldest->mech_count) * s_rad_per_count;
+    return (float)((delta_rad * (double)runtime->direction) / ((double)span_us * 1.0e-6));
 }
 
 /* 更新共享状态，供串口任务查询。 */
@@ -249,13 +395,14 @@ static void prv_enable_zero_vector(foc_motor_instance_t* motor) {
     motor->runtime.is_enabled = true;
 }
 
-/* 在互斥锁保护下刷新遥测快照。 */
+/* 在互斥锁保护下刷新遥测快照，供串口与网页显示。 */
 static void prv_publish_telemetry(foc_motor_instance_t* motor) {
+    const int64_t now_us = esp_timer_get_time();
     if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
         return;
     }
 
-    motor->telemetry.timestamp_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    motor->telemetry.timestamp_ms = (uint32_t)(now_us / 1000LL);
     motor->telemetry.mode = motor->runtime.mode;
     motor->telemetry.state = motor->runtime.state;
     motor->telemetry.angle_rad = motor->runtime.control_angle;
@@ -264,11 +411,182 @@ static void prv_publish_telemetry(foc_motor_instance_t* motor) {
     motor->telemetry.uq_v = motor->runtime.uq_v;
     motor->telemetry.ud_v = motor->runtime.ud_v;
     motor->telemetry.is_enabled = motor->runtime.is_enabled;
+    motor->telemetry.foc_ok = motor->runtime.foc_ok;
+    motor->telemetry.feedback_valid = motor->runtime.feedback_valid;
+    motor->telemetry.aligned = motor->runtime.is_aligned;
+    motor->telemetry.sensor_present = motor->runtime.sensor_present;
+    motor->telemetry.magnet_status = motor->runtime.magnet_status;
+    motor->telemetry.sensor_direction = motor->runtime.direction;
+    motor->telemetry.sample_count = motor->runtime.sample_count;
+    motor->telemetry.read_failures = motor->runtime.read_failures;
+    motor->telemetry.last_sample_age_ms = (motor->runtime.last_good_sample_us > 0) ?
+        (uint32_t)((now_us - motor->runtime.last_good_sample_us) / 1000LL) : 0U;
+    motor->telemetry.fault_stops = motor->runtime.fault_stops;
+    motor->telemetry.trajectory_rad = motor->runtime.motion.trajectory_rad;
+    if (motor->runtime.mode == FOC_MODE_POSITION) {
+        motor->telemetry.tracking_error_rad =
+            (float)(motor->runtime.motion.target_rad - motor->runtime.control_angle);
+    } else {
+        motor->telemetry.tracking_error_rad = 0.0f;
+    }
+    (void)snprintf(motor->telemetry.stop_reason, sizeof(motor->telemetry.stop_reason), "%s",
+                   motor->runtime.stop_reason);
+    motor->shared_mode = motor->runtime.mode;
     xSemaphoreGive(motor->mutex);
 }
 
-/* 将参数中的 PID 增益与输出限幅同步到本实例两个 PID 对象。 */
+/* 统一停止入口：关闭输出、复位轨迹并按停止类型更新状态与统计。 */
+static void prv_stop_with_reason(foc_motor_instance_t* motor, const char* reason, foc_stop_kind_t kind) {
+    const bool was_running = (motor->runtime.state == FOC_STATE_RUNNING) && motor->runtime.is_enabled;
+    const bool is_fault = (kind != FOC_STOP_KIND_COMMAND);
+    if (kind == FOC_STOP_KIND_FAULT_REALIGN) {
+        motor->runtime.is_aligned = false;
+        motor->runtime.foc_ok = false;
+        motor->runtime.has_prev_sample = false;
+        motor->runtime.has_last_good_raw = false;
+    }
+
+    (void)foc_pid_reset(&motor->velocity_pid);
+    (void)foc_pid_reset(&motor->angle_pid);
+    motor->runtime.uq_v = 0.0f;
+    motor->runtime.ud_v = 0.0f;
+    motor->deferred.valid = false;
+    prv_reset_speed_protection(motor);
+    prv_reset_speed_history(motor);
+    foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
+    prv_output_safe_state(motor);
+    prv_set_stop_reason(motor, reason);
+
+    if (is_fault) {
+        if (was_running) {
+            ++motor->runtime.fault_stops;
+        }
+        prv_set_state(motor, FOC_STATE_FAULT);
+        APP_LOGE(TAG, "motor=%u fault reason=%s", (unsigned)motor->motor_id, motor->runtime.stop_reason);
+    } else {
+        prv_set_state(motor, FOC_STATE_IDLE);
+        APP_LOGI(TAG, "motor=%u stopped reason=%s state=idle", (unsigned)motor->motor_id,
+                 motor->runtime.stop_reason);
+    }
+}
+
+/* 进入需要重新对齐的故障状态。 */
+static void prv_enter_fault(foc_motor_instance_t* motor, const char* reason) {
+    prv_stop_with_reason(motor, reason, FOC_STOP_KIND_FAULT_REALIGN);
+}
+
+/* 探测编码器原始角度与磁状态，确认磁铁就位后建立反馈新鲜度基线。 */
+static bool prv_probe_sensor(foc_motor_instance_t* motor) {
+    const int64_t now_us = esp_timer_get_time();
+    uint16_t raw_angle = 0U;
+    if (as5600_read_raw_angle(&motor->encoder, &raw_angle) != ESP_OK) {
+        ++motor->runtime.read_failures;
+        motor->runtime.sensor_present = false;
+        motor->runtime.feedback_valid = false;
+        APP_LOGE(TAG, "motor=%u encoder probe failed at startup", (unsigned)motor->motor_id);
+        return false;
+    }
+
+    uint8_t status = 0xFFU;
+    if (as5600_read_status(&motor->encoder, &status) != ESP_OK) {
+        ++motor->runtime.magnet_read_failures;
+        motor->runtime.sensor_present = false;
+        motor->runtime.feedback_valid = false;
+        APP_LOGE(TAG, "motor=%u magnet status probe failed", (unsigned)motor->motor_id);
+        return false;
+    }
+
+    motor->runtime.magnet_status = status;
+    if ((status == 0xFFU) || ((status & 0xC0U) != 0U) || ((status & 0x20U) == 0U)) {
+        motor->runtime.sensor_present = false;
+        motor->runtime.magnet_valid = false;
+        motor->runtime.feedback_valid = false;
+        APP_LOGE(TAG, "motor=%u magnet not ready status=0x%02X", (unsigned)motor->motor_id, (unsigned)status);
+        return false;
+    }
+
+    motor->runtime.sensor_present = true;
+    motor->runtime.magnet_valid = true;
+    motor->runtime.magnet_good_us = now_us;
+    motor->runtime.magnet_bad_since_us = 0;
+    motor->runtime.last_magnet_poll_us = now_us;
+    motor->runtime.feedback_valid = true;
+    motor->runtime.last_good_sample_us = now_us;
+    APP_LOGI(TAG, "motor=%u sensor probe ok status=0x%02X raw=%u", (unsigned)motor->motor_id,
+             (unsigned)status, (unsigned)raw_angle);
+    return true;
+}
+
+/* 周期读取 AS5600 磁状态，使能期间发现异常时触发保护停机。 */
+static void prv_update_magnet(foc_motor_instance_t* motor, int64_t now_us) {
+    if (!motor->runtime.sensor_present) {
+        return;
+    }
+
+    const bool enabled = motor->runtime.is_enabled &&
+        ((motor->runtime.state == FOC_STATE_RUNNING) || (motor->runtime.state == FOC_STATE_ALIGNING));
+    const int64_t period_us = enabled ? (int64_t)FOC_MAGNET_POLL_ENABLED_US : (int64_t)FOC_MAGNET_POLL_IDLE_US;
+    if ((now_us - motor->runtime.last_magnet_poll_us) < period_us) {
+        return;
+    }
+    motor->runtime.last_magnet_poll_us = now_us;
+
+    uint8_t status = 0xFFU;
+    if (as5600_read_status(&motor->encoder, &status) != ESP_OK) {
+        ++motor->runtime.magnet_read_failures;
+        motor->runtime.magnet_valid = false;
+        if (s_protections_enabled && enabled) {
+            prv_stop_with_reason(motor, "fault: status read failed", FOC_STOP_KIND_SAFE_FAULT);
+        }
+        return;
+    }
+
+    motor->runtime.magnet_status = status;
+    if ((status == 0xFFU) || ((status & 0xC0U) != 0U)) {
+        motor->runtime.magnet_valid = false;
+        if (s_protections_enabled && enabled) {
+            prv_stop_with_reason(motor, "fault: invalid magnet bits", FOC_STOP_KIND_SAFE_FAULT);
+        }
+        APP_LOGW(TAG, "motor=%u invalid magnet status=0x%02X", (unsigned)motor->motor_id, (unsigned)status);
+        return;
+    }
+
+    if ((status & 0x20U) == 0U) {
+        motor->runtime.magnet_valid = false;
+        if (motor->runtime.magnet_bad_since_us == 0) {
+            motor->runtime.magnet_bad_since_us = now_us;
+        }
+        if (s_protections_enabled && enabled &&
+            ((now_us - motor->runtime.magnet_bad_since_us) >= (int64_t)FOC_MAGNET_MISSING_HOLD_US)) {
+            prv_stop_with_reason(motor, "fault: magnet not detected", FOC_STOP_KIND_SAFE_FAULT);
+        }
+        return;
+    }
+
+    motor->runtime.magnet_valid = true;
+    motor->runtime.magnet_good_us = now_us;
+    motor->runtime.magnet_bad_since_us = 0;
+}
+
+/* 将参数中的 PID 增益、输出限幅与斜坡同步到本实例 PID，并在运行中参数变化时复位速度积分。 */
 static void prv_sync_pid_config(foc_motor_instance_t* motor, const foc_params_t* params) {
+    foc_runtime_t* runtime = &motor->runtime;
+    const bool is_changed = runtime->applied_valid &&
+        ((params->velocity_kp != runtime->applied_velocity_kp) ||
+         (params->velocity_ki != runtime->applied_velocity_ki) ||
+         (params->velocity_kd != runtime->applied_velocity_kd) ||
+         (params->angle_kp != runtime->applied_angle_kp) ||
+         (params->angle_ki != runtime->applied_angle_ki) ||
+         (params->angle_kd != runtime->applied_angle_kd) ||
+         (params->voltage_limit_v != runtime->applied_voltage_limit_v) ||
+         (params->velocity_limit_rad_s != runtime->applied_velocity_limit_rad_s) ||
+         (params->velocity_ramp_v_s != runtime->applied_velocity_ramp_v_s));
+    if (is_changed && (runtime->state == FOC_STATE_RUNNING)) {
+        /* 在线修改增益、限幅或斜坡时只清速度环积分与斜坡历史，保持轨迹不变。 */
+        (void)foc_pid_reset(&motor->velocity_pid);
+        APP_LOGI(TAG, "motor=%u control config updated, velocity pid reset", (unsigned)motor->motor_id);
+    }
+
     const foc_pid_gains_t velocity_gains = {
         .kp = params->velocity_kp,
         .ki = params->velocity_ki,
@@ -281,71 +599,142 @@ static void prv_sync_pid_config(foc_motor_instance_t* motor, const foc_params_t*
     };
     (void)foc_pid_set_gains(&motor->velocity_pid, velocity_gains);
     (void)foc_pid_set_output_limits(&motor->velocity_pid, -params->voltage_limit_v, params->voltage_limit_v);
+    (void)foc_pid_set_output_ramp(&motor->velocity_pid, params->velocity_ramp_v_s);
     (void)foc_pid_set_gains(&motor->angle_pid, angle_gains);
     (void)foc_pid_set_output_limits(&motor->angle_pid, -params->velocity_limit_rad_s,
                                     params->velocity_limit_rad_s);
+    (void)foc_pid_set_output_ramp(&motor->angle_pid, 0.0f);
+
+    runtime->applied_valid = true;
+    runtime->applied_velocity_kp = params->velocity_kp;
+    runtime->applied_velocity_ki = params->velocity_ki;
+    runtime->applied_velocity_kd = params->velocity_kd;
+    runtime->applied_angle_kp = params->angle_kp;
+    runtime->applied_angle_ki = params->angle_ki;
+    runtime->applied_angle_kd = params->angle_kd;
+    runtime->applied_voltage_limit_v = params->voltage_limit_v;
+    runtime->applied_velocity_limit_rad_s = params->velocity_limit_rad_s;
+    runtime->applied_velocity_ramp_v_s = params->velocity_ramp_v_s;
 }
 
-/* 停止运动：关闭驱动、清空暂存命令并回到空闲状态。 */
-static void prv_stop_motion(foc_motor_instance_t* motor) {
+/* 停止状态下配置模式与目标，不使能驱动。 */
+static void prv_configure_mode_stopped(foc_motor_instance_t* motor, const foc_params_t* params,
+                                       const foc_mode_target_t* mode_target) {
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
-    motor->runtime.uq_v = 0.0f;
-    motor->runtime.ud_v = 0.0f;
-    motor->deferred.valid = false;
-    prv_reset_speed_protection(motor);
-    prv_output_safe_state(motor);
-    prv_set_state(motor, FOC_STATE_IDLE);
-    APP_LOGI(TAG, "motor=%u stopped, state=idle", (unsigned)motor->motor_id);
+    motor->runtime.velocity_filt = 0.0f;
+    motor->runtime.mode = mode_target->mode;
+    motor->runtime.target = prv_clamp_target(mode_target->mode, mode_target->target, params);
+    foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
+    if (motor->runtime.mode == FOC_MODE_POSITION) {
+        foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
+                                      motor->runtime.target);
+    }
+    APP_LOGI(TAG, "motor=%u mode=%s target=%.3f configured, waiting enable", (unsigned)motor->motor_id,
+             (mode_target->mode == FOC_MODE_VELOCITY) ? "velocity" : "position",
+             (double)motor->runtime.target);
 }
 
-/* 进入对齐流程：清零相关状态并开启驱动。 */
+/* 运行状态下更新目标，保持当前轨迹连续。 */
+static void prv_apply_live_target(foc_motor_instance_t* motor, const foc_params_t* params,
+                                  const foc_mode_target_t* mode_target) {
+    motor->runtime.target = prv_clamp_target(motor->runtime.mode, mode_target->target, params);
+    if (motor->runtime.mode == FOC_MODE_POSITION) {
+        foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
+                                      motor->runtime.target);
+    }
+    APP_LOGI(TAG, "motor=%u target updated to %.3f", (unsigned)motor->motor_id,
+             (double)motor->runtime.target);
+}
+
+/* 使能前检查对齐、反馈与磁状态是否满足安全条件。 */
+static bool prv_can_enable(const foc_motor_instance_t* motor, int64_t now_us, const char** reason) {
+    const foc_runtime_t* runtime = &motor->runtime;
+    if (!runtime->is_aligned || !runtime->foc_ok || !runtime->sensor_present) {
+        *reason = "blocked: not aligned";
+        return false;
+    }
+    if (!runtime->feedback_valid ||
+        ((now_us - runtime->last_good_sample_us) > (int64_t)FOC_FEEDBACK_TIMEOUT_US)) {
+        *reason = "blocked: feedback not ready";
+        return false;
+    }
+    if (!runtime->magnet_valid || (runtime->magnet_status == 0xFFU) ||
+        ((runtime->magnet_status & 0xC0U) != 0U) || ((runtime->magnet_status & 0x20U) == 0U) ||
+        ((now_us - runtime->magnet_good_us) > (int64_t)FOC_FEEDBACK_TIMEOUT_US)) {
+        *reason = "blocked: magnet not ready";
+        return false;
+    }
+    return true;
+}
+
+/* 执行使能：重新播种轨迹、复位 PID 并进入闭环运行。 */
+static bool prv_try_enable(foc_motor_instance_t* motor, const foc_params_t* params, int64_t now_us) {
+    const char* reason = "blocked: enable rejected";
+    if (!prv_can_enable(motor, now_us, &reason)) {
+        prv_set_stop_reason(motor, reason);
+        APP_LOGW(TAG, "motor=%u enable failed reason=%s", (unsigned)motor->motor_id, reason);
+        return false;
+    }
+
+    (void)foc_pid_reset(&motor->velocity_pid);
+    (void)foc_pid_reset(&motor->angle_pid);
+    prv_sync_pid_config(motor, params);
+    prv_reset_speed_protection(motor);
+    foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
+    if (motor->runtime.mode == FOC_MODE_POSITION) {
+        foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
+                                      motor->runtime.target);
+    }
+    motor->runtime.uq_v = 0.0f;
+    motor->runtime.ud_v = 0.0f;
+    prv_enable_zero_vector(motor);
+    motor->runtime.last_heartbeat_us = now_us;
+    prv_set_stop_reason(motor, "ok");
+    prv_set_state(motor, FOC_STATE_RUNNING);
+    APP_LOGI(TAG, "motor=%u enabled mode=%s target=%.3f", (unsigned)motor->motor_id,
+             (motor->runtime.mode == FOC_MODE_VELOCITY) ? "velocity" : "position",
+             (double)motor->runtime.target);
+    return true;
+}
+
+/* 进入对齐流程：先确认传感器与磁铁就绪，再清零状态并开启驱动。 */
 static void prv_start_alignment(foc_motor_instance_t* motor, const foc_params_t* params) {
+    /* 先关闭输出，避免探测编码器期间继续保持上一次闭环电压。 */
+    prv_output_safe_state(motor);
+    if (!prv_probe_sensor(motor)) {
+        prv_stop_with_reason(motor, "fault: sensor not ready", FOC_STOP_KIND_FAULT_REALIGN);
+        return;
+    }
+
     motor->runtime.is_aligned = false;
+    motor->runtime.foc_ok = false;
     motor->runtime.direction = 1;
     motor->runtime.uq_v = 0.0f;
     motor->runtime.ud_v = 0.0f;
     motor->runtime.velocity_filt = 0.0f;
     motor->runtime.i2c_fail_count = 0U;
+    motor->runtime.has_prev_sample = false;
+    motor->runtime.has_last_good_raw = false;
     motor->deferred.valid = false;
     motor->align.phase = FOC_ALIGN_PHASE_HOLD;
     motor->align.tick = 0U;
     motor->align.mid_count = 0;
     motor->align.end_count = 0;
     prv_reset_speed_protection(motor);
+    prv_reset_speed_history(motor);
+    foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
     prv_enable_zero_vector(motor);
+    prv_set_stop_reason(motor, "aligning");
     prv_set_state(motor, FOC_STATE_ALIGNING);
     APP_LOGI(TAG, "motor=%u alignment started, align_voltage=%.2fV hold=%dms sweep=%dms zero_hold=%dms",
              (unsigned)motor->motor_id, (double)params->align_voltage_v, FOC_ALIGN_HOLD_MS, FOC_ALIGN_SWEEP_MS,
              FOC_ALIGN_ZERO_HOLD_MS);
 }
 
-/* 应用模式与目标命令；未运行时切入闭环运行状态。 */
-static void prv_apply_mode_command(foc_motor_instance_t* motor, const foc_params_t* params,
-                                   const foc_mode_target_t* mode_target) {
-    const foc_mode_t mode = mode_target->mode;
-    const double target = mode_target->target;
-    const bool is_entering_run = (motor->runtime.state != FOC_STATE_RUNNING);
-    const bool is_mode_changed = (mode != motor->runtime.mode);
-    if (is_entering_run || is_mode_changed) {
-        (void)foc_pid_reset(&motor->velocity_pid);
-        (void)foc_pid_reset(&motor->angle_pid);
-        motor->runtime.velocity_filt = 0.0f;
-    }
-
-    motor->runtime.mode = mode;
-    motor->runtime.target = prv_clamp_target(mode, target, params);
-    if (is_entering_run) {
-        prv_enable_zero_vector(motor);
-        prv_set_state(motor, FOC_STATE_RUNNING);
-    }
-    APP_LOGI(TAG, "motor=%u mode=%s target=%.3f", (unsigned)motor->motor_id,
-             (mode == FOC_MODE_VELOCITY) ? "velocity" : "position", (double)motor->runtime.target);
-}
-
-/* 消费串口任务写入的命令槽。 */
+/* 消费串口任务写入的命令槽，按停止、对齐、模式配置、目标更新、使能顺序处理。 */
 static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t* params) {
     foc_command_slot_t command = {0};
     if (xSemaphoreTake(motor->mutex, portMAX_DELAY) == pdTRUE) {
@@ -354,11 +743,18 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
         motor->command.align = false;
         motor->command.mode_valid = false;
         motor->command.target_valid = false;
+        motor->command.enable_valid = false;
+        motor->command.heartbeat = false;
         xSemaphoreGive(motor->mutex);
     }
 
+    const int64_t now_us = esp_timer_get_time();
+    if (command.heartbeat && motor->runtime.is_enabled) {
+        motor->runtime.last_heartbeat_us = now_us;
+    }
+
     if (command.stop) {
-        prv_stop_motion(motor);
+        prv_stop_with_reason(motor, "stopped by command", FOC_STOP_KIND_COMMAND);
         return;
     }
 
@@ -367,46 +763,54 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
         return;
     }
 
+    if (command.enable_valid && !command.enable) {
+        if ((motor->runtime.state == FOC_STATE_RUNNING) ||
+            (motor->runtime.state == FOC_STATE_ALIGNING)) {
+            prv_stop_with_reason(motor, "disabled by command", FOC_STOP_KIND_COMMAND);
+        }
+    }
+
     if (command.mode_valid) {
-        if (motor->runtime.state == FOC_STATE_FAULT) {
-            APP_LOGW(TAG, "motor=%u mode command ignored in fault state", (unsigned)motor->motor_id);
+        const foc_mode_target_t mode_target = {.mode = command.mode, .target = command.target};
+        if (motor->runtime.state == FOC_STATE_RUNNING) {
+            if (command.mode != motor->runtime.mode) {
+                APP_LOGW(TAG, "motor=%u mode change rejected while running, stop first",
+                         (unsigned)motor->motor_id);
+            } else {
+                prv_apply_live_target(motor, params, &mode_target);
+            }
         } else if (motor->runtime.state == FOC_STATE_ALIGNING) {
             motor->deferred.valid = true;
             motor->deferred.mode = command.mode;
             motor->deferred.target = command.target;
-        } else if (motor->runtime.is_aligned) {
-            const foc_mode_target_t mode_target = {.mode = command.mode, .target = command.target};
-            prv_apply_mode_command(motor, params, &mode_target);
         } else {
-            /* 未完成对齐时先自动重新对齐，对齐结束后再执行本次目标。 */
-            APP_LOGW(TAG, "motor=%u mode command before alignment, starting alignment first",
-                     (unsigned)motor->motor_id);
-            prv_start_alignment(motor, params);
-            motor->deferred.valid = true;
-            motor->deferred.mode = command.mode;
-            motor->deferred.target = command.target;
+            prv_configure_mode_stopped(motor, params, &mode_target);
         }
     }
 
     if (command.target_valid && !command.mode_valid) {
         if (motor->runtime.state == FOC_STATE_RUNNING) {
-            motor->runtime.target = prv_clamp_target(motor->runtime.mode, command.target, params);
+            const foc_mode_target_t target_command = {.mode = motor->runtime.mode, .target = command.target};
+            prv_apply_live_target(motor, params, &target_command);
         } else {
             APP_LOGW(TAG, "motor=%u target command ignored, state=%d", (unsigned)motor->motor_id,
                      (int)motor->runtime.state);
         }
     }
-}
 
-/* 进入故障状态：关闭驱动并记录原因，故障后需重新对齐才能运行。 */
-static void prv_enter_fault(foc_motor_instance_t* motor, const char* reason) {
-    motor->runtime.is_aligned = false;
-    /* 故障期间反馈暂停，恢复采样时重新建立相邻样本基准。 */
-    motor->runtime.has_prev_sample = false;
-    prv_reset_speed_protection(motor);
-    prv_output_safe_state(motor);
-    prv_set_state(motor, FOC_STATE_FAULT);
-    APP_LOGE(TAG, "motor=%u fault: %s, driver disabled", (unsigned)motor->motor_id, reason);
+    if (command.enable_valid && command.enable) {
+        if (motor->runtime.state == FOC_STATE_RUNNING) {
+            motor->runtime.last_heartbeat_us = now_us;
+        } else if (motor->runtime.state == FOC_STATE_ALIGNING) {
+            prv_set_stop_reason(motor, "blocked: aligning");
+            APP_LOGW(TAG, "motor=%u enable ignored during alignment", (unsigned)motor->motor_id);
+        } else {
+            /* 使能前强制刷新一次磁状态，确保预检查使用的是最新读数。 */
+            motor->runtime.last_magnet_poll_us = 0;
+            prv_update_magnet(motor, now_us);
+            (void)prv_try_enable(motor, params, now_us);
+        }
+    }
 }
 
 /* 检测实际超速的持续时间，保护判断先于闭环或对齐的下一次电压输出。 */
@@ -444,41 +848,69 @@ static bool prv_check_overspeed(foc_motor_instance_t* motor, const foc_params_t*
     const float feedback_speed = motor->runtime.velocity_filt;
     const double target = motor->runtime.target;
     /* 先立即关闭驱动，再记录触发保护时的实测值。 */
-    prv_enter_fault(motor, "actual overspeed");
+    prv_stop_with_reason(motor, "fault: speed exceeds limit", FOC_STOP_KIND_SAFE_FAULT);
     APP_LOGE(TAG, "motor=%u overspeed level=%s speed=%.3f feedback=%.3f threshold=%.3f duration_us=%lld target=%.3f",
              (unsigned)motor->motor_id, severe ? "severe" : "normal", (double)speed, (double)feedback_speed,
              (double)(severe ? severe_threshold : threshold), (long long)duration_us, target);
     return false;
 }
 
-/* 读取编码器并更新多圈机械角度、控制角度和滤波速度。 */
+/* 读取编码器并更新多圈机械角度、自适应速度、保护状态与控制角度。 */
 static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params_t* params) {
+    const int64_t now_us = esp_timer_get_time();
     uint16_t raw_angle = 0U;
     esp_err_t err = as5600_read_raw_angle(&motor->encoder, &raw_angle);
-    const int64_t now_us = esp_timer_get_time();
     if (err != ESP_OK) {
+        ++motor->runtime.read_failures;
         ++motor->runtime.i2c_fail_count;
         /* 无有效反馈时不继续累计超速时间；避免长采样间隔导致实际速度混叠。 */
         prv_reset_speed_protection(motor);
-        if (motor->runtime.is_enabled && motor->runtime.has_prev_sample &&
+        const bool enabled = motor->runtime.is_enabled;
+        if (s_protections_enabled && enabled && motor->runtime.has_prev_sample &&
             ((now_us - motor->runtime.prev_sample_us) > FOC_MAX_ENCODER_SAMPLE_GAP_US)) {
             prv_enter_fault(motor, "encoder measurement gap");
-        } else if (motor->runtime.i2c_fail_count >= (uint32_t)FOC_MAX_I2C_FAIL_COUNT) {
+        } else if (s_protections_enabled && enabled &&
+                   (motor->runtime.i2c_fail_count >= (uint32_t)FOC_MAX_I2C_FAIL_COUNT)) {
             prv_enter_fault(motor, "i2c read failed too many times");
-        } else if (motor->runtime.is_enabled) {
+        } else if (enabled) {
             /* 读取失败期间输出零矢量，等待下一次重试。 */
             const foc_pwm_duty_t zero_duty = {.u = 0.5f, .v = 0.5f, .w = 0.5f};
             (void)foc_pwm_driver_set_duty(&motor->pwm, &zero_duty);
+        }
+        if ((now_us - motor->runtime.last_good_sample_us) > (int64_t)FOC_FEEDBACK_TIMEOUT_US) {
+            motor->runtime.feedback_valid = false;
         }
         return false;
     }
 
     motor->runtime.i2c_fail_count = 0U;
+    /* 使能期间检查相邻有效采样角度跳变，超出 12000 RPM 折算合理性范围时停机。 */
+    if (s_protections_enabled && motor->runtime.is_enabled && motor->runtime.has_last_good_raw) {
+        const int32_t jump_counts = as5600_angle_delta_counts(raw_angle, motor->runtime.last_good_raw);
+        const float jump_deg = fabsf((float)jump_counts) * 360.0f / (float)AS5600_COUNTS_PER_REV;
+        const int64_t sample_dt_us = now_us - motor->runtime.last_good_sample_us;
+        const double max_dt_s = fmax(0.002, (double)sample_dt_us * 1.0e-6);
+        const float allowed_deg = (float)(((double)FOC_ANGLE_JUMP_MAX_RPM / 60.0) * 360.0 * max_dt_s) + 2.0f;
+        if (jump_deg > allowed_deg) {
+            prv_enter_fault(motor, "fault: angle jump exceeds limit");
+            APP_LOGE(TAG, "motor=%u angle jump=%.2fdeg allowed=%.2fdeg", (unsigned)motor->motor_id,
+                     (double)jump_deg, (double)allowed_deg);
+            return false;
+        }
+    }
+
     if (!motor->runtime.has_prev_sample) {
         motor->runtime.prev_raw_angle = raw_angle;
         motor->runtime.prev_sample_us = now_us;
         motor->runtime.has_prev_sample = true;
         motor->runtime.velocity_filt = 0.0f;
+        motor->runtime.sample_count++;
+        motor->runtime.feedback_valid = true;
+        motor->runtime.last_good_sample_us = now_us;
+        motor->runtime.last_good_raw = raw_angle;
+        motor->runtime.has_last_good_raw = true;
+        prv_reset_speed_history(motor);
+        prv_push_speed_sample(motor, now_us);
         prv_update_control_angle(motor);
         return true;
     }
@@ -486,17 +918,27 @@ static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params
     /* 使用本路编码器两次成功读取的实际时间差，避免 I2C 时序造成速度计算错误。 */
     const int64_t sample_us = now_us - motor->runtime.prev_sample_us;
     if ((sample_us <= 0) || (sample_us > FOC_MAX_ENCODER_SAMPLE_GAP_US)) {
-        if (motor->runtime.is_enabled) {
+        if (s_protections_enabled && motor->runtime.is_enabled) {
             prv_enter_fault(motor, "encoder measurement gap");
             APP_LOGE(TAG, "motor=%u invalid encoder gap_us=%lld", (unsigned)motor->motor_id, (long long)sample_us);
             return false;
         }
         /* 空闲期间无法可靠判断长时间间隔内的跨圈运动，重新建立采样基准。 */
-        motor->runtime.is_aligned = false;
+        if (s_protections_enabled) {
+            motor->runtime.is_aligned = false;
+            motor->runtime.foc_ok = false;
+        }
         motor->runtime.prev_raw_angle = raw_angle;
         motor->runtime.prev_sample_us = now_us;
         motor->runtime.velocity_filt = 0.0f;
+        motor->runtime.sample_count++;
+        motor->runtime.feedback_valid = true;
+        motor->runtime.last_good_sample_us = now_us;
+        motor->runtime.last_good_raw = raw_angle;
+        motor->runtime.has_last_good_raw = true;
         prv_reset_speed_protection(motor);
+        prv_reset_speed_history(motor);
+        prv_push_speed_sample(motor, now_us);
         prv_update_control_angle(motor);
         return true;
     }
@@ -505,11 +947,15 @@ static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params
     motor->runtime.prev_raw_angle = raw_angle;
     motor->runtime.prev_sample_us = now_us;
     motor->runtime.mech_count += (int64_t)delta_count;
+    motor->runtime.sample_count++;
+    motor->runtime.feedback_valid = true;
+    motor->runtime.last_good_sample_us = now_us;
+    motor->runtime.last_good_raw = raw_angle;
+    motor->runtime.has_last_good_raw = true;
+    prv_push_speed_sample(motor, now_us);
+    const float raw_velocity = prv_estimate_velocity(motor);
     const float dt_s = (float)sample_us * 1.0e-6f;
-    const float delta_rad = (float)delta_count * (float)s_rad_per_count;
 
-    /* 控制坐标系速度 = 方向系数 × 原始机械角速度。 */
-    const float raw_velocity = (motor->runtime.direction * delta_rad) / dt_s;
     const float tc = params->velocity_lpf_tc_s;
     const float alpha = (tc > 0.0f) ? (tc / (tc + dt_s)) : 0.0f;
     if (alpha <= 0.0f) {
@@ -519,12 +965,19 @@ static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params
     }
 
     prv_update_control_angle(motor);
+    if (s_protections_enabled &&
+        (!isfinite(raw_velocity) || !isfinite(motor->runtime.control_angle))) {
+        prv_enter_fault(motor, "fault: non-finite feedback");
+        return false;
+    }
     if (motor->runtime.is_enabled) {
         /* 固定 10 ms 低通消除编码器计数量化抖动，保护不依赖用户可调的速度滤波。 */
         const float weight = dt_s / (s_protection_filter_tc_s + dt_s);
         motor->runtime.protection_speed_rad_s += weight *
             (fabsf(raw_velocity) - motor->runtime.protection_speed_rad_s);
-        return prv_check_overspeed(motor, params, now_us);
+        if (s_protections_enabled) {
+            return prv_check_overspeed(motor, params, now_us);
+        }
     }
     return true;
 }
@@ -548,10 +1001,15 @@ static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t
     motor->runtime.zero_mech_count = motor->runtime.mech_count;
     motor->runtime.control_angle = 0.0;
     motor->runtime.is_aligned = true;
+    motor->runtime.foc_ok = true;
     motor->runtime.velocity_filt = 0.0f;
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
-    APP_LOGI(TAG, "motor=%u alignment done, direction=%d zero_angle=%.4f sweep_delta=%.4f mid=%.4f end=%.4f",
+    foc_motion_reset(&motor->runtime.motion, 0.0);
+    prv_output_safe_state(motor);
+    prv_set_stop_reason(motor, "ready");
+    prv_set_state(motor, FOC_STATE_IDLE);
+    APP_LOGI(TAG, "motor=%u alignment done, direction=%d zero_angle=%.4f sweep_delta=%.4f mid=%.4f end=%.4f state=idle",
              (unsigned)motor->motor_id, (int)motor->runtime.direction,
              (double)motor->runtime.zero_mech_count * s_rad_per_count, delta_mech,
              (double)motor->align.mid_count * s_rad_per_count, (double)motor->align.end_count * s_rad_per_count);
@@ -559,24 +1017,11 @@ static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t
     if (motor->deferred.valid) {
         const foc_mode_target_t mode_target = {.mode = motor->deferred.mode, .target = motor->deferred.target};
         motor->deferred.valid = false;
-        prv_apply_mode_command(motor, params, &mode_target);
-        return;
+        prv_configure_mode_stopped(motor, params, &mode_target);
+    } else if (motor->runtime.mode == FOC_MODE_POSITION) {
+        /* 位置模式未收到新目标时，以当前零点位置作为后续轨迹起点。 */
+        foc_motion_configure_position(&motor->runtime.motion, 0.0, motor->runtime.target);
     }
-
-    /* 上电对齐完成后按默认速度目标自动进入闭环，方便直接观察电机转动。 */
-    if (FOC_AUTO_RUN_AFTER_ALIGN != 0) {
-        const foc_mode_target_t auto_target = {
-            .mode = FOC_MODE_VELOCITY,
-            .target = FOC_DEFAULT_AUTO_RUN_VELOCITY_RAD_S,
-        };
-        APP_LOGI(TAG, "motor=%u auto run after alignment, target=%.3frad/s", (unsigned)motor->motor_id,
-                 (double)auto_target.target);
-        prv_apply_mode_command(motor, params, &auto_target);
-        return;
-    }
-
-    prv_output_safe_state(motor);
-    prv_set_state(motor, FOC_STATE_IDLE);
 }
 
 /* 对齐阶段周期执行：按官方 SimpleFOC initFOC 流程：保持 -> 正向扫一圈 -> 反向扫回 -> 零点保持。 */
@@ -643,18 +1088,56 @@ static void prv_align_tick(foc_motor_instance_t* motor, const foc_params_t* para
     motor->runtime.uq_v = 0.0f;
 }
 
-/* 闭环运行周期执行：速度环 PI 与位置环 PID 串联，并输出 SVPWM。 */
+/* 闭环运行周期执行：心跳检查、轨迹推进、位置环/速度环 PID 与 SVPWM 输出。 */
 static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params, float dt_s) {
+    const int64_t now_us = esp_timer_get_time();
+    if (s_protections_enabled &&
+        ((now_us - motor->runtime.last_heartbeat_us) > (int64_t)FOC_HEARTBEAT_TIMEOUT_US)) {
+        prv_stop_with_reason(motor, "heartbeat timeout", FOC_STOP_KIND_COMMAND);
+        return;
+    }
+
     prv_sync_pid_config(motor, params);
-    const float supply = (params->supply_voltage_v > 0.0f) ? params->supply_voltage_v : FOC_DEFAULT_SUPPLY_VOLTAGE_V;
+    const foc_motion_command_t motion_command = {
+        .target_rad = motor->runtime.target,
+        .velocity_target_rad_s = motor->runtime.target,
+        .shaft_rad = motor->runtime.control_angle,
+        .velocity_limit_rad_s = (double)params->velocity_limit_rad_s,
+        .acceleration_rad_s2 = (double)params->acceleration_rad_s2,
+        .velocity_mode = (motor->runtime.mode == FOC_MODE_VELOCITY),
+        .feedback_valid = motor->runtime.feedback_valid,
+    };
+    const double velocity_reference = foc_motion_step(&motor->runtime.motion, &motion_command, (double)dt_s);
+
+    /* 目标/轨迹速度超过 200 RPM 时按参考实现降低速度环增益，用户显示值仍为基准参数。 */
+    const double speed_reference = (motor->runtime.mode == FOC_MODE_VELOCITY) ?
+        motor->runtime.target : velocity_reference;
+    const bool is_high_speed = fabs(speed_reference) > (double)s_high_speed_threshold_rad_s;
+    const foc_pid_gains_t velocity_gains = {
+        .kp = params->velocity_kp * (is_high_speed ? s_high_speed_p_scale : 1.0f),
+        .ki = params->velocity_ki * (is_high_speed ? s_high_speed_i_scale : 1.0f),
+        .kd = params->velocity_kd,
+    };
+    (void)foc_pid_set_gains(&motor->velocity_pid, velocity_gains);
+
+    if (s_protections_enabled && (motor->runtime.mode == FOC_MODE_POSITION)) {
+        /* 使用轨迹而非最终目标比较，避免正常长距离运动误触发扰动保护。 */
+        const double disturbance = fabs(motor->runtime.motion.trajectory_rad - motor->runtime.control_angle);
+        if (disturbance > s_disturbance_limit_rad) {
+            const double target = motor->runtime.target;
+            prv_stop_with_reason(motor, "fault: external disturbance", FOC_STOP_KIND_SAFE_FAULT);
+            APP_LOGE(TAG, "motor=%u external disturbance=%.3frad limit=%.3frad target=%.3f",
+                     (unsigned)motor->motor_id, disturbance, s_disturbance_limit_rad, target);
+            return;
+        }
+    }
 
     if (motor->runtime.mode == FOC_MODE_VELOCITY) {
-        const float target_velocity = (float)prv_clamp_target(FOC_MODE_VELOCITY, motor->runtime.target, params);
         motor->runtime.uq_v = foc_pid_update(&motor->velocity_pid,
-                                             target_velocity - motor->runtime.velocity_filt, dt_s);
+                                             (float)velocity_reference - motor->runtime.velocity_filt, dt_s);
     } else {
-        /* 位置指令与反馈先以双精度求差，再传递给现有单精度 PID。 */
-        const float angle_error = (float)(motor->runtime.target - motor->runtime.control_angle);
+        /* 位置模式跟踪带速度/加速度限幅的轨迹，位置误差以双精度求差后送入位置环。 */
+        const float angle_error = (float)(motor->runtime.motion.trajectory_rad - motor->runtime.control_angle);
         const float velocity_target = foc_pid_update(&motor->angle_pid, angle_error, dt_s);
         motor->runtime.uq_v = foc_pid_update(&motor->velocity_pid,
                                              velocity_target - motor->runtime.velocity_filt, dt_s);
@@ -662,6 +1145,7 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
     motor->runtime.ud_v = 0.0f;
 
     /* 先把多圈整数计数限制在一圈内，再乘极对数取模，避免大角度乘法造成电角度漂移。 */
+    const float supply = (params->supply_voltage_v > 0.0f) ? params->supply_voltage_v : FOC_DEFAULT_SUPPLY_VOLTAGE_V;
     const int64_t relative_count = motor->runtime.mech_count - motor->runtime.zero_mech_count;
     const int32_t mechanical_count = (int32_t)(relative_count % AS5600_COUNTS_PER_REV);
     const int32_t electrical_count = (mechanical_count * motor->runtime.direction *
@@ -677,31 +1161,33 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
     (void)foc_pwm_driver_set_duty(&motor->pwm, &duty);
 }
 
-/* 单台电机控制周期入口：命令处理 -> 测量更新 -> 状态机执行 -> 遥测发布。 */
+/* 单台电机控制周期入口：命令处理 -> 测量与磁状态 -> 状态机执行 -> 遥测发布。 */
 static void prv_control_tick(foc_motor_instance_t* motor, const foc_params_t* params, float dt_s) {
+    const int64_t now_us = esp_timer_get_time();
     prv_handle_commands(motor, params);
 
-    if (motor->runtime.state == FOC_STATE_FAULT) {
-        prv_publish_telemetry(motor);
-        return;
+    bool measurement_ok = false;
+    if (motor->runtime.sensor_present) {
+        measurement_ok = prv_update_measurement(motor, params);
+        prv_update_magnet(motor, now_us);
     }
 
-    if (!prv_update_measurement(motor, params)) {
-        prv_publish_telemetry(motor);
-        return;
+    if (motor->runtime.feedback_valid &&
+        ((now_us - motor->runtime.last_good_sample_us) > (int64_t)FOC_FEEDBACK_TIMEOUT_US)) {
+        motor->runtime.feedback_valid = false;
+        if (s_protections_enabled && (motor->runtime.state == FOC_STATE_RUNNING)) {
+            prv_stop_with_reason(motor, "fault: feedback timeout", FOC_STOP_KIND_SAFE_FAULT);
+        }
     }
 
-    switch (motor->runtime.state) {
-        case FOC_STATE_ALIGNING:
+    if (motor->runtime.state == FOC_STATE_ALIGNING) {
+        if (measurement_ok) {
             prv_align_tick(motor, params);
-            break;
-
-        case FOC_STATE_RUNNING:
+        }
+    } else if (motor->runtime.state == FOC_STATE_RUNNING) {
+        if (measurement_ok) {
             prv_run_tick(motor, params, dt_s);
-            break;
-
-        default:
-            break;
+        }
     }
 
     prv_publish_telemetry(motor);
@@ -740,7 +1226,7 @@ static void prv_control_task(void* argument) {
     }
 }
 
-/* 初始化某台电机的 PID 对象，输出限幅初始为默认参数。 */
+/* 初始化某台电机的 PID 对象，输出限幅与斜坡初始为默认参数。 */
 static esp_err_t prv_init_pids(foc_motor_instance_t* motor) {
     const foc_pid_config_t velocity_config = {
         .kp = motor->params.velocity_kp,
@@ -748,6 +1234,7 @@ static esp_err_t prv_init_pids(foc_motor_instance_t* motor) {
         .kd = motor->params.velocity_kd,
         .output_min = -motor->params.voltage_limit_v,
         .output_max = motor->params.voltage_limit_v,
+        .output_ramp = motor->params.velocity_ramp_v_s,
     };
     const foc_pid_config_t angle_config = {
         .kp = motor->params.angle_kp,
@@ -755,6 +1242,7 @@ static esp_err_t prv_init_pids(foc_motor_instance_t* motor) {
         .kd = motor->params.angle_kd,
         .output_min = -motor->params.velocity_limit_rad_s,
         .output_max = motor->params.velocity_limit_rad_s,
+        .output_ramp = 0.0f,
     };
 
     if (!foc_pid_init(&motor->velocity_pid, &velocity_config) || !foc_pid_init(&motor->angle_pid, &angle_config)) {
@@ -816,7 +1304,10 @@ esp_err_t foc_motor_init(uint8_t motor_id) {
     motor->runtime.state = FOC_STATE_IDLE;
     motor->runtime.mode = FOC_MODE_VELOCITY;
     motor->runtime.direction = 1;
+    motor->runtime.magnet_status = 0xFFU;
+    prv_set_stop_reason(motor, "startup");
     motor->shared_state = FOC_STATE_IDLE;
+    motor->shared_mode = motor->runtime.mode;
 
     motor->mutex = xSemaphoreCreateMutex();
     if (motor->mutex == NULL) {
@@ -838,10 +1329,19 @@ esp_err_t foc_motor_init(uint8_t motor_id) {
         return err;
     }
 
-    /* 启动后自动执行上电对齐与方向识别，期间串口仍可查询状态。 */
-    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) == pdTRUE) {
-        motor->command.align = true;
-        xSemaphoreGive(motor->mutex);
+    /* 上电先探测编码器与磁状态；未就绪时保持故障状态，仍允许后续 ALIGN 重试。 */
+    if (prv_probe_sensor(motor)) {
+        if (xSemaphoreTake(motor->mutex, portMAX_DELAY) == pdTRUE) {
+            motor->command.align = true;
+            xSemaphoreGive(motor->mutex);
+        }
+    } else {
+        motor->runtime.is_aligned = false;
+        motor->runtime.foc_ok = false;
+        prv_set_stop_reason(motor, "sensor not ready at startup");
+        motor->runtime.state = FOC_STATE_FAULT;
+        motor->shared_state = FOC_STATE_FAULT;
+        APP_LOGE(TAG, "motor=%u sensor not ready at startup, state=fault", (unsigned)motor_id);
     }
 
     /* 共享控制任务只需创建一次，后续电机直接加入处理循环。 */
@@ -882,14 +1382,14 @@ static esp_err_t prv_get_active_motor(uint8_t motor_id, foc_motor_instance_t** m
     return ESP_OK;
 }
 
-/* 校验并写入模式与目标命令。 */
+/* 校验并写入模式与目标命令；运行中只允许更新当前模式目标。 */
 esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target) {
     if ((mode != FOC_MODE_VELOCITY) && (mode != FOC_MODE_POSITION)) {
         return ESP_ERR_INVALID_ARG;
     }
 
     /* 位置目标保留双精度，同时保持原有单精度目标允许的数值范围。 */
-    if (!isfinite(target) || (fabs(target) > (double)FLT_MAX)) {
+    if (!prv_is_finite_double(target) || (fabs(target) > (double)FLT_MAX)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -903,8 +1403,7 @@ esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target) {
         return ESP_ERR_TIMEOUT;
     }
 
-    /* 故障状态下拒绝切回闭环模式命令。 */
-    if (motor->shared_state == FOC_STATE_FAULT) {
+    if ((motor->shared_state == FOC_STATE_RUNNING) && (motor->shared_mode != mode)) {
         result = ESP_ERR_INVALID_STATE;
     } else {
         const double clamped = prv_clamp_target(mode, target, &motor->params);
@@ -917,10 +1416,57 @@ esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target) {
     return result;
 }
 
+/* 请求使能或关闭指定电机，使能前按当前遥测快照执行预检查。 */
+esp_err_t foc_motor_set_enabled(uint8_t motor_id, bool enabled) {
+    foc_motor_instance_t* motor = NULL;
+    esp_err_t result = prv_get_active_motor(motor_id, &motor);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    if (enabled) {
+        const foc_telemetry_t* telemetry = &motor->telemetry;
+        const bool aligned_ok = telemetry->aligned && telemetry->foc_ok && telemetry->sensor_present;
+        const bool feedback_ok = telemetry->feedback_valid &&
+            (telemetry->last_sample_age_ms <= (uint32_t)(FOC_FEEDBACK_TIMEOUT_US / 1000));
+        const bool magnet_ok = (telemetry->magnet_status != 0xFFU) &&
+            ((telemetry->magnet_status & 0xC0U) == 0U) && ((telemetry->magnet_status & 0x20U) != 0U);
+        const bool state_ok = (motor->shared_state != FOC_STATE_ALIGNING);
+        if (!(aligned_ok && feedback_ok && magnet_ok && state_ok)) {
+            result = ESP_ERR_INVALID_STATE;
+        } else {
+            motor->command.enable_valid = true;
+            motor->command.enable = true;
+        }
+    } else {
+        motor->command.enable_valid = true;
+        motor->command.enable = false;
+    }
+    xSemaphoreGive(motor->mutex);
+    return result;
+}
+
+/* 刷新心跳时间：运行中串口命令或上位机周期心跳会调用本接口。 */
+void foc_motor_heartbeat(uint8_t motor_id) {
+    foc_motor_instance_t* motor = prv_motor_from_id(motor_id);
+    if ((motor == NULL) || (motor->mutex == NULL)) {
+        return;
+    }
+
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) == pdTRUE) {
+        motor->command.heartbeat = true;
+        xSemaphoreGive(motor->mutex);
+    }
+}
+
 /* 在运行状态下更新目标值。 */
 esp_err_t foc_motor_set_target(uint8_t motor_id, double target) {
     /* 在线位置目标更新同样保留双精度。 */
-    if (!isfinite(target) || (fabs(target) > (double)FLT_MAX)) {
+    if (!prv_is_finite_double(target) || (fabs(target) > (double)FLT_MAX)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -1021,7 +1567,7 @@ esp_err_t foc_motor_set_angle_pid(uint8_t motor_id, foc_pid_gains_t gains) {
     return ESP_OK;
 }
 
-/* 更新电压限幅与速度限幅，电压限幅受供电电压一半限制。 */
+/* 更新电压限幅与速度限幅，电压限幅上限为供电电压。 */
 esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float velocity_limit_rad_s) {
     if (!prv_is_finite(voltage_limit_v) || !prv_is_finite(velocity_limit_rad_s)) {
         return ESP_ERR_INVALID_ARG;
@@ -1037,7 +1583,7 @@ esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float ve
         return ESP_ERR_TIMEOUT;
     }
 
-    const float max_voltage = 0.5f * motor->params.supply_voltage_v;
+    const float max_voltage = motor->params.supply_voltage_v;
     if ((voltage_limit_v < s_voltage_limit_min_v) || (voltage_limit_v > max_voltage) ||
         (velocity_limit_rad_s < s_velocity_limit_min_rad_s) ||
         (velocity_limit_rad_s > s_velocity_limit_max_rad_s)) {
@@ -1074,6 +1620,51 @@ esp_err_t foc_motor_set_velocity_lpf(uint8_t motor_id, float time_constant_s) {
     return ESP_OK;
 }
 
+/* 更新运动轨迹加速度限幅。 */
+esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rad_s2) {
+    if (!prv_is_finite(acceleration_rad_s2) || (acceleration_rad_s2 < s_acceleration_min_rad_s2) ||
+        (acceleration_rad_s2 > s_acceleration_max_rad_s2)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    foc_motor_instance_t* motor = NULL;
+    esp_err_t result = prv_get_active_motor(motor_id, &motor);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    motor->params.acceleration_rad_s2 = acceleration_rad_s2;
+    APP_LOGD(TAG, "motor=%u acceleration set to %.3f rad/s2", (unsigned)motor_id, (double)acceleration_rad_s2);
+    xSemaphoreGive(motor->mutex);
+    return ESP_OK;
+}
+
+/* 更新速度环电压输出斜坡。 */
+esp_err_t foc_motor_set_velocity_ramp(uint8_t motor_id, float ramp_v_s) {
+    if (!prv_is_finite(ramp_v_s) || (ramp_v_s < s_ramp_min_v_s) || (ramp_v_s > s_ramp_max_v_s)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    foc_motor_instance_t* motor = NULL;
+    esp_err_t result = prv_get_active_motor(motor_id, &motor);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    motor->params.velocity_ramp_v_s = ramp_v_s;
+    APP_LOGD(TAG, "motor=%u velocity ramp set to %.1f V/s", (unsigned)motor_id, (double)ramp_v_s);
+    xSemaphoreGive(motor->mutex);
+    return ESP_OK;
+}
+
 /* 更新极对数与供电电压；极对数变化会触发该电机重新对齐。 */
 esp_err_t foc_motor_set_motor_config(uint8_t motor_id, uint8_t pole_pairs, float supply_voltage_v) {
     if ((pole_pairs < FOC_POLE_PAIRS_MIN) || (pole_pairs > FOC_POLE_PAIRS_MAX) ||
@@ -1095,8 +1686,8 @@ esp_err_t foc_motor_set_motor_config(uint8_t motor_id, uint8_t pole_pairs, float
     const bool is_pole_pairs_changed = (pole_pairs != motor->params.pole_pairs);
     motor->params.pole_pairs = pole_pairs;
     motor->params.supply_voltage_v = supply_voltage_v;
-    /* 供电变化后重新收敛限幅，防止电压请求超过母线一半。 */
-    const float max_voltage = 0.5f * supply_voltage_v;
+    /* 供电变化后重新收敛限幅，防止电压请求超过母线电压。 */
+    const float max_voltage = supply_voltage_v;
     if (motor->params.voltage_limit_v > max_voltage) {
         motor->params.voltage_limit_v = max_voltage;
     }

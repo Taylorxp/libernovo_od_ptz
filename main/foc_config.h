@@ -70,13 +70,22 @@ enum {
     FOC_ALIGN_HOLD_MS = 300,
     FOC_ALIGN_SWEEP_MS = 1000,
     FOC_ALIGN_ZERO_HOLD_MS = 700,
-    FOC_AUTO_RUN_AFTER_ALIGN = 1,
 };
+
+/* 运动安全保护编译开关：默认启用，置 0 可编译仅用于固定台架的旁路版本。 */
+#ifndef FOC_MOTION_PROTECTIONS
+#define FOC_MOTION_PROTECTIONS 1
+#endif
 
 /* 默认控制参数结构对应的常量值，使用 float 便于初始化结构体。 */
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
-#define FOC_DEFAULT_VOLTAGE_LIMIT_V         3.0f
+/* 电压限幅默认 5 V，对应参考安全版默认最大 Vq 输出电压。 */
+#define FOC_DEFAULT_VOLTAGE_LIMIT_V         5.0f
 #define FOC_DEFAULT_VELOCITY_LIMIT_RAD_S    40.0f
+/* 轨迹加速度默认 60 RPM/s，换算为 2*pi rad/s²。 */
+#define FOC_DEFAULT_ACCELERATION_RAD_S2     6.2831853f
+/* 速度环输出斜坡默认 1000 V/s，与参考实现一致。 */
+#define FOC_DEFAULT_VELOCITY_RAMP_V_S       1000.0f
 /* 速度环增益按实机调参收敛：P=0.1、I=5、D=0，避免 I=20 时输出饱和振荡。 */
 #define FOC_DEFAULT_VEL_LOOP_KP             0.1f
 #define FOC_DEFAULT_VEL_LOOP_KI             5.0f
@@ -87,7 +96,6 @@ enum {
 #define FOC_DEFAULT_ANGLE_LOOP_KD           0.1f
 #define FOC_DEFAULT_VELOCITY_LPF_TC_S       0.01f
 #define FOC_DEFAULT_ALIGN_VOLTAGE_V         3.0f
-#define FOC_DEFAULT_AUTO_RUN_VELOCITY_RAD_S 5.0f
 
 #ifdef __cplusplus
 }

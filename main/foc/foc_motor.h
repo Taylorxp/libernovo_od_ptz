@@ -34,12 +34,17 @@ typedef enum {
     FOC_STATE_FAULT = 3,   /*!< 故障状态，驱动关闭，需 STOP 或 ALIGN 恢复。 */
 } foc_state_t;
 
+/** 停止原因最大字节数（含结尾 '\0'）。 */
+#define FOC_STOP_REASON_MAX_BYTES 32
+
 /** 电机与控制参数集合，成员含义与单位见注释。 */
 typedef struct {
     uint8_t pole_pairs;            /*!< 电机极对数，范围 1~64。 */
     float supply_voltage_v;        /*!< 供电电压，单位 V，范围 3.0~60.0。 */
-    float voltage_limit_v;         /*!< 电压限幅，单位 V，范围 0.1~supply/2。 */
+    float voltage_limit_v;         /*!< 电压限幅，单位 V，范围 0.1~supply。 */
     float velocity_limit_rad_s;    /*!< 速度限幅，单位 rad/s，范围 0.1~200。 */
+    float acceleration_rad_s2;     /*!< 运动轨迹加速度限幅，单位 rad/s²。 */
+    float velocity_ramp_v_s;       /*!< 速度环电压输出斜坡，单位 V/s。 */
     float align_voltage_v;         /*!< 对齐电压，单位 V，范围 0.1~voltage_limit。 */
     float velocity_lpf_tc_s;       /*!< 速度低通滤波时间常数，单位 s，范围 0~1。 */
     float velocity_kp;             /*!< 速度环比例系数。 */
@@ -61,6 +66,19 @@ typedef struct {
     float uq_v;                    /*!< 交轴电压输出，单位 V。 */
     float ud_v;                    /*!< 直轴电压输出，单位 V。 */
     bool is_enabled;               /*!< 驱动使能引脚当前电平状态。 */
+    bool foc_ok;                   /*!< FOC 对齐与编码器初始化是否有效。 */
+    bool feedback_valid;           /*!< 编码器反馈是否有效且未超时。 */
+    bool aligned;                  /*!< 当前是否保持有效对齐零点。 */
+    bool sensor_present;           /*!< 启动/对齐探测时编码器与磁铁是否就绪。 */
+    uint8_t magnet_status;         /*!< 最近一次 AS5600 状态寄存器值。 */
+    int8_t sensor_direction;       /*!< 对齐识别到的传感器方向：+1 或 -1。 */
+    uint32_t sample_count;         /*!< 有效编码器采样累计次数。 */
+    uint32_t read_failures;        /*!< 编码器读取失败累计次数。 */
+    uint32_t last_sample_age_ms;   /*!< 最近一次有效采样的年龄，单位 ms。 */
+    uint32_t fault_stops;          /*!< 运行中触发保护停机的累计次数。 */
+    float tracking_error_rad;      /*!< 位置模式目标与实测轴角误差，单位 rad。 */
+    double trajectory_rad;         /*!< 位置模式带限幅的轨迹位置，单位 rad。 */
+    char stop_reason[FOC_STOP_REASON_MAX_BYTES]; /*!< 最近一次停止或故障原因。 */
 } foc_telemetry_t;
 
 /**
@@ -75,14 +93,37 @@ typedef struct {
 esp_err_t foc_motor_init(uint8_t motor_id);
 
 /**
- * @brief 设置指定电机的控制模式与目标值并请求进入闭环运行。
+ * @brief 设置指定电机的控制模式与目标值。
+ *
+ * 停机或故障状态下仅配置模式和目标，不会使能驱动；运行中仅允许更新当前模式的目标，
+ * 切换模式需先停止。实际使能需调用 foc_motor_set_enabled()。
  *
  * @param[in] motor_id 电机编号。
  * @param[in] mode 目标模式。
  * @param[in] target 目标值：速度模式为 rad/s，位置模式为 rad。
- * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
+ * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`，
+ *         运行中尝试切换模式返回 `ESP_ERR_INVALID_STATE`。
  */
 esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target);
+
+/**
+ * @brief 请求使能或关闭指定电机的闭环输出。
+ *
+ * 使能前会检查对齐、反馈新鲜度和磁状态是否就绪，不满足时返回 `ESP_ERR_INVALID_STATE`。
+ *
+ * @param[in] motor_id 电机编号。
+ * @param[in] enabled true 请求使能，false 请求停机。
+ * @return 成功返回 `ESP_OK`，编号无效返回 `ESP_ERR_INVALID_ARG`，
+ *         使能条件不满足返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t foc_motor_set_enabled(uint8_t motor_id, bool enabled);
+
+/**
+ * @brief 刷新指定电机的心跳时间，运行中超过 1.5 s 未刷新会触发保护停机。
+ *
+ * @param[in] motor_id 电机编号。
+ */
+void foc_motor_heartbeat(uint8_t motor_id);
 
 /**
  * @brief 在运行状态下更新指定电机的目标值。
@@ -144,6 +185,24 @@ esp_err_t foc_motor_set_limits(uint8_t motor_id, float voltage_limit_v, float ve
  * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
  */
 esp_err_t foc_motor_set_velocity_lpf(uint8_t motor_id, float time_constant_s);
+
+/**
+ * @brief 更新指定电机运动轨迹加速度限幅。
+ *
+ * @param[in] motor_id 电机编号。
+ * @param[in] acceleration_rad_s2 加速度限幅，单位 rad/s²，范围 0.1~3141.6。
+ * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
+ */
+esp_err_t foc_motor_set_acceleration(uint8_t motor_id, float acceleration_rad_s2);
+
+/**
+ * @brief 更新指定电机速度环电压输出斜坡。
+ *
+ * @param[in] motor_id 电机编号。
+ * @param[in] ramp_v_s 输出变化率上限，单位 V/s，范围 10~100000。
+ * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`。
+ */
+esp_err_t foc_motor_set_velocity_ramp(uint8_t motor_id, float ramp_v_s);
 
 /**
  * @brief 更新指定电机极对数与供电电压。

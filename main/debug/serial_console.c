@@ -174,12 +174,13 @@ static void prv_reply_params(uint8_t motor_id) {
     foc_params_t params;
     foc_motor_get_params(motor_id, &params);
     prv_reply("OK M%u PARAMS pole_pairs=%u supply=%.3f vlim=%.3f vel_lim=%.3f align=%.3f lpf=%.4f "
-              "vp=%.4f vi=%.4f vd=%.4f ap=%.4f ai=%.4f ad=%.4f telem_hz=%u\r\n",
+              "vp=%.4f vi=%.4f vd=%.4f ap=%.4f ai=%.4f ad=%.4f accel=%.4f ramp=%.2f telem_hz=%u\r\n",
               (unsigned)(motor_id + 1U), (unsigned)params.pole_pairs, (double)params.supply_voltage_v,
               (double)params.voltage_limit_v, (double)params.velocity_limit_rad_s,
               (double)params.align_voltage_v, (double)params.velocity_lpf_tc_s, (double)params.velocity_kp,
               (double)params.velocity_ki, (double)params.velocity_kd, (double)params.angle_kp,
-              (double)params.angle_ki, (double)params.angle_kd, (unsigned)s_telemetry_hz);
+              (double)params.angle_ki, (double)params.angle_kd, (double)params.acceleration_rad_s2,
+              (double)params.velocity_ramp_v_s, (unsigned)s_telemetry_hz);
 }
 
 /* 输出任务栈高水位与堆统计行。 */
@@ -196,9 +197,9 @@ static void prv_reply_stats(void) {
 static void prv_reply_help(void) {
     /* 单电机固件只接受 M1 前缀。 */
     prv_reply("OK HELP commands: M1 MODE VELOCITY <v> | M1 MODE POSITION <rad> | M1 TARGET <v> | "
-              "M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | M1 PID ANG <p> <i> <d> | "
-              "M1 LIMIT <v_lim> <vel_lim> | M1 LPF <tc> | M1 MOTOR <pole_pairs> <supply_v> | "
-              "M1 GET | TELEM <hz> | STATS | HELP\r\n");
+              "M1 ENABLE | M1 DISABLE | M1 HEARTBEAT | M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | "
+              "M1 PID ANG <p> <i> <d> | M1 LIMIT <v_lim> <vel_lim> | M1 LPF <tc> | M1 ACCEL <rad_s2> | "
+              "M1 RAMP <v_s> | M1 MOTOR <pole_pairs> <supply_v> | M1 GET | TELEM <hz> | STATS | HELP\r\n");
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -322,6 +323,36 @@ static void prv_handle_config_command(uint8_t motor_id, char* const args[], int 
         return;
     }
 
+    if (strcmp(args[0], "ACCEL") == 0) {
+        float acceleration = 0.0f;
+        if ((argc < 2) || !prv_parse_float(args[1], &acceleration)) {
+            prv_reply("ERR usage: ACCEL <rad_s2>\r\n");
+            return;
+        }
+        const esp_err_t err = foc_motor_set_acceleration(motor_id, acceleration);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u ACCEL %.4f\r\n", (unsigned)(motor_id + 1U), (double)acceleration);
+        } else {
+            prv_reply("ERR accel rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(args[0], "RAMP") == 0) {
+        float ramp = 0.0f;
+        if ((argc < 2) || !prv_parse_float(args[1], &ramp)) {
+            prv_reply("ERR usage: RAMP <v_s>\r\n");
+            return;
+        }
+        const esp_err_t err = foc_motor_set_velocity_ramp(motor_id, ramp);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u RAMP %.2f\r\n", (unsigned)(motor_id + 1U), (double)ramp);
+        } else {
+            prv_reply("ERR ramp rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
     if (strcmp(args[0], "MOTOR") == 0) {
         uint32_t pole_pairs = 0U;
         float supply = 0.0f;
@@ -381,10 +412,29 @@ static void prv_dispatch_motor_command(uint8_t motor_id, char* const args[], int
     const int motor_argc = argc - 1;
     const char* command = motor_args[0];
 
+    /* 任意合法的 M1 命令都视为上位机心跳，维持运行中的安全保护。 */
+    foc_motor_heartbeat(motor_id);
+
     if (strcmp(command, "MODE") == 0) {
         prv_handle_mode_command(motor_id, motor_args, motor_argc);
     } else if (strcmp(command, "TARGET") == 0) {
         prv_handle_target_command(motor_id, motor_args, motor_argc);
+    } else if (strcmp(command, "ENABLE") == 0) {
+        const esp_err_t err = foc_motor_set_enabled(motor_id, true);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u ENABLE\r\n", (unsigned)(motor_id + 1U));
+        } else {
+            prv_reply("ERR enable rejected, code=%d\r\n", (int)err);
+        }
+    } else if (strcmp(command, "DISABLE") == 0) {
+        const esp_err_t err = foc_motor_set_enabled(motor_id, false);
+        if (err == ESP_OK) {
+            prv_reply("OK M%u DISABLE\r\n", (unsigned)(motor_id + 1U));
+        } else {
+            prv_reply("ERR disable rejected, code=%d\r\n", (int)err);
+        }
+    } else if (strcmp(command, "HEARTBEAT") == 0) {
+        prv_reply("OK M%u HEARTBEAT\r\n", (unsigned)(motor_id + 1U));
     } else if (strcmp(command, "STOP") == 0) {
         foc_motor_stop(motor_id);
         prv_reply("OK M%u STOP\r\n", (unsigned)(motor_id + 1U));
@@ -396,6 +446,7 @@ static void prv_dispatch_motor_command(uint8_t motor_id, char* const args[], int
     } else if (strcmp(command, "GET") == 0) {
         prv_reply_params(motor_id);
     } else if ((strcmp(command, "LIMIT") == 0) || (strcmp(command, "LPF") == 0) ||
+               (strcmp(command, "ACCEL") == 0) || (strcmp(command, "RAMP") == 0) ||
                (strcmp(command, "MOTOR") == 0)) {
         prv_handle_config_command(motor_id, motor_args, motor_argc);
     } else {
@@ -486,10 +537,22 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
             break;
     }
 
-    prv_reply("TELE id=%u t=%u mode=%s state=%s ang=%.4f vel=%.4f tgt=%.4f uq=%.4f ud=%.4f en=%d\r\n",
+    /* 将停止原因中的空格替换为下划线，保证 key=value 字段可被逐词解析。 */
+    char stop_token[FOC_STOP_REASON_MAX_BYTES] = {0};
+    for (size_t index = 0; (index < (sizeof(stop_token) - 1U)) &&
+         (telemetry.stop_reason[index] != '\0'); ++index) {
+        stop_token[index] = (telemetry.stop_reason[index] == ' ') ? '_' : telemetry.stop_reason[index];
+    }
+
+    prv_reply("TELE id=%u t=%u mode=%s state=%s ang=%.4f vel=%.4f tgt=%.4f uq=%.4f ud=%.4f en=%d "
+              "fb=%d foc=%d mag=%u err=%u fault=%u age=%u trj=%.4f terr=%.4f prot=%d stop=%s\r\n",
               (unsigned)(motor_id + 1U), (unsigned)telemetry.timestamp_ms, mode_name, state_name,
               (double)telemetry.angle_rad, (double)telemetry.velocity_rad_s, (double)telemetry.target,
-              (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0);
+              (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0,
+              telemetry.feedback_valid ? 1 : 0, telemetry.foc_ok ? 1 : 0, (unsigned)telemetry.magnet_status,
+              (unsigned)telemetry.read_failures, (unsigned)telemetry.fault_stops,
+              (unsigned)telemetry.last_sample_age_ms, (double)telemetry.trajectory_rad,
+              (double)telemetry.tracking_error_rad, (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0, stop_token);
 }
 
 /* 串口控制台任务主循环：收命令、按节奏输出电机遥测与周期资源统计。 */
