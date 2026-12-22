@@ -1,5 +1,15 @@
 # 当前状态
 
+## 2026-12-22 速度与加速度统一为 RPM 单位并放开到 3000 RPM
+
+- 用户确认：对外协议、参数与网页中的速度统一使用 RPM，加速度统一使用 RPM/s；位置角度保持 rad；内部 FOC/PID/轨迹保持 rad/s、rad/s²，仅在边界换算（`FOC_RPM_TO_RAD_S`、`FOC_RAD_S_TO_RPM`）。
+- `main/foc_config.h`：默认速度限幅改为 `FOC_DEFAULT_VELOCITY_LIMIT_RPM=382`（约等于 40 rad/s），默认加速度改为 `FOC_DEFAULT_ACCELERATION_RPM_S=60`，新增 RPM 换算宏。
+- `main/foc/foc_motor.h/.c`：`foc_params_t` 字段改为 `velocity_limit_rpm`、`acceleration_rpm_s`；遥测速度改为 `velocity_rpm`；`foc_motor_set_limits()` 速度范围 1~3000 RPM，`foc_motor_set_acceleration()` 范围 1~30000 RPM/s；速度目标、限幅、加速度在轨迹规划入口换算为内部单位；位置环输出限幅与超速门限由 RPM 换算后计算；200 RPM 高增益切换改按 RPM 判断；遥测 `vel` 输出 RPM。
+- `main/debug/serial_console.c`：`MODE VELOCITY`、`TARGET`（速度模式）、`LIMIT` 速度项、`ACCEL`、`GET` 与 `TELE vel/tgt` 统一使用 RPM/RPM/s，位置模式目标与角度保持 rad。
+- `tools/foc_debug.html`：速度限幅默认 382、上限 3000 RPM；加速度默认 60 RPM/s；速度目标/滑块/预设/曲线/数据表/统计全部改为 RPM；位置曲线保持 rad。
+- `doc/FOC_DEBUG_GUIDE.md`：同步命令单位、默认值与超速说明。
+- 验证情况：`git diff --check` 与网页 JS 语法检查通过；尚未编译与实机验证。需确认 `M1 MODE VELOCITY 10`、`M1 LIMIT 5 382`、`M1 ACCEL 60`、`M1 GET`、`TELE vel` 及网页速度显示均为 RPM。
+
 ## 2026-12-22 移植参考双云台安全版功能（文本协议扩展）
 
 - 用户确认：保留文本协议并扩展、完全对齐参考安全版、电压限幅放开到供电电压且默认 5 V、不移植 WiFi SoftAP 与 BOOTLOADER。
