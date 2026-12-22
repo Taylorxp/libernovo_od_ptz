@@ -19,13 +19,14 @@ typedef struct {
     float kd; /*!< 微分系数。 */
 } foc_pid_gains_t;
 
-/** PID 参数集合：比例、积分、微分系数与输出范围。 */
+/** PID 参数集合：比例、积分、微分系数、输出范围与输出变化率上限。 */
 typedef struct {
-    float kp;         /*!< 比例系数。 */
-    float ki;         /*!< 积分系数。 */
-    float kd;         /*!< 微分系数。 */
-    float output_min; /*!< 输出下限，需小于等于 output_max。 */
-    float output_max; /*!< 输出上限。 */
+    float kp;          /*!< 比例系数。 */
+    float ki;          /*!< 积分系数。 */
+    float kd;          /*!< 微分系数。 */
+    float output_min;  /*!< 输出下限，需小于等于 output_max。 */
+    float output_max;  /*!< 输出上限。 */
+    float output_ramp; /*!< 输出变化率上限，单位/秒；0 表示不限制。 */
 } foc_pid_config_t;
 
 /** PID 运行状态对象，由调用方分配。 */
@@ -35,8 +36,10 @@ typedef struct {
     float kd;             /*!< 当前微分系数。 */
     float output_min;     /*!< 当前输出下限。 */
     float output_max;     /*!< 当前输出上限。 */
+    float output_ramp;    /*!< 输出变化率上限，0 表示不限制。 */
     float integral;       /*!< 积分累计项（已乘 ki 后的输出量）。 */
     float previous_error; /*!< 上一次误差，用于差分计算微分项。 */
+    float last_output;    /*!< 上一次输出，用于输出斜坡限制。 */
     bool is_initialized;  /*!< 是否已初始化。 */
 } foc_pid_t;
 
@@ -69,9 +72,19 @@ bool foc_pid_set_gains(foc_pid_t* pid, foc_pid_gains_t gains);
 bool foc_pid_set_output_limits(foc_pid_t* pid, float output_min, float output_max);
 
 /**
+ * @brief 更新输出变化率上限（输出斜坡）。
+ *
+ * @param[in,out] pid PID 对象地址。
+ * @param[in] output_ramp 输出变化率上限，单位/秒，0 表示不限制。
+ * @return 成功返回 true，参数无效返回 false。
+ */
+bool foc_pid_set_output_ramp(foc_pid_t* pid, float output_ramp);
+
+/**
  * @brief 执行一次 PID 计算。
  *
- * 积分项按 ki * error * dt 累加，并限制在输出限幅范围内；输出结果同样限幅。
+ * 积分项按 ki * error * dt 累加，并限制在输出限幅范围内；输出结果同样限幅，
+ * 当 output_ramp 大于 0 时再限制每周期的输出变化量。
  *
  * @param[in,out] pid PID 对象地址。
  * @param[in] error 当前误差值。

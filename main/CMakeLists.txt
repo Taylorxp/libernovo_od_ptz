@@ -6,6 +6,7 @@ idf_component_register(
         "drivers/foc_pwm_driver.c"
         "drivers/as5600.c"
         "foc/foc_math.c"
+        "foc/foc_motion.c"
         "foc/foc_pid.c"
         "foc/foc_motor.c"
         "debug/serial_console.c"

@@ -34,11 +34,11 @@ bool foc_pid_init(foc_pid_t* pid, const foc_pid_config_t* config) {
 
     if (!prv_is_finite(config->kp) || !prv_is_finite(config->ki) ||
         !prv_is_finite(config->kd) || !prv_is_finite(config->output_min) ||
-        !prv_is_finite(config->output_max)) {
+        !prv_is_finite(config->output_max) || !prv_is_finite(config->output_ramp)) {
         return false;
     }
 
-    if (config->output_min > config->output_max) {
+    if ((config->output_min > config->output_max) || (config->output_ramp < 0.0f)) {
         return false;
     }
 
@@ -47,8 +47,10 @@ bool foc_pid_init(foc_pid_t* pid, const foc_pid_config_t* config) {
     pid->kd = config->kd;
     pid->output_min = config->output_min;
     pid->output_max = config->output_max;
+    pid->output_ramp = config->output_ramp;
     pid->integral = 0.0f;
     pid->previous_error = 0.0f;
+    pid->last_output = 0.0f;
     pid->is_initialized = true;
     return true;
 }
@@ -82,10 +84,25 @@ bool foc_pid_set_output_limits(foc_pid_t* pid, float output_min, float output_ma
     pid->output_min = output_min;
     pid->output_max = output_max;
     pid->integral = prv_clamp(pid->integral, output_min, output_max);
+    pid->last_output = prv_clamp(pid->last_output, output_min, output_max);
     return true;
 }
 
-/* 计算一次 PID 输出：比例 + 积分 + 误差微分，并限幅。 */
+/* 更新输出变化率上限，0 表示不限制。 */
+bool foc_pid_set_output_ramp(foc_pid_t* pid, float output_ramp) {
+    if ((pid == NULL) || !pid->is_initialized) {
+        return false;
+    }
+
+    if (!prv_is_finite(output_ramp) || (output_ramp < 0.0f)) {
+        return false;
+    }
+
+    pid->output_ramp = output_ramp;
+    return true;
+}
+
+/* 计算一次 PID 输出：比例 + 积分 + 误差微分，并限幅与输出斜坡限制。 */
 float foc_pid_update(foc_pid_t* pid, float error, float dt_s) {
     if (pid == NULL || !pid->is_initialized || !(dt_s > 0.0f) || !prv_is_finite(error)) {
         return 0.0f;
@@ -98,11 +115,19 @@ float foc_pid_update(foc_pid_t* pid, float error, float dt_s) {
     const float derivative = (error - pid->previous_error) / dt_s;
     pid->previous_error = error;
 
-    const float output = pid->kp * error + pid->integral + pid->kd * derivative;
-    return prv_clamp(output, pid->output_min, pid->output_max);
+    float output = pid->kp * error + pid->integral + pid->kd * derivative;
+    output = prv_clamp(output, pid->output_min, pid->output_max);
+    if (pid->output_ramp > 0.0f) {
+        /* 限制每个周期的输出变化量，抑制目标或增益突变导致的电压冲击。 */
+        const float max_delta = pid->output_ramp * dt_s;
+        output = prv_clamp(output, pid->last_output - max_delta, pid->last_output + max_delta);
+        output = prv_clamp(output, pid->output_min, pid->output_max);
+    }
+    pid->last_output = output;
+    return output;
 }
 
-/* 清零内部状态，不改变增益与限幅。 */
+/* 清零内部状态，不改变增益、限幅与输出斜坡配置。 */
 void foc_pid_reset(foc_pid_t* pid) {
     if (pid == NULL) {
         return;
@@ -110,4 +135,5 @@ void foc_pid_reset(foc_pid_t* pid) {
 
     pid->integral = 0.0f;
     pid->previous_error = 0.0f;
+    pid->last_output = 0.0f;
 }
