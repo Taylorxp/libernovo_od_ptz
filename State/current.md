@@ -1,5 +1,12 @@
 # 当前状态
 
+## 2026-12-23 位置闭环停机目标同步与角度滑块
+
+- 修复位置闭环停机目标不同步：网页新增 `scheduleStoppedTargetSync()`，停机且就绪时目标输入框、滑块、圆形位置盘、目标 ± 按钮修改后约 120 ms 防抖发送 `M1 MODE POSITION <rad>` / `M1 MODE VELOCITY <rpm>`；目标回显增加“存在待确认 MODE”保护，避免遥测覆盖编辑值。
+- `tools/foc_debug.html` 位置模式新增“位置角度”滑块（-360°~+360°，0.1° 步进，0°为中点）与 `0°`、`360°` 快捷按钮：`applyAbsolutePositionDeg()` 按绝对目标换算（0°=0 rad，±360°=±2π rad 完整一圈），不再使用最近等效折叠；运行中立即/节流下发 `TARGET`，停机时防抖下发 `MODE`；圆盘继续按当前轴角最近等效换算。滑块下方新增刻度与可点击的居中 `0°` 标记（`btnPosZeroMark`），点击可快捷回位到 0° 目标。
+- `doc/FOC_DEBUG_GUIDE.md` 同步位置角度滑块与停机目标自动同步说明。
+- 验证情况：`git diff --check` 与网页 JS 语法检查通过；尚未连接设备验证。需确认停机拖动圆盘/角度滑块/输入框后设备 `tgt` 同步变化、无 0.8 s 回弹、使能后按新目标运行。
+
 ## 2026-12-23 调试网页速度限幅与设备端对齐
 
 - `main/debug/serial_console.c`：`SERIAL_CONSOLE_FORMAT_BUFFER_BYTES` 256→320；`TELE` 追加 `vlim`（当前速度限幅 RPM）；旧字段顺序不变。
