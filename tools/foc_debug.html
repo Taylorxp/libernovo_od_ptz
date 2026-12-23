@@ -163,6 +163,16 @@
     border: 3px solid var(--surface); box-shadow: 0 0 0 2px var(--series-1);
     pointer-events: none; transform: rotate(var(--angle, 0deg)) translateY(-67px);
   }
+  .pos-deg-wrap { display: inline-flex; flex-direction: column; gap: 2px; }
+  .pos-deg-scale {
+    display: flex; justify-content: space-between; align-items: center;
+    width: 180px; font-size: 10px; color: var(--ink-secondary);
+  }
+  .pos-deg-scale .zero-link {
+    padding: 0 4px; border: 0; background: transparent; color: var(--series-1);
+    font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: underline;
+  }
+  .pos-deg-scale .zero-link:disabled { opacity: 0.45; cursor: not-allowed; }
   @media (max-width: 640px) {
     body { padding: 10px; }
     .tile .value { font-size: 17px; }
@@ -243,6 +253,22 @@
     <div class="field-row">
       <label>滑块 <input id="targetSlider" type="range" min="-3000" max="3000" step="1" value="10"></label>
       <span class="hint" id="targetHint">速度目标：RPM</span>
+    </div>
+    <div class="field-row" id="posDegRow" style="display:none;">
+      <label>位置角度
+        <span class="pos-deg-wrap">
+          <input id="posDegSlider" type="range" min="-360" max="360" step="0.1" value="0">
+          <span class="pos-deg-scale">
+            <span>-360°</span>
+            <button id="btnPosZeroMark" class="zero-link" title="快捷回位到 0° 目标">0°</button>
+            <span>+360°</span>
+          </span>
+        </span>
+      </label>
+      <b id="posDegValue">0.0°</b>
+      <button id="btnPos0">0°</button>
+      <button id="btnPos360">360°</button>
+      <span class="hint">绝对目标角度（°）：滑块中点 0°，±360°=完整一圈；点击下方 0° 可快捷回位</span>
     </div>
     <div class="field-row">
       <span class="hint">快捷预设：</span>
@@ -477,6 +503,12 @@
     modeNote: document.getElementById('modeNote'),
     dialWrap: document.getElementById('dialWrap'),
     posDial: document.getElementById('posDial'),
+    posDegRow: document.getElementById('posDegRow'),
+    posDegSlider: document.getElementById('posDegSlider'),
+    posDegValue: document.getElementById('posDegValue'),
+    btnPos0: document.getElementById('btnPos0'),
+    btnPos360: document.getElementById('btnPos360'),
+    btnPosZeroMark: document.getElementById('btnPosZeroMark'),
     btnEnable: document.getElementById('btnEnable'),
     btnDisable: document.getElementById('btnDisable'),
     btnStop: document.getElementById('btnStop'),
@@ -606,6 +638,14 @@
       const el = document.getElementById(id);
       if (el) {
         el.disabled = !liveAllowed;
+      }
+    });
+    if (els.posDegSlider) {
+      els.posDegSlider.disabled = !liveAllowed || els.modeSelect.value !== 'POSITION';
+    }
+    [els.btnPos0, els.btnPos360, els.btnPosZeroMark].forEach((button) => {
+      if (button) {
+        button.disabled = !liveAllowed || els.modeSelect.value !== 'POSITION';
       }
     });
     document.querySelectorAll('button[data-preset-mode]').forEach((btn) => {
@@ -1002,8 +1042,9 @@
     els.tileTerr.textContent = Number.isFinite(sample.terr) ? sample.terr.toFixed(4) : '-';
     els.tileDir.textContent = Number.isFinite(sample.dir) ? (sample.dir > 0 ? '+1' : '-1') : '-';
     syncDialFromTarget();
-    /* 停机且用户未编辑目标时，用设备端当前目标回显保持一致。 */
-    if (!state.axis.enabled && sample.state !== 'align' && Number.isFinite(sample.tgt) &&
+    /* 停机且用户未编辑目标、没有待确认 MODE 命令时，用设备端目标回显保持一致。 */
+    const pendingModeSync = Array.from(state.pendingCommands.values()).some((entry) => entry.kind === 'MODE');
+    if (!state.axis.enabled && sample.state !== 'align' && !pendingModeSync && Number.isFinite(sample.tgt) &&
         (Date.now() - state.lastTargetEditAt) > 800 && document.activeElement !== els.targetInput) {
       const isPosition = sample.mode === 'p';
       const maxVel = deviceVelocityLimit();
@@ -1656,20 +1697,32 @@
     return v >= 180 ? v - 360 : v;
   }
 
-  /* 将当前目标弧度换算为圆盘角度并更新圆盘显示与模式可见性。 */
+  /* 将当前目标弧度换算为圆盘角度并更新圆盘/角度滑块显示与模式可见性。 */
   function syncDialFromTarget() {
     if (!els.posDial || !els.dialWrap) {
       return;
     }
     const isPosition = els.modeSelect.value === 'POSITION';
     els.dialWrap.style.display = isPosition ? 'flex' : 'none';
+    if (els.posDegRow) {
+      els.posDegRow.style.display = isPosition ? 'flex' : 'none';
+    }
     const rad = Number(els.targetInput.value);
-    const deg = Number.isFinite(rad) ? wrapDeg(rad * 180 / Math.PI) : 0;
+    const rawDeg = Number.isFinite(rad) ? rad * 180 / Math.PI : 0;
+    const deg = wrapDeg(rawDeg);
     els.posDial.style.setProperty('--p', (deg / 3.6) + '%');
     els.posDial.style.setProperty('--angle', deg + 'deg');
     els.posDial.dataset.value = deg.toFixed(1);
     els.posDial.setAttribute('aria-valuenow', deg.toFixed(1));
     els.posDial.setAttribute('aria-valuetext', deg.toFixed(1) + ' 度');
+    /* 角度滑块以 0° 为中点覆盖 -360~+360°：区间内保留实际角度，超出时显示到 [-180,180)。 */
+    const sliderDeg = (rawDeg >= -360.0 - 1.0e-6 && rawDeg <= 360.0 + 1.0e-6) ? rawDeg : wrap180(rawDeg);
+    if (els.posDegSlider) {
+      els.posDegSlider.value = String(Number(sliderDeg.toFixed(1)));
+    }
+    if (els.posDegValue) {
+      els.posDegValue.textContent = sliderDeg.toFixed(1) + '°';
+    }
   }
 
   /* 更新位置目标提示文本与滑块位置，保持圆盘与输入框一致。 */
@@ -1678,7 +1731,7 @@
     const rad = Number(els.targetInput.value);
     if (isPosition) {
       els.targetHint.textContent = Number.isFinite(rad)
-        ? `位置目标：${rad.toFixed(2)} rad = ${wrapDeg(rad * 180 / Math.PI).toFixed(0)}°`
+        ? `位置目标：${rad.toFixed(2)} rad = ${(rad * 180 / Math.PI).toFixed(0)}°`
         : '位置目标：非法数值';
     } else {
       els.targetHint.textContent = Number.isFinite(rad) ? `速度目标：${rad.toFixed(2)} RPM` : '速度目标：非法数值';
@@ -1704,7 +1757,48 @@
     refreshTargetHint();
     if (state.axis.enabled) {
       sendLiveTarget(final);
+    } else {
+      scheduleStoppedTargetSync();
     }
+  }
+
+  /* 设置绝对位置目标角度（0~360° 对应 0~2π rad），用于角度滑块与 0°/360° 快捷键。 */
+  function applyAbsolutePositionDeg(deg, final) {
+    if (!state.connected || els.modeSelect.value !== 'POSITION' || els.targetInput.disabled) {
+      return;
+    }
+    const newRad = deg * Math.PI / 180;
+    els.targetInput.value = newRad.toFixed(4);
+    state.lastTargetEditAt = Date.now();
+    els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
+      Math.min(Number(els.targetSlider.max), newRad)));
+    refreshTargetHint();
+    if (state.axis.enabled) {
+      sendLiveTarget(final);
+    } else {
+      scheduleStoppedTargetSync();
+    }
+  }
+
+  /* 停机状态下目标编辑后约 120 ms 发送 MODE 同步设备目标。 */
+  function scheduleStoppedTargetSync() {
+    if (!state.connected || state.axis.enabled || !isReady()) {
+      return;
+    }
+    const mode = els.modeSelect.value;
+    if (mode === 'VELOCITY') {
+      clampTargetToDeviceLimit(false);
+    }
+    const target = Number(els.targetInput.value);
+    if (!Number.isFinite(target)) {
+      return;
+    }
+    scheduleDebounced('stoppedTarget', () => {
+      if (!state.connected || state.axis.enabled || els.modeSelect.value !== mode) {
+        return;
+      }
+      sendCommand(motorCommand(`MODE ${mode} ${target}`), { kind: 'MODE', quiet: true });
+    }, 120);
   }
 
   /* 绑定圆形位置目标盘的指针拖动与键盘微调事件。 */
@@ -2181,12 +2275,18 @@
       refreshTargetHint();
       if (state.axis.enabled) {
         sendLiveTarget(false);
+      } else {
+        scheduleStoppedTargetSync();
       }
     });
     els.targetSlider.addEventListener('change', () => {
-      /* 松开滑块即下发最终目标，运行中位置拖动由节流和最终值共同保证。 */
-      if (state.connected && state.axis.enabled) {
-        sendLiveTarget(true);
+      /* 松开滑块即下发最终目标；停机时按防抖同步 MODE。 */
+      if (state.connected) {
+        if (state.axis.enabled) {
+          sendLiveTarget(true);
+        } else {
+          scheduleStoppedTargetSync();
+        }
       }
     });
     els.targetInput.addEventListener('input', () => {
@@ -2205,7 +2305,34 @@
       }
       if (state.axis.enabled) {
         sendLiveTarget(false);
+      } else {
+        scheduleStoppedTargetSync();
       }
+    });
+    if (els.posDegSlider) {
+      els.posDegSlider.addEventListener('input', () => {
+        if (els.modeSelect.value !== 'POSITION') {
+          return;
+        }
+        applyAbsolutePositionDeg(Number(els.posDegSlider.value), false);
+      });
+      els.posDegSlider.addEventListener('change', () => {
+        if (els.modeSelect.value !== 'POSITION') {
+          return;
+        }
+        applyAbsolutePositionDeg(Number(els.posDegSlider.value), true);
+      });
+    }
+    [[els.btnPos0, 0], [els.btnPos360, 360], [els.btnPosZeroMark, 0]].forEach(([button, targetDeg]) => {
+      if (!button) {
+        return;
+      }
+      button.addEventListener('click', () => {
+        if (els.modeSelect.value !== 'POSITION') {
+          return;
+        }
+        applyAbsolutePositionDeg(targetDeg, true);
+      });
     });
     els.btnTargetDown.addEventListener('click', () => {
       const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 10;
