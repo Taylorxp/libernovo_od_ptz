@@ -77,6 +77,9 @@ enum {
 #define FOC_MOTION_PROTECTIONS 1
 #endif
 
+/* 固件版本标识，供上位机 VER 命令显示与安全模式确认。 */
+#define FOC_FIRMWARE_VERSION                "od_ptz-single-foc-1.0"
+
 /* 默认控制参数结构对应的常量值，使用 float 便于初始化结构体。 */
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
 /* 电压限幅默认 5 V，对应参考安全版默认最大 Vq 输出电压。 */

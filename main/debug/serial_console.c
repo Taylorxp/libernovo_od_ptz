@@ -2,12 +2,12 @@
  * @file serial_console.c
  * @brief 串口调试控制台实现：单电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
  *
- * 行协议：
+ * 行协议：遥测行包含 vlim（当前速度限幅 RPM），供上位机对齐目标设置范围。
  * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 开头：
  *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
- * - 全局命令：`TELEM <hz>`、`STATS`、`HELP`。
+ * - 全局命令：`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
  */
 
@@ -41,7 +41,7 @@ enum {
     SERIAL_CONSOLE_POLL_MS = 10,
     SERIAL_CONSOLE_STATS_PERIOD_MS = 5000,
     SERIAL_CONSOLE_MAX_ARGS = 8,
-    SERIAL_CONSOLE_FORMAT_BUFFER_BYTES = 256,
+    SERIAL_CONSOLE_FORMAT_BUFFER_BYTES = 320,
 };
 
 /* 行缓冲与命令解析状态。 */
@@ -199,7 +199,7 @@ static void prv_reply_help(void) {
     prv_reply("OK HELP commands: M1 MODE VELOCITY <rpm> | M1 MODE POSITION <rad> | M1 TARGET <rpm|rad> | "
               "M1 ENABLE | M1 DISABLE | M1 HEARTBEAT | M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | "
               "M1 PID ANG <p> <i> <d> | M1 LIMIT <v_lim> <vel_lim_rpm> | M1 LPF <tc> | M1 ACCEL <rpm_s> | "
-              "M1 RAMP <v_s> | M1 MOTOR <pole_pairs> <supply_v> | M1 GET | TELEM <hz> | STATS | HELP\r\n");
+              "M1 RAMP <v_s> | M1 MOTOR <pole_pairs> <supply_v> | M1 GET | TELEM <hz> | VER | STATS | HELP\r\n");
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -381,6 +381,12 @@ static bool prv_handle_global_command(char* const args[], int argc) {
         return true;
     }
 
+    if (strcmp(args[0], "VER") == 0) {
+        /* 返回固件版本与安全保护开关，便于上位机识别安全版或调试旁路版。 */
+        prv_reply("OK VER fw=%s prot=%d\r\n", FOC_FIRMWARE_VERSION, (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0);
+        return true;
+    }
+
     if (strcmp(args[0], "HELP") == 0) {
         prv_reply_help();
         return true;
@@ -544,15 +550,20 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
         stop_token[index] = (telemetry.stop_reason[index] == ' ') ? '_' : telemetry.stop_reason[index];
     }
 
+    foc_params_t params;
+    foc_motor_get_params(motor_id, &params);
     prv_reply("TELE id=%u t=%u mode=%s state=%s ang=%.4f vel=%.4f tgt=%.4f uq=%.4f ud=%.4f en=%d "
-              "fb=%d foc=%d mag=%u err=%u fault=%u age=%u trj=%.4f terr=%.4f prot=%d stop=%s\r\n",
+              "fb=%d foc=%d sp=%d mag=%u err=%u fault=%u age=%u cnt=%u dir=%d trj=%.4f terr=%.4f prot=%d "
+              "vlim=%u stop=%s\r\n",
               (unsigned)(motor_id + 1U), (unsigned)telemetry.timestamp_ms, mode_name, state_name,
               (double)telemetry.angle_rad, (double)telemetry.velocity_rpm, (double)telemetry.target,
               (double)telemetry.uq_v, (double)telemetry.ud_v, telemetry.is_enabled ? 1 : 0,
-              telemetry.feedback_valid ? 1 : 0, telemetry.foc_ok ? 1 : 0, (unsigned)telemetry.magnet_status,
-              (unsigned)telemetry.read_failures, (unsigned)telemetry.fault_stops,
-              (unsigned)telemetry.last_sample_age_ms, (double)telemetry.trajectory_rad,
-              (double)telemetry.tracking_error_rad, (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0, stop_token);
+              telemetry.feedback_valid ? 1 : 0, telemetry.foc_ok ? 1 : 0, telemetry.sensor_present ? 1 : 0,
+              (unsigned)telemetry.magnet_status, (unsigned)telemetry.read_failures,
+              (unsigned)telemetry.fault_stops, (unsigned)telemetry.last_sample_age_ms,
+              (unsigned)telemetry.sample_count, (int)telemetry.sensor_direction,
+              (double)telemetry.trajectory_rad, (double)telemetry.tracking_error_rad,
+              (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0, (unsigned)params.velocity_limit_rpm, stop_token);
 }
 
 /* 串口控制台任务主循环：收命令、按节奏输出电机遥测与周期资源统计。 */
