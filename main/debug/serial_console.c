@@ -1,12 +1,12 @@
 /**
  * @file serial_console.c
- * @brief 串口调试控制台实现：单电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
+ * @brief 串口调试控制台实现：双电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
  *
  * 行协议：遥测行包含 vlim（当前速度限幅 RPM），供上位机对齐目标设置范围。
- * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 开头：
+ * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 或 `M2` 开头：
  *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
- *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`。
+ *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；第二路将前缀替换为 `M2`。
  * - 全局命令：`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
  */
@@ -108,7 +108,7 @@ static void prv_reply(const char* format, ...) {
     prv_write_line(s_format_buffer);
 }
 
-/* 将外部传入的 M1 前缀解析为内部电机编号（0）；格式非法或编号超出当前电机数量时返回 false。 */
+/* 将外部传入的 M1/M2 前缀解析为内部电机编号（0/1）；格式非法或编号超出当前电机数量时返回 false。 */
 static bool prv_parse_motor_prefix(const char* text, uint8_t* motor_id) {
     if ((text == NULL) || (motor_id == NULL) || (text[0] != 'M') || (text[1] == '\0') ||
         (text[2] != '\0')) {
@@ -195,11 +195,10 @@ static void prv_reply_stats(void) {
 
 /* 输出命令帮助说明。 */
 static void prv_reply_help(void) {
-    /* 单电机固件只接受 M1 前缀。 */
-    prv_reply("OK HELP commands: M1 MODE VELOCITY <rpm> | M1 MODE POSITION <rad> | M1 TARGET <rpm|rad> | "
-              "M1 ENABLE | M1 DISABLE | M1 HEARTBEAT | M1 STOP | M1 ALIGN | M1 PID VEL <p> <i> <d> | "
-              "M1 PID ANG <p> <i> <d> | M1 LIMIT <v_lim> <vel_lim_rpm> | M1 LPF <tc> | M1 ACCEL <rpm_s> | "
-              "M1 RAMP <v_s> | M1 MOTOR <pole_pairs> <supply_v> | M1 GET | TELEM <hz> | VER | STATS | HELP\r\n");
+    /* 双电机固件同时接受 M1 与 M2 前缀。 */
+    prv_reply("OK HELP (M1/M2): M<n> MODE VELOCITY <rpm> | MODE POSITION <rad> | TARGET <rpm|rad> | ENABLE | "
+              "DISABLE | HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
+              "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET | TELEM <hz> | VER | STATS | HELP\r\n");
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -418,7 +417,7 @@ static void prv_dispatch_motor_command(uint8_t motor_id, char* const args[], int
     const int motor_argc = argc - 1;
     const char* command = motor_args[0];
 
-    /* 任意合法的 M1 命令都视为上位机心跳，维持运行中的安全保护。 */
+    /* 任意合法的 M1/M2 命令都视为该路上位机心跳，维持运行中的安全保护。 */
     foc_motor_heartbeat(motor_id);
 
     if (strcmp(command, "MODE") == 0) {
@@ -492,8 +491,8 @@ static void prv_dispatch_line(char* line) {
 
     uint8_t motor_id = 0U;
     if (!prv_parse_motor_prefix(args[0], &motor_id)) {
-        /* 单电机固件只识别 M1 前缀，便于调试时快速发现前缀写错。 */
-        prv_reply("ERR motor prefix M1 required, type HELP\r\n");
+        /* 双电机固件只识别 M1/M2 前缀，便于调试时快速发现前缀写错。 */
+        prv_reply("ERR motor prefix M1/M2 required, type HELP\r\n");
         return;
     }
 

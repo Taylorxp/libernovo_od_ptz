@@ -9,15 +9,15 @@ extern "C" {
 
 /**
  * @file foc_config.h
- * @brief 单电机 Simple FOC 例程的集中硬件与控制默认配置。
+ * @brief 双路 FOC 无刷电机的集中硬件与控制默认配置。
  *
  * 电机的 PWM 引脚、驱动使能引脚、AS5600 I2C 引脚及其使用的
  * MCPWM 组、I2C 端口集中定义在 g_foc_motor_hw_configs 中，便于按实际硬件调整。
  */
 
-/* 电机数量：当前硬件只保留一路电机控制实例。 */
+/* 电机数量：当前硬件包含两路 FOC 无刷电机控制实例。 */
 enum {
-    FOC_MOTOR_COUNT = 1,
+    FOC_MOTOR_COUNT = 2,
 };
 
 /* 单台电机的硬件配置：三相 PWM 引脚、驱动使能、编码器 I2C 引脚与控制器资源。 */
@@ -36,7 +36,7 @@ typedef struct {
 /* 电机硬件配置表，下标与 foc_motor_*() 的 motor_id 一致。 */
 extern const foc_motor_hw_config_t g_foc_motor_hw_configs[FOC_MOTOR_COUNT];
 
-/* AS5600 I2C 速率：单电机统一使用 400 kHz。 */
+/* AS5600 I2C 速率：两路电机各自使用 400 kHz。 */
 enum {
     FOC_ENCODER_I2C_SPEED_HZ = 400000,
 };
@@ -78,7 +78,7 @@ enum {
 #endif
 
 /* 固件版本标识，供上位机 VER 命令显示与安全模式确认。 */
-#define FOC_FIRMWARE_VERSION                "od_ptz-single-foc-1.0"
+#define FOC_FIRMWARE_VERSION                "od_ptz-dual-foc-1.0"
 
 /* 默认控制参数结构对应的常量值，使用 float 便于初始化结构体。 */
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f

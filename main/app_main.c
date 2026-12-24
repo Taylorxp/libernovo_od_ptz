@@ -1,6 +1,6 @@
 /**
  * @file app_main.c
- * @brief 应用入口：启动串口调试控制台与单电机 FOC 控制核心。
+ * @brief 应用入口：启动串口调试控制台与双路 FOC 控制核心。
  */
 
 #include "esp_err.h"
@@ -18,11 +18,11 @@ static const char* TAG = "[app_main]";
  * @brief ESP-IDF 应用入口。
  *
  * 先安装 USB Serial/JTAG 驱动并启动串口调试控制台，使后续初始化日志统一走驱动路径；
- * 再初始化单路电机的 FOC 控制核心，初始化后自动执行上电对齐。
+ * 再按配置逐路初始化电机的 FOC 控制核心，每路初始化后独立执行上电对齐。
  * 初始化失败时记录错误，电机保持未激活状态。
  */
 void app_main(void) {
-    APP_LOGI(TAG, "od_ptz single motor simple foc starting");
+    APP_LOGI(TAG, "od_ptz dual motor simple foc starting");
 
     esp_err_t err = serial_console_start();
     if (err != ESP_OK) {
@@ -37,7 +37,7 @@ void app_main(void) {
         }
     }
 
-    APP_LOGI(TAG, "od_ptz single motor simple foc ready");
+    APP_LOGI(TAG, "od_ptz dual motor simple foc ready");
     /* 主任务完成初始化后不再承担控制职责，由控制与控制台任务持续运行。 */
     vTaskDelete(NULL);
 }
