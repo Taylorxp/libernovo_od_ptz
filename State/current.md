@@ -1,5 +1,16 @@
 # 当前状态
 
+## 2026-12-24 新增第二路 FOC 无刷电机（M2）
+
+- `main/foc_config.h`：`FOC_MOTOR_COUNT` 由 1 改为 2，文件注释改为双路描述；`FOC_FIRMWARE_VERSION` 更新为 `od_ptz-dual-foc-1.0`。
+- `main/foc_config.c`：`g_foc_motor_hw_configs` 新增电机 2 配置（下标 1）：`in1/phase_u=GPIO13`、`in2/phase_v=GPIO12`、`in3/phase_w=GPIO11`、`en=GPIO10`、`SDA=GPIO3`、`SCL=GPIO8`、`mcpwm_group_id=1`、`i2c_port=1`、`encoder_address=0x36`；电机 1 配置保持不变。
+- `main/app_main.c`：启动日志与注释更新为双电机表述；初始化循环沿用 `FOC_MOTOR_COUNT` 逐路初始化，单路初始化/探测失败只记录日志，不影响另一路。
+- `main/debug/serial_console.c`：`HELP` 改为 `OK HELP (M1/M2)` 格式，非法前缀提示改为 `ERR motor prefix M1/M2 required, type HELP`，相关注释同步；`M1`/`M2` 解析与 `TELE id=1/id=2` 遥测循环沿用 `FOC_MOTOR_COUNT` 通用逻辑。
+- `main/foc/foc_motor.c/.h`：仅更新多路描述注释，控制算法、保护与接口不变；两路各自独立实例、编码器、PWM、PID 与遥测，共用 1 kHz 控制任务。
+- `tools/foc_debug.html`：电机选择器增加“电机 2”；`samplesByMotor` 初始化 `1` 与 `2` 两路缓存；`deriveOkMatch()` 对任意 `M<n>` 前缀通用；`GET` 参数应答按 `M<n>` 正则匹配并只回填当前选中电机；新增 `requestStopAll()`，点击 `STOP ALL` 同时向 `M1` 与 `M2` 发送 `STOP`。
+- `doc/FOC_DEBUG_GUIDE.md`：补充双电机接线、电机选择器、`M1/M2` 命令说明、双路遥测与 `STOP ALL` 行为。
+- 验证情况：`git diff --check` 与调试网页内联脚本 JavaScript 语法检查通过；尚未编译、烧录和实机验证。需确认上电后两路分别打印初始化/对齐日志、`TELE` 输出 `id=1` 与 `id=2`、`M2 GET`/`M2 ALIGN`/`M2 MODE ...` 可独立控制电机 2、网页切换电机与 `STOP ALL` 正常，并核对 `STATS` 两个周期的栈高水位与堆统计。
+
 ## 2026-12-23 位置闭环停机目标同步与角度滑块
 
 - 修复位置闭环停机目标不同步：网页新增 `scheduleStoppedTargetSync()`，停机且就绪时目标输入框、滑块、圆形位置盘、目标 ± 按钮修改后约 120 ms 防抖发送 `M1 MODE POSITION <rad>` / `M1 MODE VELOCITY <rpm>`；目标回显增加“存在待确认 MODE”保护，避免遥测覆盖编辑值。
