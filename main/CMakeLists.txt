@@ -3,6 +3,7 @@ idf_component_register(
     SRCS
         "app_main.c"
         "foc_config.c"
+        "firmware_version.c"
         "drivers/foc_pwm_driver.c"
         "drivers/as5600.c"
         "foc/foc_math.c"
@@ -23,4 +24,13 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_usb_serial_jtag
         esp_timer
+)
+
+# 顶层 CMakeLists 从 VERSION 解析出的版本号与短提交号必须存在，避免静默生成空版本。
+if(NOT OD_PTZ_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "OD_PTZ_VERSION is not set; root CMakeLists.txt must read VERSION first")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    OD_PTZ_VERSION_STRING="${OD_PTZ_VERSION}"
+    OD_PTZ_GIT_COMMIT_STRING="${OD_PTZ_GIT_COMMIT}"
 )

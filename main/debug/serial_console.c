@@ -9,6 +9,7 @@
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；第二路将前缀替换为 `M2`。
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
+ *   `VER` 返回 `OK VER fw=<固件标识> prot=<0|1> build=<YYYY-MM-DDTHH:MM:SS> commit=<短提交号>`。
  * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
  */
 
@@ -32,6 +33,7 @@
 #include "esp_timer.h"
 
 #include "app_log.h"
+#include "firmware_version.h"
 #include "foc_config.h"
 #include "foc_motor.h"
 #include "ptz_motion.h"
@@ -498,8 +500,11 @@ static bool prv_handle_global_command(char* const args[], int argc) {
     }
 
     if (strcmp(args[0], "VER") == 0) {
-        /* 返回固件版本与安全保护开关，便于上位机识别安全版或调试旁路版。 */
-        prv_reply("OK VER fw=%s prot=%d\r\n", FOC_FIRMWARE_VERSION, (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0);
+        /* 返回固件版本、安全保护开关与构建信息，便于上位机识别固件版本和安全模式。 */
+        const firmware_version_info_t* version = firmware_version_get();
+        prv_reply("OK VER fw=%s prot=%d build=%sT%s commit=%s\r\n", version->firmware_id,
+                  (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0, version->build_date, version->build_time,
+                  version->git_commit);
         return true;
     }
 

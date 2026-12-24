@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 
 #include "app_log.h"
+#include "firmware_version.h"
 #include "foc_config.h"
 #include "foc_motor.h"
 #include "ptz_motion.h"
@@ -23,7 +24,10 @@ static const char* TAG = "[app_main]";
  * 初始化失败时记录错误，电机保持未激活状态。
  */
 void app_main(void) {
-    APP_LOGI(TAG, "od_ptz dual motor simple foc starting");
+    /* 上电即输出版本与构建信息，便于从串口日志直接确认烧录固件版本。 */
+    const firmware_version_info_t* version = firmware_version_get();
+    APP_LOGI(TAG, "od_ptz dual motor simple foc starting, fw=%s build=%sT%s commit=%s", version->firmware_id,
+             version->build_date, version->build_time, version->git_commit);
 
     esp_err_t err = serial_console_start();
     if (err != ESP_OK) {

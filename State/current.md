@@ -1,5 +1,14 @@
 # 当前状态
 
+## 2026-12-24 新增统一版本号管理与固件版本输出获取
+
+- 新增根目录 `VERSION`（`1.0.0`）作为固件版本号唯一来源；`CMakeLists.txt` 配置阶段读取并校验语义化版本 `MAJOR.MINOR.PATCH`，设为 `PROJECT_VER` 并监听文件变化，同时用 `git rev-parse --short HEAD` 获取短提交号（不可用时 `unknown`）；`main/CMakeLists.txt` 注册 `firmware_version.c` 并注入版本编译宏。
+- 新增 `main/firmware_version.h/.c`：`firmware_version_get()` 返回固件标识 `od_ptz-dual-foc-<VERSION>`、语义化版本、ISO 编译日期（由 `__DATE__` 转换）、编译时间（`__TIME__`）与短提交号。
+- `main/foc_config.h` 移除硬编码 `FOC_FIRMWARE_VERSION`；`main/app_main.c` 上电启动日志输出固件版本、构建日期时间与短提交号；`main/debug/serial_console.c` 的 `VER` 返回 `OK VER fw=... prot=... build=... commit=...`，保留原 `fw=`/`prot=` 字段与顺序。
+- `tools/foc_debug.html` 新增 `PAGE_VERSION = '1.0.0'` 与工具栏 `网页版本` 显示；`handleVerLine()` 继续显示固件版本并在其后展示构建时间与短提交号。
+- `doc/FOC_DEBUG_GUIDE.md` 同步版本号管理、启动日志版本行、`VER` 扩展字段与网页版本显示说明。
+- 验证情况：静态检查、`node --check`、DOM id 唯一性与 `git diff --check` 通过；尚未执行固件编译、烧录与实机验证。
+
 ## 2026-12-24 网页端改造为 PTZ 双轴同屏调试
 
 - `tools/foc_debug.html`：移除“当前电机”选择器；M1（水平 pan）与 M2（俯仰 tilt）的遥测磁贴、运动控制（模式/目标/圆盘/角度滑块/预设/使能/停止/对齐/GET）与参数调试（速度环 PID、位置环 PID、限幅、加速度、斜坡、LPF、电机参数）左右并排同时展示，`TELE id=1/id=2` 独立更新；新增顶部 PTZ 协调面板（pan/tilt 目标与角度换算、可选速度/加速度、`PTZ MOVE/VEL/STOP/HEARTBEAT/GET`、取当前角度、状态/时长/k_pan/k_tilt/两轴角度与误差显示）；速度/位置曲线改为双轴同图（M1 蓝、M2 橙，实测实线、目标虚线、轨迹点线，双轴 tooltip/数据表/统计）；连接自动发送 `TELEM 50`、`STATS`、`VER`、`PTZ GET`、`M1 GET`、`M2 GET`；心跳覆盖 PTZ 与双轴独立运行，每 0.8 s 轮询 `PTZ GET`；保留断连清理、超时重试、防抖、日志与主题。

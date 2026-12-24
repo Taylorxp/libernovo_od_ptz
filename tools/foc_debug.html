@@ -207,6 +207,7 @@
       <button id="btnConnect" class="primary">连接串口</button>
       <button id="btnDisconnect" disabled>断开</button>
       <span class="spacer"></span>
+      <span id="pageVersion" class="hint">网页版本 —</span>
       <span id="firmwareVersion" class="hint">固件版本 —</span>
       <span id="connState" class="status-badge" data-state="offline"><span class="dot"></span><span id="connStateText">未连接</span></span>
       <button id="btnTheme" title="切换浅色/深色">主题</button>
@@ -574,6 +575,8 @@
 (() => {
   'use strict';
 
+  /* 调试网页自身版本号；发版时与根目录 VERSION 文件同步维护。 */
+  const PAGE_VERSION = '1.0.0';
   /* 采样窗口上限：50 Hz 下约 600 点即 12 秒滚动窗口。 */
   const MAX_SAMPLES = 600;
   /* 固件支持的电机数量：M1 水平 pan 与 M2 俯仰 tilt。 */
@@ -689,7 +692,7 @@
     connState: $('connState'), connStateText: $('connStateText'),
     btnTheme: $('btnTheme'), serialHint: $('serialHint'),
     protectionState: $('protectionState'), notice: $('notice'),
-    firmwareVersion: $('firmwareVersion'), actionStatus: $('actionStatus'),
+    pageVersion: $('pageVersion'), firmwareVersion: $('firmwareVersion'), actionStatus: $('actionStatus'),
     btnStopAll: $('btnStopAll'), btnStats: $('btnStats'),
     ptzStateBadge: $('ptzStateBadge'), ptzStateText: $('ptzStateText'),
     ptzPanTarget: $('ptzPanTarget'), ptzPanDeg: $('ptzPanDeg'),
@@ -712,6 +715,9 @@
     velStats: $('velStats'), posStats: $('posStats'),
     velTableBody: $('velTableBody'), posTableBody: $('posTableBody'),
   };
+
+  /* 页面加载即显示调试网页自身版本号。 */
+  els.pageVersion.textContent = '网页版本 ' + PAGE_VERSION;
 
   function axisField(motorId, key) {
     const suffix = FIELD_SUFFIX[key];
@@ -1262,7 +1268,11 @@
       if (eq > 0) { fields[part.slice(0, eq)] = part.slice(eq + 1); }
     });
     if (fields.fw) {
-      els.firmwareVersion.textContent = '固件版本 ' + fields.fw;
+      const details = [];
+      if (fields.build) { details.push('构建 ' + fields.build); }
+      if (fields.commit) { details.push('提交 ' + fields.commit); }
+      els.firmwareVersion.textContent = '固件版本 ' + fields.fw + (details.length ? '（' + details.join(' · ') + '）' : '');
+      els.firmwareVersion.title = details.join(' · ') || fields.fw;
     }
     if (fields.prot === '1' || fields.prot === '0') {
       const safe = fields.prot === '1';

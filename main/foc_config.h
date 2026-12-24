@@ -77,8 +77,7 @@ enum {
 #define FOC_MOTION_PROTECTIONS 1
 #endif
 
-/* 固件版本标识，供上位机 VER 命令显示与安全模式确认。 */
-#define FOC_FIRMWARE_VERSION                "od_ptz-dual-foc-1.0"
+/* 固件版本文本统一由根目录 VERSION 文件生成，经 firmware_version_get() 获取。 */
 
 /* 默认控制参数结构对应的常量值，使用 float 便于初始化结构体。 */
 #define FOC_DEFAULT_SUPPLY_VOLTAGE_V        12.0f
