@@ -103,7 +103,7 @@
 
 固件默认启用以下自动保护（`FOC_MOTION_PROTECTIONS=1`）；`state=fault` 或 `heartbeat_timeout` 时驱动已关闭：
 
-- **心跳超时**：某路运行中超过 1500 ms 无该路 `M1`/`M2` 命令或心跳，停止原因 `heartbeat_timeout`，保留对齐，可直接重新使能。
+- **心跳超时**：某路运行中超过 1500 ms 无该路 `M1`/`M2` 命令或心跳，停止原因 `heartbeat_timeout`，保留对齐，可直接重新使能。PTZ 协调运动中需周期发送 `PTZ HEARTBEAT`（或任意 PTZ 命令）同时刷新两路心跳。
 - **双电机遥测**：`TELE` 每周期输出 `id=1` 与 `id=2` 两行，两路各自独立保护与状态。
 - **反馈超时**：有效编码器采样超过 50 ms 未更新，停止原因 `fault:_feedback_timeout`。
 - **磁状态异常**：AS5600 状态读取失败、非法状态位或未检测到磁铁（MD=0，持续 20 ms），停止原因 `fault:_status_read_failed` / `fault:_invalid_magnet_bits` / `fault:_magnet_not_detected`。
@@ -118,3 +118,33 @@
 - 启动日志 `as5600 status=0x33 md=1 ml=1 mh=0`：检测到磁铁但磁场偏弱，可减小磁铁气隙；状态有效。
 - `ERR motor prefix M1/M2 required`：命令缺少有效的 `M1` 或 `M2` 前缀。
 - 更多日志：勾选「日志显示 TELE 遥测行」，或使用「导出日志」保存。
+
+## 8. PTZ 双轴协调运动（串口命令）
+
+当前固件在 M1（水平 pan）/ M2（俯仰 tilt）之上提供 PTZ 协调运动层。两路电机初始化后自动建立该层，不改变原有 `M1`/`M2` 独立控制命令。
+
+### 8.1 命令列表
+
+- 协调位置运动：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`
+  - 角度单位 rad，相对对齐零点；速度/加速度省略或填 0 时取两路当前限幅的较小值。
+  - 两轴同时启动，并按公共总时长同时到达目标；返回 `OK PTZ MOVE dur=... k_pan=... k_tilt=...`。
+- 双轴独立速度：`PTZ VEL <pan_rpm> <tilt_rpm>`（同时进入速度闭环并使能；也可继续用 `M1/M2 MODE VELOCITY` 分别下发）。
+- 状态查询：`PTZ GET`，返回 `state=idle|moving|holding|fault`、两轴角度/目标/跟踪误差、公共时长与时间缩放系数。
+- 双轴心跳：`PTZ HEARTBEAT`，同时刷新 `M1`/`M2` 心跳。
+- 停止：`PTZ STOP`，立即停止两路电机并把 PTZ 状态复位为 `idle`。
+
+### 8.2 使用前置条件与行为
+
+1. 两路都必须已完成对齐、反馈有效、传感器与磁状态就绪，并处于停止（`IDLE`）状态，才能执行 `PTZ MOVE`/`PTZ VEL`。
+2. `PTZ MOVE` 执行中状态为 `moving`；两路轨迹到达目标后变为 `holding`，两路保持位置闭环。运动中再次 `PTZ MOVE` 会被拒绝，需先 `PTZ STOP`。
+3. 协调过程中若任一路进入故障、失联或反馈失效，`ptz_motion_tick()` 会停止另一路并把 PTZ 状态置为 `fault`；执行 `PTZ STOP` 后可重新 `ALIGN`/使能。
+4. PTZ 处于 `moving`/`holding`/`fault` 时，`M1/M2` 仅允许 `GET`、`HEARTBEAT` 与 `STOP`；`STOP` 会同时停止两路并清除 PTZ 状态，其余运动/参数命令返回 `ERR PTZ motion active, use PTZ STOP first`。
+5. 原有 `M1`/`M2` 独立速度/位置控制、PID/限幅调整与保护逻辑保持可用；PTZ 协调运动不新增任务、队列或动态内存。
+
+### 8.3 验证建议
+
+- 先确认两路 `M1 GET`/`M2 GET` 正常、`TELE id=1/id=2` 均为 `state=idle fb=1`。
+- 小角度测试：`PTZ MOVE 0.2 0.1`，观察 `PTZ GET` 与 `TELE` 中 `trj`/`ang`/`vel` 同时启动、同时到达。
+- 不同距离测试：`PTZ MOVE 1.0 0.2`，确认速度/加速度不超过各自限幅，无 `fault`。
+- 运行中发送 `M1 STOP`/`PTZ STOP`，确认两路停止且 PTZ 状态回到 `idle`。
+- 运行中让其中一路进入故障或断开心跳，确认另一路停止且 `PTZ GET` 显示 `state=fault`。

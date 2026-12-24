@@ -1,5 +1,27 @@
 # 当前状态
 
+## 2026-12-24 PTZ 运动固件编译修复
+
+- `main/ptz/ptz_motion.c`：`ptz_motion_move_axis()` 将 `axis >= PTZ_AXIS_COUNT`（`ptz_axis_t` 与匿名枚举比较）改为分别校验 `PTZ_AXIS_PAN`/`PTZ_AXIS_TILT`，消除 `-Werror=enum-compare`，参数校验语义不变。
+- 验证情况：使用 ESP-IDF v6.0.3 在项目根目录执行 `idf.py build` 成功（应用镜像 `build/od_ptz.bin` 大小 `0x3ca60` 字节，分区剩余 94%）；`git diff --check` 通过；未烧录、未实机验证。
+
+## 2026-12-24 PTZ 双无刷电机运动固件实现
+
+- `main/foc/foc_motion.h/.c`：`foc_motion_command_t` 新增 `time_scale`（0.01~1.0，默认 1.0），位置模式按 `dt * time_scale` 推进轨迹、速度模式保持实际 `dt`；新增纯函数 `foc_motion_estimate_duration()` 按梯形/三角形曲线估算单轴最短运动时间。
+- `main/foc/foc_motor.h/.c`：新增 `foc_motor_set_position_time_scale()` 及运行时 `position_time_scale` 字段；通过命令槽在模式配置后、使能前生效；停止、故障、对齐、模式配置、在线目标更新时复位为 1.0，使能时保留。
+- 新增 `main/ptz/ptz_motion.h/.c`：轴映射 M1=pan、M2=tilt；状态 IDLE/MOVING/HOLDING/FAULT；实现 `ptz_motion_init/move_to/set_velocity/move_axis/get_state/get_status/is_coordinating/tick/stop`。协调运动按 `T_i`、`T_common=max(T_pan,T_tilt)`、`k_i=T_i/T_common` 下发两轴位置模式、时间缩放与使能；启动失败回滚停止两路；tick 检测任一路异常即停止另一路并置 FAULT，两轴轨迹到位后置 HOLDING；不新增任务/队列/动态内存。
+- `main/CMakeLists.txt` 注册 `ptz/ptz_motion.c` 与 `ptz` include 目录；`main/app_main.c` 在两路电机初始化后调用 `ptz_motion_init()`。
+- `main/debug/serial_console.c`：新增全局 `PTZ MOVE/VEL/GET/HEARTBEAT/STOP` 命令解析与应答，HELP 补充 PTZ 命令；所有 PTZ 命令刷新两路心跳；主循环调用 `ptz_motion_tick()`；PTZ 非 IDLE 时 `M1/M2` 仅允许 `GET`/`HEARTBEAT`/`STOP`（`STOP` 同时停两路并清除 PTZ 状态），其余命令返回 `ERR PTZ motion active, use PTZ STOP first`。
+- `doc/FOC_DEBUG_GUIDE.md`：新增第 8 节 PTZ 双轴协调运动命令、前置条件、故障联动与验证建议，补充心跳说明。
+- 验证情况：静态检查、Python 轨迹模型验证与 ESP-IDF v6.0.3 `idf.py build` 编译均通过；尚未烧录和实机验证。需确认上电后 PTZ 初始化日志、`PTZ GET` 状态、两轴不同距离下 `PTZ MOVE` 同时启动/到达、单轴故障联动停止、`M1/M2 STOP` 与 `PTZ STOP` 行为，并观察 `STATS` 连续两个周期的栈高水位与堆统计。
+
+## 2026-12-24 PTZ 双无刷电机运动控制方案设计（仅设计文档）
+
+- 新增 `doc/PTZ_DUAL_MOTOR_MOTION_DESIGN.md`：基于当前双路 FOC（M1=pan、M2=tilt）现状，借鉴 SimpleFOC 的分层/对齐/传感器/PID/轨迹/限幅思想，给出 PTZ 双电机运动控制实现方案。
+- 方案覆盖：独立速度闭环、独立位置闭环、双轴协调位置运动；建议新增 `main/ptz/ptz_motion.h/.c` 运动编排层，对 `foc_motion`/`foc_motor` 仅做位置轨迹时间缩放的最小扩展；给出每轴最短时间、公共总时长、时间缩放系数的同步算法及同步/限幅/故障判据。
+- 方案还包含：串口 `PTZ MOVE/VEL/GET/HEARTBEAT/STOP` 命令扩展建议、调试网页扩展建议、分阶段实施步骤、主机仿真/台架/实机验证项、风险与待标定项、非目标。
+- 验证情况：本次为纯文档设计，未修改 `main/`、`tools/` 等实现文件，未编译/烧录/实机验证；后续实现阶段需先确认 M2 可正常对齐闭环，再按方案第 8 节验证。
+
 ## 2026-12-24 新增第二路 FOC 无刷电机（M2）
 
 - `main/foc_config.h`：`FOC_MOTOR_COUNT` 由 1 改为 2，文件注释改为双路描述；`FOC_FIRMWARE_VERSION` 更新为 `od_ptz-dual-foc-1.0`。
