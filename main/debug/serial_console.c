@@ -7,7 +7,8 @@
  *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；第二路将前缀替换为 `M2`。
- * - 全局命令：`TELEM <hz>`、`VER`、`STATS`、`HELP`。
+ * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
+ *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
  */
 
@@ -33,6 +34,7 @@
 #include "app_log.h"
 #include "foc_config.h"
 #include "foc_motor.h"
+#include "ptz_motion.h"
 
 static const char* TAG = "[serial_console]";
 
@@ -195,10 +197,11 @@ static void prv_reply_stats(void) {
 
 /* 输出命令帮助说明。 */
 static void prv_reply_help(void) {
-    /* 双电机固件同时接受 M1 与 M2 前缀。 */
-    prv_reply("OK HELP (M1/M2): M<n> MODE VELOCITY <rpm> | MODE POSITION <rad> | TARGET <rpm|rad> | ENABLE | "
-              "DISABLE | HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
-              "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET | TELEM <hz> | VER | STATS | HELP\r\n");
+    /* 双电机固件同时接受 M1/M2 前缀与全局 PTZ 命令。 */
+    prv_reply("OK HELP (M1/M2): M<n> MODE VELOCITY/POSITION <v> | TARGET <v> | ENABLE/DISABLE | HEARTBEAT | STOP | "
+              "ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | ACCEL <rpm_s> | RAMP <v_s> | "
+              "MOTOR <pole_pairs> <supply_v> | GET | PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <hz> | VER | STATS | "
+              "HELP\r\n");
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -373,8 +376,122 @@ static void prv_handle_config_command(uint8_t motor_id, char* const args[], int 
     prv_reply("ERR unknown command, type HELP\r\n");
 }
 
-/* 处理全局命令：TELEM、STATS、HELP、GET。返回值表示是否已处理。 */
+/* 返回 PTZ 状态名称，用于 PTZ GET 应答。 */
+static const char* prv_ptz_state_name(ptz_motion_state_t state) {
+    switch (state) {
+        case PTZ_MOTION_MOVING:
+            return "moving";
+        case PTZ_MOTION_HOLDING:
+            return "holding";
+        case PTZ_MOTION_FAULT:
+            return "fault";
+        case PTZ_MOTION_IDLE:
+        default:
+            return "idle";
+    }
+}
+
+/* 处理全局 PTZ 命令：MOVE、VEL、GET、HEARTBEAT、STOP；所有 PTZ 命令刷新两路心跳。 */
+static void prv_handle_ptz_command(char* const args[], int argc) {
+    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
+        foc_motor_heartbeat(axis);
+    }
+
+    if (argc < 2) {
+        prv_reply("ERR usage: PTZ MOVE/VEL/GET/HEARTBEAT/STOP\r\n");
+        return;
+    }
+
+    const char* subcommand = args[1];
+    if (strcmp(subcommand, "MOVE") == 0) {
+        if ((argc < 4) || (argc > 6)) {
+            prv_reply("ERR usage: PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]\r\n");
+            return;
+        }
+        ptz_move_command_t command = {0};
+        float velocity_rpm = 0.0f;
+        float acceleration_rpm_s = 0.0f;
+        const bool parsed = prv_parse_double(args[2], &command.pan_rad) &&
+                            prv_parse_double(args[3], &command.tilt_rad) &&
+                            ((argc < 5) || prv_parse_float(args[4], &velocity_rpm)) &&
+                            ((argc < 6) || prv_parse_float(args[5], &acceleration_rpm_s));
+        if (!parsed) {
+            prv_reply("ERR usage: PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]\r\n");
+            return;
+        }
+        command.velocity_rpm = velocity_rpm;
+        command.acceleration_rpm_s = acceleration_rpm_s;
+        const esp_err_t err = ptz_motion_move_to(&command);
+        if (err == ESP_OK) {
+            ptz_motion_status_t status;
+            (void)ptz_motion_get_status(&status);
+            prv_reply("OK PTZ MOVE dur=%.3f k_pan=%.4f k_tilt=%.4f\r\n", status.duration_s, status.scale[0],
+                      status.scale[1]);
+        } else if (err == ESP_ERR_INVALID_ARG) {
+            prv_reply("ERR usage: PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]\r\n");
+        } else {
+            prv_reply("ERR ptz move rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(subcommand, "VEL") == 0) {
+        if (argc != 4) {
+            prv_reply("ERR usage: PTZ VEL <pan_rpm> <tilt_rpm>\r\n");
+            return;
+        }
+        ptz_velocity_command_t command = {0};
+        if (!prv_parse_float(args[2], &command.pan_rpm) || !prv_parse_float(args[3], &command.tilt_rpm)) {
+            prv_reply("ERR usage: PTZ VEL <pan_rpm> <tilt_rpm>\r\n");
+            return;
+        }
+        const esp_err_t err = ptz_motion_set_velocity(&command);
+        if (err == ESP_OK) {
+            prv_reply("OK PTZ VEL pan=%.2f tilt=%.2f\r\n", (double)command.pan_rpm, (double)command.tilt_rpm);
+        } else if (err == ESP_ERR_INVALID_ARG) {
+            prv_reply("ERR usage: PTZ VEL <pan_rpm> <tilt_rpm>\r\n");
+        } else {
+            prv_reply("ERR ptz vel rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(subcommand, "GET") == 0) {
+        ptz_motion_status_t status;
+        (void)ptz_motion_get_status(&status);
+        foc_telemetry_t pan = {0};
+        foc_telemetry_t tilt = {0};
+        foc_motor_get_telemetry(0U, &pan);
+        foc_motor_get_telemetry(1U, &tilt);
+        prv_reply("OK PTZ state=%s pan=%.4f tilt=%.4f tpan=%.4f ttilt=%.4f epan=%.4f etilt=%.4f dur=%.3f "
+                  "k1=%.4f k2=%.4f\r\n",
+                  prv_ptz_state_name(status.state), pan.angle_rad, tilt.angle_rad, status.target_rad[0],
+                  status.target_rad[1], (double)pan.tracking_error_rad, (double)tilt.tracking_error_rad,
+                  status.duration_s, status.scale[0], status.scale[1]);
+        return;
+    }
+
+    if (strcmp(subcommand, "HEARTBEAT") == 0) {
+        prv_reply("OK PTZ HEARTBEAT\r\n");
+        return;
+    }
+
+    if (strcmp(subcommand, "STOP") == 0) {
+        ptz_motion_stop();
+        prv_reply("OK PTZ STOP\r\n");
+        return;
+    }
+
+    prv_reply("ERR unknown PTZ command, type HELP\r\n");
+}
+
+/* 处理全局命令：PTZ、TELEM、STATS、HELP、VER。返回值表示是否已处理。 */
 static bool prv_handle_global_command(char* const args[], int argc) {
+    if (strcmp(args[0], "PTZ") == 0) {
+        prv_handle_ptz_command(args, argc);
+        return true;
+    }
+
     if (strcmp(args[0], "STATS") == 0) {
         prv_reply_stats();
         return true;
@@ -419,6 +536,19 @@ static void prv_dispatch_motor_command(uint8_t motor_id, char* const args[], int
 
     /* 任意合法的 M1/M2 命令都视为该路上位机心跳，维持运行中的安全保护。 */
     foc_motor_heartbeat(motor_id);
+
+    /* PTZ 协调流程占用期间只允许查询、心跳与停止，避免破坏双轴同步轨迹。 */
+    if (ptz_motion_is_coordinating()) {
+        if (strcmp(command, "STOP") == 0) {
+            ptz_motion_stop();
+            prv_reply("OK M%u STOP\r\n", (unsigned)(motor_id + 1U));
+            return;
+        }
+        if ((strcmp(command, "GET") != 0) && (strcmp(command, "HEARTBEAT") != 0)) {
+            prv_reply("ERR PTZ motion active, use PTZ STOP first\r\n");
+            return;
+        }
+    }
 
     if (strcmp(command, "MODE") == 0) {
         prv_handle_mode_command(motor_id, motor_args, motor_argc);
@@ -583,6 +713,9 @@ static void prv_console_task(void* argument) {
         for (int index = 0; index < bytes_read; ++index) {
             prv_feed_byte(rx_buffer[index]);
         }
+
+        /* 周期检查 PTZ 协调运动完成状态与双轴故障联动。 */
+        ptz_motion_tick();
 
         const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
         const uint32_t elapsed_ms = (now_ms >= last_ms) ? (now_ms - last_ms) : 0U;
