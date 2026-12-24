@@ -64,7 +64,17 @@
   h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
   h3 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; color: var(--ink-secondary); }
   .subtitle { color: var(--ink-secondary); margin: 0 0 14px; font-size: 12px; }
-  .layout { max-width: 1360px; margin: 0 auto; display: grid; gap: 14px; }
+  /* 主调试区 + 右侧日志栏双栏布局；窄屏回退单列。 */
+  .layout { max-width: 1700px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+  .main-col { display: grid; gap: 14px; min-width: 0; }
+  .log-col {
+    position: sticky; top: 16px; display: flex; flex-direction: column;
+    height: calc(100vh - 32px); min-height: 360px;
+  }
+  .log-col .field-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .log-col .field-row label { justify-content: flex-start; }
+  .log-col .field-row button { width: 100%; }
+  .log-col .log { flex: 1 1 auto; height: auto; min-height: 160px; }
   .card {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 10px; padding: 14px;
@@ -187,6 +197,13 @@
   .ptz-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .axis-tag-pan { color: var(--series-1); font-weight: 700; }
   .axis-tag-tilt { color: var(--series-2); font-weight: 700; }
+  @media (max-width: 1099px) {
+    .layout { grid-template-columns: 1fr; }
+    .log-col { position: static; height: auto; min-height: 0; }
+    .log-col .log { height: 200px; flex: 0 0 auto; }
+    .log-col .field-row { flex-direction: row; flex-wrap: wrap; align-items: center; }
+    .log-col .field-row button { width: auto; }
+  }
   @media (max-width: 960px) { .axis-grid { grid-template-columns: 1fr; } }
   @media (max-width: 640px) {
     body { padding: 10px; }
@@ -197,6 +214,7 @@
 </head>
 <body>
 <div class="layout">
+  <main class="main-col">
   <div>
     <h1>PTZ 双轴 FOC 串口调试台</h1>
     <p class="subtitle">同时调试 M1（水平 pan）与 M2（俯仰 tilt），支持 PTZ 协调运动与双轴同图曲线（Web Serial，需 Chrome / Edge，115200 波特率）。</p>
@@ -557,7 +575,9 @@
     </details>
   </section>
 
-  <section class="card">
+  </main>
+
+  <aside class="log-col card" id="logDock">
     <h2>全局与串口日志</h2>
     <div class="field-row">
       <label>遥测频率 <input id="telemHz" type="number" step="1" min="1" max="100" value="50"></label>
@@ -568,7 +588,7 @@
     </div>
     <p class="hint">参数以固件返回的 OK 应答为准；若被固件拒绝会在日志中显示 ERR。双轴参数独立下发，PTZ GET 用于刷新协调状态。</p>
     <div id="logBox" class="log" aria-live="off" style="margin-top:8px;"></div>
-  </section>
+  </aside>
 </div>
 
 <script>
