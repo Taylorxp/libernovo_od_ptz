@@ -9,6 +9,12 @@
 - `doc/FOC_DEBUG_GUIDE.md` 同步版本号管理、启动日志版本行、`VER` 扩展字段与网页版本显示说明。
 - 验证情况：静态检查、`node --check`、DOM id 唯一性与 `git diff --check` 通过；尚未执行固件编译、烧录与实机验证。
 
+## 2026-12-24 调试网页串口日志按等级着色
+
+- `tools/foc_debug.html`：新增 `classifyLogLine()` 解析 `E/W/I/D/V (...)` 固件文本日志前缀并映射为 `level-error`/`level-warn`/`level-info`/`level-debug`/`level-verbose`；`OK ...` 使用 `ok` 成功色，`ERR ...` 使用 `err` 红色，`> ...` 发送命令使用 `tx` 蓝色，普通/TELE 行保持次级色；浅色/深色主题分别定义 `--log-error`/`--log-warn`/`--log-info`/`--log-debug`/`--log-verbose`/`--log-ok` 颜色变量；`logLine()` 仅根据文本设置展示 class，日志原文、导出内容、自动滚动与清空/显示 TELE 行为均不变。
+- `doc/FOC_DEBUG_GUIDE.md`：在排查说明中补充日志等级颜色对照。
+- 验证情况：`git diff --check`、内联脚本 `node --check`、DOM id 唯一性检查与 headless Chrome 加载通过；尚未在浏览器实机观察颜色效果。
+
 ## 2026-12-24 调试网页日志栏移至右侧固定窗口
 
 - `tools/foc_debug.html`：页面改为左右两栏布局（`.layout` 主调试区 + 右侧 360px 日志栏）；右侧 `#logDock` 使用 `position: sticky; top: 16px; height: calc(100vh - 32px)` 在滚动主内容时保持可见，`#logBox` 填充日志栏剩余高度并内部滚动；遥测频率、清空日志、显示 TELE、导出日志工具条随日志栏移到右侧；窗口宽度 < 1100px 时回退单列，日志栏排在主内容下方且日志框高度恢复 200px；未改动命令协议、遥测解析、PTZ 面板、双轴控制与曲线逻辑，原有 DOM id 保持不变。
