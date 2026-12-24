@@ -608,7 +608,7 @@
   <aside class="log-col card" id="logDock">
     <h2>全局与串口日志</h2>
     <div class="field-row">
-      <label>遥测频率 <input id="telemHz" type="number" step="1" min="1" max="100" value="50"></label>
+      <label>遥测频率(0=关闭) <input id="telemHz" type="number" step="1" min="0" max="100" value="50"></label>
       <button id="btnSetTelem">下发遥测频率</button>
       <button id="btnClearLog">清空日志</button>
       <label><input id="chkShowTele" type="checkbox"> 日志显示 TELE 遥测行</label>
@@ -1160,6 +1160,10 @@
   async function disconnect() {
     if (!state.port) {
       return;
+    }
+    /* 断开前关闭固件周期遥测，避免串口继续输出 TELE 行。 */
+    if (state.connected && state.writer) {
+      await writeLineRaw('TELEM 0');
     }
     state.closing = true;
     stopHeartbeat();
@@ -2586,7 +2590,7 @@
     els.btnPtzUseCurrent.addEventListener('click', ptzUseCurrentTargets);
 
     els.btnSetTelem.addEventListener('click', () => {
-      const hz = readNumberInRange('telemHz', 1, 100);
+      const hz = readNumberInRange('telemHz', 0, 100);
       if (hz === null) {
         setActionStatus('遥测频率超出范围或非法，未发送', true);
         return;

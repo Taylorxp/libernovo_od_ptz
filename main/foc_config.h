@@ -64,7 +64,8 @@ enum {
 /* 电机与控制器默认参数，可在调试页面在线调整。 */
 enum {
     FOC_DEFAULT_POLE_PAIRS = 7,
-    FOC_DEFAULT_TELEMETRY_HZ = 50,
+    /* 默认关闭周期遥测输出，由上位机发送 `TELEM <hz>` 按需开启，避免无主机时刷屏。 */
+    FOC_DEFAULT_TELEMETRY_HZ = 0,
     FOC_MAX_TELEMETRY_HZ = 100,
     FOC_MAX_I2C_FAIL_COUNT = 10,
     FOC_ALIGN_HOLD_MS = 300,

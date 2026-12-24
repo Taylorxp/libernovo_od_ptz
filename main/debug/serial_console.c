@@ -10,7 +10,8 @@
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  *   `VER` 返回 `OK VER fw=<固件标识> prot=<0|1> build=<YYYY-MM-DDTHH:MM:SS> commit=<短提交号>`。
- * - 固件返回 `OK ...`、`ERR ...` 应答行，周期输出 `TELE id=<n> ...` 遥测行，避让其他日志行。
+ * - 固件返回 `OK ...`、`ERR ...` 应答行；`TELE id=<n> ...` 遥测行默认关闭，
+ *   仅在收到 `TELEM <hz>`（hz>0）后按设定频率输出，`TELEM 0` 关闭。
  */
 
 #include "serial_console.h"
@@ -202,8 +203,9 @@ static void prv_reply_help(void) {
     /* 双电机固件同时接受 M1/M2 前缀与全局 PTZ 命令。 */
     prv_reply("OK HELP (M1/M2): M<n> MODE VELOCITY/POSITION <v> | TARGET <v> | ENABLE/DISABLE | HEARTBEAT | STOP | "
               "ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | ACCEL <rpm_s> | RAMP <v_s> | "
-              "MOTOR <pole_pairs> <supply_v> | GET | PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <hz> | VER | STATS | "
-              "HELP\r\n");
+              "MOTOR <pole_pairs> <supply_v> | GET | PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | "
+              "HELP\r\n",
+              FOC_MAX_TELEMETRY_HZ);
 }
 
 /* 处理 PID 子命令：VEL 或 ANG。 */
@@ -515,8 +517,8 @@ static bool prv_handle_global_command(char* const args[], int argc) {
 
     if (strcmp(args[0], "TELEM") == 0) {
         uint32_t hz = 0U;
-        if ((argc < 2) || !prv_parse_u32(args[1], &hz) || (hz == 0U) || (hz > (uint32_t)FOC_MAX_TELEMETRY_HZ)) {
-            prv_reply("ERR usage: TELEM <1..%d>\r\n", FOC_MAX_TELEMETRY_HZ);
+        if ((argc < 2) || !prv_parse_u32(args[1], &hz) || (hz > (uint32_t)FOC_MAX_TELEMETRY_HZ)) {
+            prv_reply("ERR usage: TELEM <0..%d>\r\n", FOC_MAX_TELEMETRY_HZ);
             return true;
         }
         s_telemetry_hz = hz;
@@ -728,8 +730,9 @@ static void prv_console_task(void* argument) {
         telemetry_accum_ms += elapsed_ms;
         stats_accum_ms += elapsed_ms;
 
-        const uint32_t telemetry_period_ms = (s_telemetry_hz > 0U) ? (1000U / s_telemetry_hz) : 20U;
-        if (telemetry_accum_ms >= telemetry_period_ms) {
+        /* s_telemetry_hz 为 0 表示遥测关闭，仅在收到 TELEM <hz> 后输出。 */
+        const uint32_t telemetry_period_ms = (s_telemetry_hz > 0U) ? (1000U / s_telemetry_hz) : 0U;
+        if ((telemetry_period_ms > 0U) && (telemetry_accum_ms >= telemetry_period_ms)) {
             telemetry_accum_ms = 0U;
             for (uint8_t motor_id = 0U; motor_id < (uint8_t)FOC_MOTOR_COUNT; ++motor_id) {
                 prv_publish_telemetry_line(motor_id);
