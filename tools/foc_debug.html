@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Simple FOC 串口调试台</title>
+<title>PTZ 双轴 FOC 串口调试台</title>
 <style>
   :root {
     color-scheme: light;
@@ -15,6 +15,7 @@
     --axis: #c2c2c2;
     --border: rgba(11, 11, 11, 0.10);
     --series-1: #257de0;
+    --series-2: #e07a25;
     --reference: #666666;
     --good: #0aac23;
     --warning: #fbb315;
@@ -33,6 +34,7 @@
       --axis: #474747;
       --border: rgba(255, 255, 255, 0.10);
       --series-1: #338ced;
+      --series-2: #f09a4a;
       --reference: #9c9c9c;
       --field-bg: #202020;
     }
@@ -47,29 +49,28 @@
     --axis: #474747;
     --border: rgba(255, 255, 255, 0.10);
     --series-1: #338ced;
+    --series-2: #f09a4a;
     --reference: #9c9c9c;
     --field-bg: #202020;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0;
-    padding: 16px;
-    background: var(--page);
-    color: var(--ink-primary);
+    margin: 0; padding: 16px;
+    background: var(--page); color: var(--ink-primary);
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    font-size: 14px;
-    line-height: 1.45;
+    font-size: 14px; line-height: 1.45;
   }
   h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
-  h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; color: var(--ink-primary); }
+  h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+  h3 { font-size: 13px; margin: 12px 0 6px; font-weight: 600; color: var(--ink-secondary); }
   .subtitle { color: var(--ink-secondary); margin: 0 0 14px; font-size: 12px; }
-  .layout { max-width: 1180px; margin: 0 auto; display: grid; gap: 14px; }
+  .layout { max-width: 1360px; margin: 0 auto; display: grid; gap: 14px; }
   .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 14px;
   }
+  .card.axis-pan { border-top: 3px solid var(--series-1); }
+  .card.axis-tilt { border-top: 3px solid var(--series-2); }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .toolbar .spacer { flex: 1 1 auto; }
   .status-badge {
@@ -81,6 +82,8 @@
   .status-badge[data-state="run"] .dot { background: var(--good); }
   .status-badge[data-state="align"] .dot { background: var(--warning); }
   .status-badge[data-state="fault"] .dot { background: var(--critical); }
+  .status-badge[data-state="moving"] .dot { background: var(--warning); }
+  .status-badge[data-state="holding"] .dot { background: var(--good); }
   button {
     font: inherit; padding: 7px 12px; border-radius: 7px;
     border: 1px solid var(--border); background: var(--page); color: var(--ink-primary);
@@ -88,6 +91,7 @@
   }
   button:hover { border-color: var(--axis); }
   button.primary { background: var(--series-1); border-color: var(--series-1); color: #ffffff; }
+  button.primary-tilt { background: var(--series-2); border-color: var(--series-2); color: #ffffff; }
   button.danger { color: var(--critical); }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   input, select {
@@ -101,25 +105,30 @@
   .status-line { font-size: 12px; color: var(--ink-secondary); margin: 6px 0 0; }
   .status-line.err { color: var(--critical); }
   .status-line.ok { color: var(--good); }
-  .grid-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
   .field-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
   .field-row:last-child { margin-bottom: 0; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; }
-  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-  .tile .label { font-size: 12px; color: var(--ink-secondary); }
-  .tile .value { font-size: 20px; font-weight: 600; margin-top: 2px; }
-  .tile .unit { font-size: 12px; color: var(--ink-secondary); font-weight: 400; margin-left: 2px; }
+  .axis-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(106px, 1fr)); gap: 8px; }
+  .tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
+  .tile .label { font-size: 11px; color: var(--ink-secondary); }
+  .tile .value { font-size: 17px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .tile .unit { font-size: 11px; color: var(--ink-secondary); font-weight: 400; margin-left: 2px; }
   .chart-card { padding-bottom: 8px; }
-  .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
   .chart-title { font-size: 14px; font-weight: 600; }
   .chart-note { font-size: 12px; color: var(--ink-secondary); }
+  .legend { display: inline-flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--ink-secondary); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .legend-line { width: 18px; height: 0; border-top: 2px solid currentColor; display: inline-block; }
+  .legend-line.dashed { border-top-style: dashed; }
+  .legend-line.dotted { border-top-style: dotted; }
   .chart-wrap { position: relative; width: 100%; }
   canvas { display: block; width: 100%; outline: none; touch-action: none; }
   canvas:focus-visible { box-shadow: 0 0 0 2px var(--series-1); border-radius: 6px; }
   .tooltip {
     position: absolute; pointer-events: none; display: none; z-index: 5;
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 9px; font-size: 12px; min-width: 132px;
+    padding: 7px 9px; font-size: 12px; min-width: 168px;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
   }
   .tooltip .row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
@@ -144,8 +153,8 @@
   .hint { font-size: 12px; color: var(--ink-secondary); }
   .dial-wrap { display: flex; align-items: center; gap: 14px; margin: 8px 0 4px; }
   .dial {
-    position: relative; width: 150px; height: 150px; border-radius: 50%; margin: 0;
-    background: conic-gradient(var(--series-1) var(--p), var(--grid) 0);
+    position: relative; width: 140px; height: 140px; border-radius: 50%; margin: 0;
+    background: conic-gradient(var(--dial-color, var(--series-1)) var(--p), var(--grid) 0);
     display: grid; place-items: center; cursor: grab; touch-action: none;
     user-select: none; outline: none; flex: 0 0 auto;
   }
@@ -153,15 +162,15 @@
   .dial:focus-visible { box-shadow: 0 0 0 2px var(--warning); }
   .dial.disabled { opacity: 0.45; cursor: not-allowed; }
   .dial:after {
-    content: attr(data-value) '°'; width: 112px; height: 112px; border-radius: 50%;
+    content: attr(data-value) '°'; width: 104px; height: 104px; border-radius: 50%;
     display: grid; place-items: center; background: var(--surface);
-    color: var(--ink-primary); font-size: 24px; pointer-events: none;
+    color: var(--ink-primary); font-size: 21px; pointer-events: none;
   }
   .dial .knob {
-    position: absolute; z-index: 2; left: 50%; top: 50%; width: 18px; height: 18px;
-    margin: -9px; border-radius: 50%; background: var(--ink-primary);
-    border: 3px solid var(--surface); box-shadow: 0 0 0 2px var(--series-1);
-    pointer-events: none; transform: rotate(var(--angle, 0deg)) translateY(-67px);
+    position: absolute; z-index: 2; left: 50%; top: 50%; width: 16px; height: 16px;
+    margin: -8px; border-radius: 50%; background: var(--ink-primary);
+    border: 3px solid var(--surface); box-shadow: 0 0 0 2px var(--dial-color, var(--series-1));
+    pointer-events: none; transform: rotate(var(--angle, 0deg)) translateY(-62px);
   }
   .pos-deg-wrap { display: inline-flex; flex-direction: column; gap: 2px; }
   .pos-deg-scale {
@@ -173,33 +182,39 @@
     font-size: 11px; font-weight: 700; cursor: pointer; text-decoration: underline;
   }
   .pos-deg-scale .zero-link:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ptz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .ptz-box { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+  .ptz-value { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .axis-tag-pan { color: var(--series-1); font-weight: 700; }
+  .axis-tag-tilt { color: var(--series-2); font-weight: 700; }
+  @media (max-width: 960px) { .axis-grid { grid-template-columns: 1fr; } }
   @media (max-width: 640px) {
     body { padding: 10px; }
-    .tile .value { font-size: 17px; }
+    .tile .value { font-size: 15px; }
+    input[type="range"] { width: 140px; }
   }
 </style>
 </head>
 <body>
 <div class="layout">
   <div>
-    <h1>Simple FOC 串口调试台</h1>
-    <p class="subtitle">通过 Web Serial 连接 ESP32-S3 USB Serial/JTAG（需 Chrome / Edge，115200 波特率）。</p>
+    <h1>PTZ 双轴 FOC 串口调试台</h1>
+    <p class="subtitle">同时调试 M1（水平 pan）与 M2（俯仰 tilt），支持 PTZ 协调运动与双轴同图曲线（Web Serial，需 Chrome / Edge，115200 波特率）。</p>
   </div>
 
   <section class="card">
     <div class="toolbar">
       <button id="btnConnect" class="primary">连接串口</button>
       <button id="btnDisconnect" disabled>断开</button>
-      <label>当前电机
-        <select id="motorSelect">
-          <option value="1">电机 1</option>
-          <option value="2">电机 2</option>
-        </select>
-      </label>
       <span class="spacer"></span>
       <span id="firmwareVersion" class="hint">固件版本 —</span>
       <span id="connState" class="status-badge" data-state="offline"><span class="dot"></span><span id="connStateText">未连接</span></span>
       <button id="btnTheme" title="切换浅色/深色">主题</button>
+    </div>
+    <div class="field-row" style="margin-top:10px;">
+      <button id="btnStopAll" class="danger" disabled>全部停止 STOP ALL</button>
+      <button id="btnStats" disabled>资源统计 STATS</button>
+      <span class="hint">STOP ALL 同时向 M1/M2 发送 STOP；独立控制与 PTZ 协调命令均可在本页直接调试。</span>
     </div>
     <p class="hint" id="serialHint" style="margin:10px 0 0;">点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。</p>
     <p id="actionStatus" class="status-line">最近应答：等待操作</p>
@@ -207,164 +222,309 @@
     <p id="protectionState" class="status-line">保护状态：等待遥测</p>
   </section>
 
-  <section class="tiles">
-    <div class="tile"><div class="label">运行状态</div><div class="value" id="tileState">-</div></div>
-    <div class="tile"><div class="label">控制模式</div><div class="value" id="tileMode">-</div></div>
-    <div class="tile"><div class="label">角度</div><div class="value"><span id="tileAngle">-</span><span class="unit">rad</span></div></div>
-    <div class="tile"><div class="label">角度</div><div class="value"><span id="tileAngleDeg">-</span><span class="unit">°</span></div></div>
-    <div class="tile"><div class="label">速度</div><div class="value"><span id="tileVel">-</span><span class="unit">RPM</span></div></div>
-    <div class="tile"><div class="label">目标值</div><div class="value" id="tileTarget">-</div></div>
-    <div class="tile"><div class="label">Uq / Ud</div><div class="value"><span id="tileUq">-</span><span class="unit">/</span><span id="tileUd">-</span><span class="unit">V</span></div></div>
-    <div class="tile"><div class="label">驱动使能</div><div class="value" id="tileEn">-</div></div>
-    <div class="tile"><div class="label">反馈有效</div><div class="value" id="tileFb">-</div></div>
-    <div class="tile"><div class="label">磁状态</div><div class="value" id="tileMag">-</div></div>
-    <div class="tile"><div class="label">停止原因</div><div class="value" style="font-size:13px;" id="tileStop">-</div></div>
-    <div class="tile"><div class="label">传感器</div><div class="value" style="font-size:13px;" id="tileSp">-</div></div>
-    <div class="tile"><div class="label">采样计数</div><div class="value" id="tileCnt">-</div></div>
-    <div class="tile"><div class="label">读失败</div><div class="value" id="tileErr">-</div></div>
-    <div class="tile"><div class="label">保护停机</div><div class="value" id="tileFault">-</div></div>
-    <div class="tile"><div class="label">采样年龄</div><div class="value"><span id="tileAge">-</span><span class="unit">ms</span></div></div>
-    <div class="tile"><div class="label">跟踪误差</div><div class="value"><span id="tileTerr">-</span><span class="unit">rad</span></div></div>
-    <div class="tile"><div class="label">解析方向</div><div class="value" id="tileDir">-</div></div>
+  <section class="card" id="ptzCard">
+    <div class="chart-head">
+      <h2 style="margin:0;">PTZ 双轴协调调试（M1 水平 pan / M2 俯仰 tilt）</h2>
+      <span id="ptzStateBadge" class="status-badge" data-state="offline"><span class="dot"></span><span id="ptzStateText">状态未知</span></span>
+    </div>
+    <div class="field-row">
+      <label>Pan 目标 (rad) <input id="ptzPanTarget" type="number" step="0.05" value="0"></label>
+      <span class="hint" id="ptzPanDeg">0.0°</span>
+      <label>Tilt 目标 (rad) <input id="ptzTiltTarget" type="number" step="0.05" value="0"></label>
+      <span class="hint" id="ptzTiltDeg">0.0°</span>
+      <button id="btnPtzUseCurrent">取当前角度</button>
+    </div>
+    <div class="field-row">
+      <label>速度上限 (RPM) <input id="ptzVelocity" type="number" step="1" min="0" value="0" title="0 表示使用两路当前速度限幅较小值"></label>
+      <label>加速度上限 (RPM/s) <input id="ptzAccel" type="number" step="10" min="0" value="0" title="0 表示使用两路当前加速度限幅较小值"></label>
+      <button id="btnPtzMove" class="primary">PTZ MOVE 协调运动</button>
+      <button id="btnPtzStop" class="danger">PTZ STOP</button>
+      <button id="btnPtzHeartbeat">PTZ HEARTBEAT</button>
+      <button id="btnPtzGet">PTZ GET</button>
+    </div>
+    <div class="field-row">
+      <label>Pan 速度 (RPM) <input id="ptzPanRpm" type="number" step="1" value="0"></label>
+      <label>Tilt 速度 (RPM) <input id="ptzTiltRpm" type="number" step="1" value="0"></label>
+      <button id="btnPtzVel" class="primary-tilt">PTZ VEL 双轴速度</button>
+      <span class="hint">PTZ 命令会同时刷新两路心跳；协调运动中 M1/M2 只允许 GET/HEARTBEAT/STOP。</span>
+    </div>
+    <div class="ptz-grid">
+      <div class="ptz-box"><div class="hint">PTZ 状态</div><div class="ptz-value" id="ptzState">-</div><div class="hint" id="ptzReason">-</div></div>
+      <div class="ptz-box"><div class="hint">公共总时长 (s)</div><div class="ptz-value" id="ptzDuration">-</div></div>
+      <div class="ptz-box"><div class="hint">k_pan / k_tilt</div><div class="ptz-value"><span id="ptzScalePan">-</span> / <span id="ptzScaleTilt">-</span></div></div>
+      <div class="ptz-box"><div class="hint">实测 Pan / Tilt (rad)</div><div class="ptz-value"><span id="ptzPanAngle" class="axis-tag-pan">-</span> / <span id="ptzTiltAngle" class="axis-tag-tilt">-</span></div></div>
+      <div class="ptz-box"><div class="hint">跟踪误差 Pan / Tilt (rad)</div><div class="ptz-value"><span id="ptzPanError">-</span> / <span id="ptzTiltError">-</span></div></div>
+      <div class="ptz-box"><div class="hint">最近 PTZ 应答</div><div class="hint" id="ptzLastMsg" style="word-break:break-all;">-</div></div>
+    </div>
   </section>
 
-  <section class="card" id="motionCard">
-    <h2>运动控制（作用于当前电机）</h2>
-    <div class="field-row">
-      <label>模式
-        <select id="modeSelect">
-          <option value="VELOCITY">速度闭环</option>
-          <option value="POSITION">位置闭环</option>
-        </select>
-      </label>
-      <span class="hint" id="modeNote">待使能</span>
-      <label>目标 <input id="targetInput" type="number" step="1" value="10"></label>
-      <button id="btnTargetDown">目标 −</button>
-      <button id="btnTargetUp">目标 +</button>
-      <button id="btnApplyMode" class="primary">设置模式与目标</button>
-      <button id="btnApplyTarget">仅更新目标</button>
-    </div>
-    <div class="dial-wrap" id="dialWrap" style="display:none;">
-      <div class="dial" id="posDial" data-value="0" role="slider" tabindex="0"
-           aria-label="位置目标角度" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0">
-        <span class="knob"></span>
+  <section class="axis-grid">
+    <div class="card axis-pan" id="axis1Card">
+      <h2><span class="axis-tag-pan">M1 水平 pan</span> 遥测</h2>
+      <div class="tiles">
+        <div class="tile"><div class="label">运行状态</div><div class="value" id="m1TileState">-</div></div>
+        <div class="tile"><div class="label">控制模式</div><div class="value" id="m1TileMode">-</div></div>
+        <div class="tile"><div class="label">角度</div><div class="value"><span id="m1TileAngle">-</span><span class="unit">rad</span></div></div>
+        <div class="tile"><div class="label">角度</div><div class="value"><span id="m1TileAngleDeg">-</span><span class="unit">°</span></div></div>
+        <div class="tile"><div class="label">速度</div><div class="value"><span id="m1TileVel">-</span><span class="unit">RPM</span></div></div>
+        <div class="tile"><div class="label">目标值</div><div class="value" id="m1TileTarget">-</div></div>
+        <div class="tile"><div class="label">Uq / Ud</div><div class="value" style="font-size:14px;"><span id="m1TileUq">-</span><span class="unit">/</span><span id="m1TileUd">-</span><span class="unit">V</span></div></div>
+        <div class="tile"><div class="label">驱动使能</div><div class="value" id="m1TileEn">-</div></div>
+        <div class="tile"><div class="label">反馈有效</div><div class="value" id="m1TileFb">-</div></div>
+        <div class="tile"><div class="label">停止原因</div><div class="value" style="font-size:12px;" id="m1TileStop">-</div></div>
       </div>
-      <span class="hint">拖动圆盘设置位置目标（0°在正上方、顺时针增大）；方向键微调 ±1°，Shift+方向键 ±10°，Home 回到最近 0°，End 最近 359.9°。运行中按最近等效角实时下发。</span>
+      <p class="hint" id="m1TileDetails" style="margin-top:8px;">磁状态 - · 传感器 - · 采样 - · 读失败 - · 保护停机 - · 采样年龄 - ms · 跟踪误差 - rad · 方向 -</p>
     </div>
-    <div class="field-row">
-      <label>滑块 <input id="targetSlider" type="range" min="-3000" max="3000" step="1" value="10"></label>
-      <span class="hint" id="targetHint">速度目标：RPM</span>
+
+    <div class="card axis-tilt" id="axis2Card">
+      <h2><span class="axis-tag-tilt">M2 俯仰 tilt</span> 遥测</h2>
+      <div class="tiles">
+        <div class="tile"><div class="label">运行状态</div><div class="value" id="m2TileState">-</div></div>
+        <div class="tile"><div class="label">控制模式</div><div class="value" id="m2TileMode">-</div></div>
+        <div class="tile"><div class="label">角度</div><div class="value"><span id="m2TileAngle">-</span><span class="unit">rad</span></div></div>
+        <div class="tile"><div class="label">角度</div><div class="value"><span id="m2TileAngleDeg">-</span><span class="unit">°</span></div></div>
+        <div class="tile"><div class="label">速度</div><div class="value"><span id="m2TileVel">-</span><span class="unit">RPM</span></div></div>
+        <div class="tile"><div class="label">目标值</div><div class="value" id="m2TileTarget">-</div></div>
+        <div class="tile"><div class="label">Uq / Ud</div><div class="value" style="font-size:14px;"><span id="m2TileUq">-</span><span class="unit">/</span><span id="m2TileUd">-</span><span class="unit">V</span></div></div>
+        <div class="tile"><div class="label">驱动使能</div><div class="value" id="m2TileEn">-</div></div>
+        <div class="tile"><div class="label">反馈有效</div><div class="value" id="m2TileFb">-</div></div>
+        <div class="tile"><div class="label">停止原因</div><div class="value" style="font-size:12px;" id="m2TileStop">-</div></div>
+      </div>
+      <p class="hint" id="m2TileDetails" style="margin-top:8px;">磁状态 - · 传感器 - · 采样 - · 读失败 - · 保护停机 - · 采样年龄 - ms · 跟踪误差 - rad · 方向 -</p>
     </div>
-    <div class="field-row" id="posDegRow" style="display:none;">
-      <label>位置角度
-        <span class="pos-deg-wrap">
-          <input id="posDegSlider" type="range" min="-360" max="360" step="0.1" value="0">
-          <span class="pos-deg-scale">
-            <span>-360°</span>
-            <button id="btnPosZeroMark" class="zero-link" title="快捷回位到 0° 目标">0°</button>
-            <span>+360°</span>
+  </section>
+
+  <section class="axis-grid">
+    <div class="card axis-pan">
+      <h2><span class="axis-tag-pan">M1 水平 pan</span> 运动控制</h2>
+      <div class="field-row">
+        <label>模式
+          <select id="m1ModeSelect">
+            <option value="VELOCITY">速度闭环</option>
+            <option value="POSITION">位置闭环</option>
+          </select>
+        </label>
+        <span class="hint" id="m1ModeNote">待使能</span>
+        <label>目标 <input id="m1TargetInput" type="number" step="1" value="10"></label>
+        <button id="m1BtnTargetDown">−</button>
+        <button id="m1BtnTargetUp">+</button>
+        <button id="m1BtnApplyMode" class="primary">设置模式与目标</button>
+        <button id="m1BtnApplyTarget">仅更新目标</button>
+      </div>
+      <div class="dial-wrap" id="m1DialWrap" style="display:none;">
+        <div class="dial" id="m1PosDial" data-value="0" role="slider" tabindex="0"
+             aria-label="M1 位置目标角度" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0"
+             style="--dial-color: var(--series-1);">
+          <span class="knob"></span>
+        </div>
+        <span class="hint">拖动圆盘设置位置目标（0°在正上方、顺时针增大）；方向键 ±1°，Shift ±10°，Home/End 快捷。</span>
+      </div>
+      <div class="field-row">
+        <label>滑块 <input id="m1TargetSlider" type="range" min="-3000" max="3000" step="1" value="10"></label>
+        <span class="hint" id="m1TargetHint">速度目标：RPM</span>
+      </div>
+      <div class="field-row" id="m1PosDegRow" style="display:none;">
+        <label>位置角度
+          <span class="pos-deg-wrap">
+            <input id="m1PosDegSlider" type="range" min="-360" max="360" step="0.1" value="0">
+            <span class="pos-deg-scale">
+              <span>-360°</span>
+              <button id="m1BtnPosZeroMark" class="zero-link" title="快捷回位到 0° 目标">0°</button>
+              <span>+360°</span>
+            </span>
           </span>
-        </span>
-      </label>
-      <b id="posDegValue">0.0°</b>
-      <button id="btnPos0">0°</button>
-      <button id="btnPos360">360°</button>
-      <span class="hint">绝对目标角度（°）：滑块中点 0°，±360°=完整一圈；点击下方 0° 可快捷回位</span>
+        </label>
+        <b id="m1PosDegValue">0.0°</b>
+        <button id="m1BtnPos0">0°</button>
+        <button id="m1BtnPos360">360°</button>
+      </div>
+      <div class="field-row">
+        <span class="hint">快捷预设：</span>
+        <button data-axis="1" data-preset-mode="VELOCITY" data-preset-target="10">速度 10</button>
+        <button data-axis="1" data-preset-mode="VELOCITY" data-preset-target="60">速度 60</button>
+        <button data-axis="1" data-preset-mode="VELOCITY" data-preset-target="-10">速度 -10</button>
+        <button data-axis="1" data-preset-mode="VELOCITY" data-preset-target="0">速度 0</button>
+        <button data-axis="1" data-preset-mode="POSITION" data-preset-target="1.57">位置 90°</button>
+        <button data-axis="1" data-preset-mode="POSITION" data-preset-target="3.14">位置 180°</button>
+        <button data-axis="1" data-preset-mode="POSITION" data-preset-target="0">位置 0</button>
+      </div>
+      <div class="field-row">
+        <button id="m1BtnEnable" class="primary">使能 ENABLE</button>
+        <button id="m1BtnDisable">关闭输出 DISABLE</button>
+        <button id="m1BtnStop" class="danger">停止 STOP</button>
+        <button id="m1BtnAlign">重新对齐 ALIGN</button>
+        <button id="m1BtnGet">读取参数 GET</button>
+      </div>
+      <p class="hint">上电对齐完成后保持停止：先“设置模式与目标”，再点“使能 ENABLE”；运行中且反馈有效时每 250 ms 自动发送心跳。</p>
     </div>
-    <div class="field-row">
-      <span class="hint">快捷预设：</span>
-      <button data-preset-mode="VELOCITY" data-preset-target="10">速度 10 RPM</button>
-      <button data-preset-mode="VELOCITY" data-preset-target="60">速度 60 RPM</button>
-      <button data-preset-mode="VELOCITY" data-preset-target="-10">速度 -10 RPM</button>
-      <button data-preset-mode="VELOCITY" data-preset-target="0">速度 0</button>
-      <button data-preset-mode="POSITION" data-preset-target="1.57">位置 1.57 (90°)</button>
-      <button data-preset-mode="POSITION" data-preset-target="3.14">位置 3.14 (180°)</button>
-      <button data-preset-mode="POSITION" data-preset-target="0">位置 0</button>
+
+    <div class="card axis-tilt">
+      <h2><span class="axis-tag-tilt">M2 俯仰 tilt</span> 运动控制</h2>
+      <div class="field-row">
+        <label>模式
+          <select id="m2ModeSelect">
+            <option value="VELOCITY">速度闭环</option>
+            <option value="POSITION">位置闭环</option>
+          </select>
+        </label>
+        <span class="hint" id="m2ModeNote">待使能</span>
+        <label>目标 <input id="m2TargetInput" type="number" step="1" value="10"></label>
+        <button id="m2BtnTargetDown">−</button>
+        <button id="m2BtnTargetUp">+</button>
+        <button id="m2BtnApplyMode" class="primary-tilt">设置模式与目标</button>
+        <button id="m2BtnApplyTarget">仅更新目标</button>
+      </div>
+      <div class="dial-wrap" id="m2DialWrap" style="display:none;">
+        <div class="dial" id="m2PosDial" data-value="0" role="slider" tabindex="0"
+             aria-label="M2 位置目标角度" aria-valuemin="0" aria-valuemax="360" aria-valuenow="0"
+             style="--dial-color: var(--series-2);">
+          <span class="knob"></span>
+        </div>
+        <span class="hint">拖动圆盘设置位置目标（0°在正上方、顺时针增大）；方向键 ±1°，Shift ±10°，Home/End 快捷。</span>
+      </div>
+      <div class="field-row">
+        <label>滑块 <input id="m2TargetSlider" type="range" min="-3000" max="3000" step="1" value="10"></label>
+        <span class="hint" id="m2TargetHint">速度目标：RPM</span>
+      </div>
+      <div class="field-row" id="m2PosDegRow" style="display:none;">
+        <label>位置角度
+          <span class="pos-deg-wrap">
+            <input id="m2PosDegSlider" type="range" min="-360" max="360" step="0.1" value="0">
+            <span class="pos-deg-scale">
+              <span>-360°</span>
+              <button id="m2BtnPosZeroMark" class="zero-link" title="快捷回位到 0° 目标">0°</button>
+              <span>+360°</span>
+            </span>
+          </span>
+        </label>
+        <b id="m2PosDegValue">0.0°</b>
+        <button id="m2BtnPos0">0°</button>
+        <button id="m2BtnPos360">360°</button>
+      </div>
+      <div class="field-row">
+        <span class="hint">快捷预设：</span>
+        <button data-axis="2" data-preset-mode="VELOCITY" data-preset-target="10">速度 10</button>
+        <button data-axis="2" data-preset-mode="VELOCITY" data-preset-target="60">速度 60</button>
+        <button data-axis="2" data-preset-mode="VELOCITY" data-preset-target="-10">速度 -10</button>
+        <button data-axis="2" data-preset-mode="VELOCITY" data-preset-target="0">速度 0</button>
+        <button data-axis="2" data-preset-mode="POSITION" data-preset-target="1.57">位置 90°</button>
+        <button data-axis="2" data-preset-mode="POSITION" data-preset-target="3.14">位置 180°</button>
+        <button data-axis="2" data-preset-mode="POSITION" data-preset-target="0">位置 0</button>
+      </div>
+      <div class="field-row">
+        <button id="m2BtnEnable" class="primary-tilt">使能 ENABLE</button>
+        <button id="m2BtnDisable">关闭输出 DISABLE</button>
+        <button id="m2BtnStop" class="danger">停止 STOP</button>
+        <button id="m2BtnAlign">重新对齐 ALIGN</button>
+        <button id="m2BtnGet">读取参数 GET</button>
+      </div>
+      <p class="hint">上电对齐完成后保持停止：先“设置模式与目标”，再点“使能 ENABLE”；运行中且反馈有效时每 250 ms 自动发送心跳。</p>
     </div>
-    <div class="field-row">
-      <button id="btnEnable" class="primary">使能 ENABLE</button>
-      <button id="btnDisable">关闭输出 DISABLE</button>
-      <button id="btnStop" class="danger">停止 STOP</button>
-      <button id="btnStopAll" class="danger">全部停止 STOP ALL</button>
-      <button id="btnAlign">重新对齐 ALIGN</button>
-      <button id="btnGet">读取参数 GET</button>
-      <button id="btnStats">资源统计 STATS</button>
-    </div>
-    <p class="hint">上电对齐完成后保持停止：先“设置模式与目标”，再点“使能 ENABLE”。切换模式前必须先停止；运行中且反馈有效、遥测新鲜时页面每 250 ms 自动发送心跳。</p>
   </section>
 
-  <section class="grid-controls">
-    <div class="card" id="pidCard">
-      <h2>速度环 PID</h2>
+  <section class="axis-grid">
+    <div class="card axis-pan">
+      <h2><span class="axis-tag-pan">M1 水平 pan</span> 参数调试</h2>
+      <h3>速度环 PID</h3>
       <div class="field-row">
-        <label>P <input id="velKp" type="number" step="0.01" value="0.1"></label>
-        <label>I <input id="velKi" type="number" step="0.1" value="5"></label>
-        <label>D <input id="velKd" type="number" step="0.01" value="0"></label>
+        <label>P <input id="m1VelKp" type="number" step="0.01" value="0.1"></label>
+        <label>I <input id="m1VelKi" type="number" step="0.1" value="5"></label>
+        <label>D <input id="m1VelKd" type="number" step="0.01" value="0"></label>
+        <button id="m1BtnSetVelPid">下发速度环 PID</button>
       </div>
-      <div class="field-row"><button id="btnSetVelPid">下发速度环 PID</button></div>
-
-      <h2 style="margin-top:14px;">位置环 PID</h2>
+      <h3>位置环 PID</h3>
       <div class="field-row">
-        <label>P <input id="angKp" type="number" step="0.1" value="8"></label>
-        <label>I <input id="angKi" type="number" step="0.1" value="0"></label>
-        <label>D <input id="angKd" type="number" step="0.05" value="0.1"></label>
+        <label>P <input id="m1AngKp" type="number" step="0.1" value="8"></label>
+        <label>I <input id="m1AngKi" type="number" step="0.1" value="0"></label>
+        <label>D <input id="m1AngKd" type="number" step="0.05" value="0.1"></label>
+        <button id="m1BtnSetAngPid">下发位置环 PID</button>
       </div>
-      <div class="field-row"><button id="btnSetAngPid">下发位置环 PID</button></div>
-
-      <h2 style="margin-top:14px;">限幅、轨迹与滤波</h2>
+      <h3>限幅、轨迹与滤波</h3>
       <div class="field-row">
-        <label>电压限幅 <input id="voltLimit" type="number" step="0.1" min="0.1" max="12" value="5"></label>
-        <label>速度限幅 (RPM) <input id="velLimit" type="number" step="1" min="1" max="3000" value="382"></label>
-      </div>
-      <div class="field-row">
-        <button id="btnSetLimit">下发限幅</button>
-        <label>加速度 (RPM/s) <input id="accelInput" type="number" step="10" min="1" max="30000" value="60"></label>
-        <button id="btnSetAccel">下发加速度</button>
+        <label>电压限幅 <input id="m1VoltLimit" type="number" step="0.1" min="0.1" max="12" value="5"></label>
+        <label>速度限幅 (RPM) <input id="m1VelLimit" type="number" step="1" min="1" max="3000" value="382"></label>
+        <button id="m1BtnSetLimit">下发限幅</button>
       </div>
       <div class="field-row">
-        <label>电压斜坡 <input id="rampInput" type="number" step="10" value="1000"></label>
-        <button id="btnSetRamp">下发斜坡</button>
-        <label>LPF 时间常数 <input id="lpfTc" type="number" step="0.001" value="0.01"></label>
-        <button id="btnSetLpf">下发 LPF</button>
+        <label>加速度 (RPM/s) <input id="m1AccelInput" type="number" step="10" min="1" max="30000" value="60"></label>
+        <button id="m1BtnSetAccel">下发加速度</button>
+        <label>电压斜坡 <input id="m1RampInput" type="number" step="10" value="1000"></label>
+        <button id="m1BtnSetRamp">下发斜坡</button>
+      </div>
+      <div class="field-row">
+        <label>LPF 时间常数 <input id="m1LpfTc" type="number" step="0.001" value="0.01"></label>
+        <button id="m1BtnSetLpf">下发 LPF</button>
+      </div>
+      <h3>电机参数</h3>
+      <div class="field-row">
+        <label>极对数 <input id="m1PolePairs" type="number" step="1" min="1" max="64" value="7"></label>
+        <label>供电电压 <input id="m1SupplyV" type="number" step="0.5" value="12"></label>
+        <button id="m1BtnSetMotor">下发电机参数</button>
+        <span class="hint">修改极对数会触发该轴重新对齐</span>
       </div>
     </div>
 
-    <div class="card" id="motorCard">
-      <h2>电机与遥测配置</h2>
+    <div class="card axis-tilt">
+      <h2><span class="axis-tag-tilt">M2 俯仰 tilt</span> 参数调试</h2>
+      <h3>速度环 PID</h3>
       <div class="field-row">
-        <label>极对数 <input id="polePairs" type="number" step="1" min="1" max="64" value="7"></label>
-        <label>供电电压 <input id="supplyV" type="number" step="0.5" value="12"></label>
+        <label>P <input id="m2VelKp" type="number" step="0.01" value="0.1"></label>
+        <label>I <input id="m2VelKi" type="number" step="0.1" value="5"></label>
+        <label>D <input id="m2VelKd" type="number" step="0.01" value="0"></label>
+        <button id="m2BtnSetVelPid">下发速度环 PID</button>
+      </div>
+      <h3>位置环 PID</h3>
+      <div class="field-row">
+        <label>P <input id="m2AngKp" type="number" step="0.1" value="8"></label>
+        <label>I <input id="m2AngKi" type="number" step="0.1" value="0"></label>
+        <label>D <input id="m2AngKd" type="number" step="0.05" value="0.1"></label>
+        <button id="m2BtnSetAngPid">下发位置环 PID</button>
+      </div>
+      <h3>限幅、轨迹与滤波</h3>
+      <div class="field-row">
+        <label>电压限幅 <input id="m2VoltLimit" type="number" step="0.1" min="0.1" max="12" value="5"></label>
+        <label>速度限幅 (RPM) <input id="m2VelLimit" type="number" step="1" min="1" max="3000" value="382"></label>
+        <button id="m2BtnSetLimit">下发限幅</button>
       </div>
       <div class="field-row">
-        <button id="btnSetMotor">下发电机参数</button>
-        <span class="hint">修改极对数会触发重新对齐</span>
+        <label>加速度 (RPM/s) <input id="m2AccelInput" type="number" step="10" min="1" max="30000" value="60"></label>
+        <button id="m2BtnSetAccel">下发加速度</button>
+        <label>电压斜坡 <input id="m2RampInput" type="number" step="10" value="1000"></label>
+        <button id="m2BtnSetRamp">下发斜坡</button>
       </div>
       <div class="field-row">
-        <label>遥测频率 <input id="telemHz" type="number" step="1" min="1" max="100" value="50"></label>
-        <button id="btnSetTelem">下发遥测频率</button>
+        <label>LPF 时间常数 <input id="m2LpfTc" type="number" step="0.001" value="0.01"></label>
+        <button id="m2BtnSetLpf">下发 LPF</button>
       </div>
+      <h3>电机参数</h3>
       <div class="field-row">
-        <button id="btnClearLog">清空日志</button>
-        <label><input id="chkShowTele" type="checkbox"> 日志显示 TELE 遥测行</label>
+        <label>极对数 <input id="m2PolePairs" type="number" step="1" min="1" max="64" value="7"></label>
+        <label>供电电压 <input id="m2SupplyV" type="number" step="0.5" value="12"></label>
+        <button id="m2BtnSetMotor">下发电机参数</button>
+        <span class="hint">修改极对数会触发该轴重新对齐</span>
       </div>
-      <p class="hint">参数以固件返回的 OK 应答为准；若被固件拒绝会在日志中显示 ERR。</p>
     </div>
   </section>
 
   <section class="card chart-card">
     <div class="chart-head">
       <div class="chart-title">速度跟踪（RPM）</div>
-      <div class="chart-note">实线：实测速度 · 虚线：目标速度</div>
+      <div class="legend">
+        <span class="legend-item" style="color: var(--series-1);"><span class="legend-line"></span>M1 pan 实测</span>
+        <span class="legend-item" style="color: var(--series-1);"><span class="legend-line dashed"></span>M1 目标</span>
+        <span class="legend-item" style="color: var(--series-2);"><span class="legend-line"></span>M2 tilt 实测</span>
+        <span class="legend-item" style="color: var(--series-2);"><span class="legend-line dashed"></span>M2 目标</span>
+      </div>
     </div>
     <div class="chart-wrap">
-      <canvas id="velCanvas" tabindex="0" aria-label="速度跟踪曲线"></canvas>
+      <canvas id="velCanvas" tabindex="0" aria-label="双轴速度跟踪曲线"></canvas>
       <div class="tooltip" id="velTooltip"></div>
     </div>
     <div class="chart-note" id="velStats" style="margin-top:6px;">统计：速度模式下自动更新</div>
     <details class="table-view">
-      <summary>速度数据表（最近样本）</summary>
+      <summary>速度数据表（最近样本，M1 / M2）</summary>
       <table>
-        <thead><tr><th>时间 (s)</th><th>速度 (RPM)</th><th>目标 (RPM)</th></tr></thead>
+        <thead><tr><th>时间 (s)</th><th>M1 速度</th><th>M1 目标</th><th>M2 速度</th><th>M2 目标</th></tr></thead>
         <tbody id="velTableBody"></tbody>
       </table>
     </details>
@@ -373,26 +533,40 @@
   <section class="card chart-card">
     <div class="chart-head">
       <div class="chart-title">位置跟踪（rad）</div>
-      <div class="chart-note">实线：实测角度 · 虚线：目标角度 · 点线：轨迹角度</div>
+      <div class="legend">
+        <span class="legend-item" style="color: var(--series-1);"><span class="legend-line"></span>M1 pan 实测</span>
+        <span class="legend-item" style="color: var(--series-1);"><span class="legend-line dashed"></span>M1 目标</span>
+        <span class="legend-item" style="color: var(--series-1);"><span class="legend-line dotted"></span>M1 轨迹</span>
+        <span class="legend-item" style="color: var(--series-2);"><span class="legend-line"></span>M2 tilt 实测</span>
+        <span class="legend-item" style="color: var(--series-2);"><span class="legend-line dashed"></span>M2 目标</span>
+        <span class="legend-item" style="color: var(--series-2);"><span class="legend-line dotted"></span>M2 轨迹</span>
+      </div>
     </div>
     <div class="chart-wrap">
-      <canvas id="posCanvas" tabindex="0" aria-label="位置跟踪曲线"></canvas>
+      <canvas id="posCanvas" tabindex="0" aria-label="双轴位置跟踪曲线"></canvas>
       <div class="tooltip" id="posTooltip"></div>
     </div>
     <div class="chart-note" id="posStats" style="margin-top:6px;">统计：位置模式下自动更新</div>
     <details class="table-view">
-      <summary>位置数据表（最近样本）</summary>
+      <summary>位置数据表（最近样本，M1 / M2）</summary>
       <table>
-        <thead><tr><th>时间 (s)</th><th>角度 (rad)</th><th>目标 (rad)</th></tr></thead>
+        <thead><tr><th>时间 (s)</th><th>M1 角度</th><th>M1 目标</th><th>M2 角度</th><th>M2 目标</th></tr></thead>
         <tbody id="posTableBody"></tbody>
       </table>
     </details>
   </section>
 
   <section class="card">
-    <h2>串口日志</h2>
-    <div class="field-row"><button id="btnExportLog">导出日志</button></div>
-    <div id="logBox" class="log" aria-live="off"></div>
+    <h2>全局与串口日志</h2>
+    <div class="field-row">
+      <label>遥测频率 <input id="telemHz" type="number" step="1" min="1" max="100" value="50"></label>
+      <button id="btnSetTelem">下发遥测频率</button>
+      <button id="btnClearLog">清空日志</button>
+      <label><input id="chkShowTele" type="checkbox"> 日志显示 TELE 遥测行</label>
+      <button id="btnExportLog">导出日志</button>
+    </div>
+    <p class="hint">参数以固件返回的 OK 应答为准；若被固件拒绝会在日志中显示 ERR。双轴参数独立下发，PTZ GET 用于刷新协调状态。</p>
+    <div id="logBox" class="log" aria-live="off" style="margin-top:8px;"></div>
   </section>
 </div>
 
@@ -402,38 +576,38 @@
 
   /* 采样窗口上限：50 Hz 下约 600 点即 12 秒滚动窗口。 */
   const MAX_SAMPLES = 600;
-  /* 固件支持的电机数量：电机 1 与电机 2。 */
+  /* 固件支持的电机数量：M1 水平 pan 与 M2 俯仰 tilt。 */
   const MOTOR_COUNT = 2;
+  const MOTOR_IDS = [1, 2];
   /* 图表边距与时间轴跨度（秒）。 */
   const CHART_MARGIN = { left: 52, right: 18, top: 16, bottom: 26 };
   const WINDOW_SECONDS = 12;
   const TABLE_ROWS = 16;
 
-  const state = {
-    port: null,
-    reader: null,
-    writer: null,
-    readLoopActive: false,
-    rxBuffer: '',
-    connected: false,
-    closing: false,
-    /** 心跳定时器：仅运行中且反馈有效、遥测新鲜时发送心跳。 */
-    heartbeatTimer: null,
-    /** 串口写入串行化链，避免并发写导致命令交错。 */
-    writeChain: Promise.resolve(),
-    /** 命令序号与待确认命令表，用于超时重试与应答匹配。 */
-    commandSerial: 0,
-    pendingCommands: new Map(),
-    /** 最近一次遥测时间戳，用于 550 ms 遥测超时判定。 */
-    lastTelemetryAt: 0,
-    /** 最近遥测样本，供圆盘换算与控件状态判断。 */
-    lastSample: null,
-    /** 设备端当前限幅信息，用于网页目标范围与电压上限对齐。 */
-    device: { velocityLimitRpm: null, supplyVoltageV: null },
-    /** 最近一次目标编辑时间，避免停机时遥测回显覆盖正在输入的值。 */
-    lastTargetEditAt: 0,
-    /** 当前电机状态，用于按反馈有效性约束按钮与输入框。 */
-    axis: {
+  /* 参数校验范围；voltLimit 上限会按各轴供电电压动态收紧。 */
+  const PID_LIMITS = {
+    angKp: [0, 100], angKi: [0, 100], angKd: [0, 10],
+    velKp: [0, 10], velKi: [0, 100], velKd: [0, 10],
+    rampInput: [10, 100000], lpfTc: [0, 1],
+    voltLimit: [0.1, 12], velLimit: [1, 3000], accelInput: [1, 30000],
+  };
+  const FIELD_SUFFIX = {
+    polePairs: 'PolePairs', supplyV: 'SupplyV',
+    voltLimit: 'VoltLimit', velLimit: 'VelLimit',
+    velKp: 'VelKp', velKi: 'VelKi', velKd: 'VelKd',
+    angKp: 'AngKp', angKi: 'AngKi', angKd: 'AngKd',
+    lpfTc: 'LpfTc', accelInput: 'AccelInput', rampInput: 'RampInput',
+  };
+
+  const STATE_TEXT = { idle: '空闲 IDLE', align: '对齐中 ALIGN', run: '运行 RUN', fault: '故障 FAULT' };
+  const MODE_TEXT = { v: '速度 VEL', p: '位置 POS' };
+  const PTZ_STATE_TEXT = { idle: '空闲 IDLE', moving: '协调运动 MOVING', holding: '位置保持 HOLDING', fault: '故障 FAULT', unknown: '状态未知' };
+
+  function createAxisState(id) {
+    return {
+      id,
+      lastTelemetryAt: 0,
+      lastSample: null,
       enabled: false,
       pending: false,
       pendingDesired: false,
@@ -444,111 +618,106 @@
       magnetStatus: 255,
       mode: 'VELOCITY',
       selectedMode: 'VELOCITY',
-    },
-    /** 目标实时发送节流状态。 */
-    targetSendTimer: 0,
-    lastTargetSendAt: 0,
-    /** 参数自动下发防抖定时器。 */
-    debounceTimers: {},
-    /** 当前在页面显示与控制的电机编号（1 或 2）。 */
-    selectedMotor: 1,
-    /** 电机滚动样本数组，按电机编号索引。 */
+      velocityLimitRpm: null,
+      supplyVoltageV: null,
+      lastTargetEditAt: 0,
+      targetSendTimer: 0,
+      lastTargetSendAt: 0,
+    };
+  }
+
+  const state = {
+    port: null,
+    reader: null,
+    writer: null,
+    readLoopActive: false,
+    rxBuffer: '',
+    connected: false,
+    closing: false,
+    heartbeatTimer: null,
+    writeChain: Promise.resolve(),
+    commandSerial: 0,
+    pendingCommands: new Map(),
+    axes: { 1: createAxisState(1), 2: createAxisState(2) },
     samplesByMotor: { 1: [], 2: [] },
-    /** 每个图表独立的悬停索引（-1 表示未悬停）。 */
+    ptz: {
+      state: 'unknown', pan: null, tilt: null, tpan: null, ttilt: null,
+      epan: null, etilt: null, duration_s: null, scale: [null, null],
+      lastMsg: '-', note: '-',
+    },
     hover: { vel: -1, pos: -1 },
-    /** 纯文本日志副本，用于导出。 */
+    debounceTimers: {},
     logLines: [],
   };
 
-  /* 参数校验范围与参考实现保持一致。 */
-  const PID_LIMITS = {
-    angKp: [0, 100], angKi: [0, 100], angKd: [0, 10],
-    velKp: [0, 10], velKi: [0, 100], velKd: [0, 10],
-    rampInput: [10, 100000], lpfTc: [0, 1],
-    voltLimit: [0.1, 12], velLimit: [1, 3000], accelInput: [1, 30000],
-  };
+  const $ = (id) => document.getElementById(id);
 
-  /** 返回当前选中电机的样本数组。 */
-  function currentSamples() {
-    return state.samplesByMotor[state.selectedMotor];
+  /* 按轴前缀收集 M1/M2 独立控件与遥测磁贴引用，避免任何“当前电机”切换。 */
+  function buildAxisRefs(id) {
+    const p = `m${id}`;
+    return {
+      card: $(`axis${id}Card`),
+      tileState: $(p + 'TileState'), tileMode: $(p + 'TileMode'),
+      tileAngle: $(p + 'TileAngle'), tileAngleDeg: $(p + 'TileAngleDeg'),
+      tileVel: $(p + 'TileVel'), tileTarget: $(p + 'TileTarget'),
+      tileUq: $(p + 'TileUq'), tileUd: $(p + 'TileUd'),
+      tileEn: $(p + 'TileEn'), tileFb: $(p + 'TileFb'),
+      tileStop: $(p + 'TileStop'), tileDetails: $(p + 'TileDetails'),
+      modeSelect: $(p + 'ModeSelect'), modeNote: $(p + 'ModeNote'),
+      targetInput: $(p + 'TargetInput'), btnTargetDown: $(p + 'BtnTargetDown'),
+      btnTargetUp: $(p + 'BtnTargetUp'), btnApplyMode: $(p + 'BtnApplyMode'),
+      btnApplyTarget: $(p + 'BtnApplyTarget'), dialWrap: $(p + 'DialWrap'),
+      posDial: $(p + 'PosDial'), targetSlider: $(p + 'TargetSlider'),
+      targetHint: $(p + 'TargetHint'), posDegRow: $(p + 'PosDegRow'),
+      posDegSlider: $(p + 'PosDegSlider'), posDegValue: $(p + 'PosDegValue'),
+      btnPosZeroMark: $(p + 'BtnPosZeroMark'), btnPos0: $(p + 'BtnPos0'),
+      btnPos360: $(p + 'BtnPos360'), btnEnable: $(p + 'BtnEnable'),
+      btnDisable: $(p + 'BtnDisable'), btnStop: $(p + 'BtnStop'),
+      btnAlign: $(p + 'BtnAlign'), btnGet: $(p + 'BtnGet'),
+      btnSetVelPid: $(p + 'BtnSetVelPid'), btnSetAngPid: $(p + 'BtnSetAngPid'),
+      btnSetLimit: $(p + 'BtnSetLimit'), btnSetAccel: $(p + 'BtnSetAccel'),
+      btnSetRamp: $(p + 'BtnSetRamp'), btnSetLpf: $(p + 'BtnSetLpf'),
+      btnSetMotor: $(p + 'BtnSetMotor'),
+      presets: Array.from(document.querySelectorAll(`button[data-axis="${id}"][data-preset-mode]`)),
+    };
   }
 
+  const axisUi = { 1: buildAxisRefs(1), 2: buildAxisRefs(2) };
+
   const els = {
-    btnConnect: document.getElementById('btnConnect'),
-    btnDisconnect: document.getElementById('btnDisconnect'),
-    connState: document.getElementById('connState'),
-    connStateText: document.getElementById('connStateText'),
-    btnTheme: document.getElementById('btnTheme'),
-    serialHint: document.getElementById('serialHint'),
-    motorSelect: document.getElementById('motorSelect'),
-    tileState: document.getElementById('tileState'),
-    tileMode: document.getElementById('tileMode'),
-    tileAngle: document.getElementById('tileAngle'),
-    tileVel: document.getElementById('tileVel'),
-    tileTarget: document.getElementById('tileTarget'),
-    tileAngleDeg: document.getElementById('tileAngleDeg'),
-    tileUq: document.getElementById('tileUq'),
-    tileUd: document.getElementById('tileUd'),
-    tileEn: document.getElementById('tileEn'),
-    tileFb: document.getElementById('tileFb'),
-    tileMag: document.getElementById('tileMag'),
-    tileStop: document.getElementById('tileStop'),
-    tileSp: document.getElementById('tileSp'),
-    tileCnt: document.getElementById('tileCnt'),
-    tileErr: document.getElementById('tileErr'),
-    tileFault: document.getElementById('tileFault'),
-    tileAge: document.getElementById('tileAge'),
-    tileTerr: document.getElementById('tileTerr'),
-    tileDir: document.getElementById('tileDir'),
-    protectionState: document.getElementById('protectionState'),
-    notice: document.getElementById('notice'),
-    firmwareVersion: document.getElementById('firmwareVersion'),
-    modeNote: document.getElementById('modeNote'),
-    dialWrap: document.getElementById('dialWrap'),
-    posDial: document.getElementById('posDial'),
-    posDegRow: document.getElementById('posDegRow'),
-    posDegSlider: document.getElementById('posDegSlider'),
-    posDegValue: document.getElementById('posDegValue'),
-    btnPos0: document.getElementById('btnPos0'),
-    btnPos360: document.getElementById('btnPos360'),
-    btnPosZeroMark: document.getElementById('btnPosZeroMark'),
-    btnEnable: document.getElementById('btnEnable'),
-    btnDisable: document.getElementById('btnDisable'),
-    btnStop: document.getElementById('btnStop'),
-    btnStopAll: document.getElementById('btnStopAll'),
-    btnAlign: document.getElementById('btnAlign'),
-    btnGet: document.getElementById('btnGet'),
-    btnStats: document.getElementById('btnStats'),
-    btnApplyMode: document.getElementById('btnApplyMode'),
-    btnApplyTarget: document.getElementById('btnApplyTarget'),
-    btnTargetDown: document.getElementById('btnTargetDown'),
-    btnTargetUp: document.getElementById('btnTargetUp'),
-    btnSetVelPid: document.getElementById('btnSetVelPid'),
-    btnSetAngPid: document.getElementById('btnSetAngPid'),
-    btnSetLimit: document.getElementById('btnSetLimit'),
-    btnSetAccel: document.getElementById('btnSetAccel'),
-    btnSetRamp: document.getElementById('btnSetRamp'),
-    btnSetLpf: document.getElementById('btnSetLpf'),
-    btnSetMotor: document.getElementById('btnSetMotor'),
-    btnSetTelem: document.getElementById('btnSetTelem'),
-    logBox: document.getElementById('logBox'),
-    velCanvas: document.getElementById('velCanvas'),
-    posCanvas: document.getElementById('posCanvas'),
-    velTooltip: document.getElementById('velTooltip'),
-    posTooltip: document.getElementById('posTooltip'),
-    velTableBody: document.getElementById('velTableBody'),
-    posTableBody: document.getElementById('posTableBody'),
-    chkShowTele: document.getElementById('chkShowTele'),
-    actionStatus: document.getElementById('actionStatus'),
-    targetInput: document.getElementById('targetInput'),
-    targetSlider: document.getElementById('targetSlider'),
-    targetHint: document.getElementById('targetHint'),
-    modeSelect: document.getElementById('modeSelect'),
-    velStats: document.getElementById('velStats'),
-    posStats: document.getElementById('posStats'),
+    btnConnect: $('btnConnect'), btnDisconnect: $('btnDisconnect'),
+    connState: $('connState'), connStateText: $('connStateText'),
+    btnTheme: $('btnTheme'), serialHint: $('serialHint'),
+    protectionState: $('protectionState'), notice: $('notice'),
+    firmwareVersion: $('firmwareVersion'), actionStatus: $('actionStatus'),
+    btnStopAll: $('btnStopAll'), btnStats: $('btnStats'),
+    ptzStateBadge: $('ptzStateBadge'), ptzStateText: $('ptzStateText'),
+    ptzPanTarget: $('ptzPanTarget'), ptzPanDeg: $('ptzPanDeg'),
+    ptzTiltTarget: $('ptzTiltTarget'), ptzTiltDeg: $('ptzTiltDeg'),
+    ptzVelocity: $('ptzVelocity'), ptzAccel: $('ptzAccel'),
+    ptzPanRpm: $('ptzPanRpm'), ptzTiltRpm: $('ptzTiltRpm'),
+    btnPtzMove: $('btnPtzMove'), btnPtzVel: $('btnPtzVel'),
+    btnPtzStop: $('btnPtzStop'), btnPtzHeartbeat: $('btnPtzHeartbeat'),
+    btnPtzGet: $('btnPtzGet'), btnPtzUseCurrent: $('btnPtzUseCurrent'),
+    ptzState: $('ptzState'), ptzReason: $('ptzReason'), ptzDuration: $('ptzDuration'),
+    ptzScalePan: $('ptzScalePan'), ptzScaleTilt: $('ptzScaleTilt'),
+    ptzPanAngle: $('ptzPanAngle'), ptzTiltAngle: $('ptzTiltAngle'),
+    ptzPanError: $('ptzPanError'), ptzTiltError: $('ptzTiltError'),
+    ptzLastMsg: $('ptzLastMsg'),
+    telemHz: $('telemHz'), btnSetTelem: $('btnSetTelem'),
+    btnClearLog: $('btnClearLog'), chkShowTele: $('chkShowTele'),
+    btnExportLog: $('btnExportLog'), logBox: $('logBox'),
+    velCanvas: $('velCanvas'), posCanvas: $('posCanvas'),
+    velTooltip: $('velTooltip'), posTooltip: $('posTooltip'),
+    velStats: $('velStats'), posStats: $('posStats'),
+    velTableBody: $('velTableBody'), posTableBody: $('posTableBody'),
   };
 
-  /* 读取 CSS 变量，保证 Canvas 颜色随浅色/深色主题变化。 */
+  function axisField(motorId, key) {
+    const suffix = FIELD_SUFFIX[key];
+    return suffix ? $(`m${motorId}${suffix}`) : null;
+  }
+
   function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   }
@@ -568,13 +737,11 @@
     els.logBox.scrollTop = els.logBox.scrollHeight;
   }
 
-  /* 更新“最近应答”状态条，方便不翻日志也能确认命令是否被接受。 */
   function setActionStatus(text, isError) {
     els.actionStatus.textContent = '最近应答：' + text;
     els.actionStatus.className = isError ? 'status-line err' : 'status-line';
   }
 
-  /* 更新上方提示信息，用于连接状态、反馈失效和安全提醒。 */
   function setNotice(text, kind = 'info') {
     if (!els.notice) {
       return;
@@ -584,99 +751,75 @@
       (kind === 'ok' ? 'status-line ok' : 'status-line');
   }
 
-  /* 判断当前轴是否满足使能/心跳所需的 FOC、反馈、传感器与磁状态条件。 */
-  function isReady() {
-    const a = state.axis;
+  function isAxisReady(id) {
+    const a = state.axes[id];
     const magnetOk = Number.isFinite(a.magnetStatus) && a.magnetStatus !== 0xFF &&
       ((a.magnetStatus & 0xC0) === 0) && ((a.magnetStatus & 0x20) !== 0);
     return a.feedbackValid && a.focOk && a.sensorPresent && magnetOk;
   }
 
-  /* 判断反馈是否仍处于有效且遥测新鲜状态。 */
-  function isFeedbackFresh() {
-    return state.axis.feedbackValid && state.lastTelemetryAt > 0 &&
-      (Date.now() - state.lastTelemetryAt) <= 550;
+  function isAxisFeedbackFresh(id) {
+    const a = state.axes[id];
+    return a.feedbackValid && a.lastTelemetryAt > 0 && (Date.now() - a.lastTelemetryAt) <= 550;
   }
 
-  /* 统一控制按钮与输入框可用状态：反馈无效时禁止危险操作，停止按钮保留可点。 */
+  /* 双轴所有控件独立启停：任一轴反馈/使能状态只影响该轴自己的控件。 */
   function updateControlAvailability() {
     const connected = state.connected;
-    const a = state.axis;
-    const ready = isReady();
-    if (els.btnEnable) {
-      const pendingText = a.pending && a.pendingDesired ? '使能中…' : null;
-      els.btnEnable.textContent = pendingText || '使能 ENABLE';
-      els.btnEnable.disabled = !connected || a.pending || a.enabled || !ready ||
-        (a.selectedMode !== a.mode);
-    }
-    if (els.btnDisable) {
-      els.btnDisable.disabled = !connected || a.pending;
-    }
-    if (els.btnStop) {
-      els.btnStop.disabled = !connected || a.pending;
-    }
-    if (els.btnStopAll) {
-      els.btnStopAll.disabled = !connected;
-    }
-    if (els.btnAlign) {
-      els.btnAlign.disabled = !connected || a.pending;
-    }
-    if (els.btnGet) {
-      els.btnGet.disabled = !connected;
-    }
-    if (els.btnStats) {
-      els.btnStats.disabled = !connected;
-    }
-    if (els.modeSelect) {
-      els.modeSelect.disabled = !connected || a.enabled || a.pending;
-    }
-    if (els.modeNote) {
-      els.modeNote.textContent = a.selectedMode !== a.mode ? '模式未生效，请先设置模式与目标' :
-        (a.enabled ? '运行中' : '待使能');
-    }
-    const liveAllowed = connected && (a.enabled ? isFeedbackFresh() : ready);
-    const motionIds = ['targetInput', 'targetSlider', 'btnApplyMode', 'btnApplyTarget',
-      'btnTargetDown', 'btnTargetUp'];
-    motionIds.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.disabled = !liveAllowed;
+    MOTOR_IDS.forEach((id) => {
+      const a = state.axes[id];
+      const u = axisUi[id];
+      const ready = isAxisReady(id);
+      if (u.btnEnable) {
+        const pendingText = a.pending && a.pendingDesired ? '使能中…' : null;
+        u.btnEnable.textContent = pendingText || '使能 ENABLE';
+        u.btnEnable.disabled = !connected || a.pending || a.enabled || !ready ||
+          (a.selectedMode !== a.mode);
       }
-    });
-    if (els.posDegSlider) {
-      els.posDegSlider.disabled = !liveAllowed || els.modeSelect.value !== 'POSITION';
-    }
-    [els.btnPos0, els.btnPos360, els.btnPosZeroMark].forEach((button) => {
-      if (button) {
-        button.disabled = !liveAllowed || els.modeSelect.value !== 'POSITION';
+      if (u.btnDisable) { u.btnDisable.disabled = !connected || a.pending; }
+      if (u.btnStop) { u.btnStop.disabled = !connected || a.pending; }
+      if (u.btnAlign) { u.btnAlign.disabled = !connected || a.pending; }
+      if (u.btnGet) { u.btnGet.disabled = !connected; }
+      if (u.modeSelect) { u.modeSelect.disabled = !connected || a.enabled || a.pending; }
+      if (u.modeNote) {
+        u.modeNote.textContent = a.selectedMode !== a.mode ? '模式未生效，请先设置模式与目标' :
+          (a.enabled ? '运行中' : '待使能');
       }
-    });
-    document.querySelectorAll('button[data-preset-mode]').forEach((btn) => {
-      btn.disabled = !liveAllowed;
-    });
-    const dial = els.posDial;
-    if (dial) {
-      const dialDisabled = !liveAllowed || els.modeSelect.value !== 'POSITION';
-      dial.classList.toggle('disabled', dialDisabled);
-      dial.setAttribute('aria-disabled', dialDisabled ? 'true' : 'false');
-      dial.tabIndex = dialDisabled ? -1 : 0;
-    }
-    const pidIds = ['velKp', 'velKi', 'velKd', 'angKp', 'angKi', 'angKd', 'lpfTc', 'rampInput',
-      'voltLimit', 'velLimit', 'accelInput', 'btnSetVelPid', 'btnSetAngPid', 'btnSetLimit',
-      'btnSetAccel', 'btnSetRamp', 'btnSetLpf'];
-    pidIds.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.disabled = !connected || (a.enabled && !isFeedbackFresh());
+      const liveAllowed = connected && (a.enabled ? isAxisFeedbackFresh(id) : ready);
+      [u.targetInput, u.targetSlider, u.btnApplyMode, u.btnApplyTarget, u.btnTargetDown, u.btnTargetUp]
+        .forEach((el) => { if (el) { el.disabled = !liveAllowed; } });
+      if (u.posDegSlider) { u.posDegSlider.disabled = !liveAllowed || u.modeSelect.value !== 'POSITION'; }
+      [u.btnPos0, u.btnPos360, u.btnPosZeroMark].forEach((button) => {
+        if (button) { button.disabled = !liveAllowed || u.modeSelect.value !== 'POSITION'; }
+      });
+      u.presets.forEach((btn) => { btn.disabled = !liveAllowed; });
+      if (u.posDial) {
+        const dialDisabled = !liveAllowed || u.modeSelect.value !== 'POSITION';
+        u.posDial.classList.toggle('disabled', dialDisabled);
+        u.posDial.setAttribute('aria-disabled', dialDisabled ? 'true' : 'false');
+        u.posDial.tabIndex = dialDisabled ? -1 : 0;
       }
+      const fieldKeys = ['velKp', 'velKi', 'velKd', 'angKp', 'angKi', 'angKd', 'lpfTc', 'rampInput',
+        'voltLimit', 'velLimit', 'accelInput'];
+      fieldKeys.forEach((key) => {
+        const el = axisField(id, key);
+        if (el) { el.disabled = !connected || (a.enabled && !isAxisFeedbackFresh(id)); }
+      });
+      const pidButtons = ['btnSetVelPid', 'btnSetAngPid', 'btnSetLimit', 'btnSetAccel', 'btnSetRamp', 'btnSetLpf'];
+      pidButtons.forEach((key) => {
+        const el = u[key];
+        if (el) { el.disabled = !connected || (a.enabled && !isAxisFeedbackFresh(id)); }
+      });
+      [axisField(id, 'polePairs'), axisField(id, 'supplyV'), u.btnSetMotor].forEach((el) => {
+        if (el) { el.disabled = !connected; }
+      });
     });
-    const motorIds = ['polePairs', 'supplyV', 'btnSetMotor', 'telemHz', 'btnSetTelem'];
-    motorIds.forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) {
-        el.disabled = !connected;
-      }
-    });
+    if (els.btnStopAll) { els.btnStopAll.disabled = !connected; }
+    if (els.btnStats) { els.btnStats.disabled = !connected; }
+    ['ptzPanTarget', 'ptzTiltTarget', 'ptzVelocity', 'ptzAccel', 'ptzPanRpm', 'ptzTiltRpm',
+      'btnPtzMove', 'btnPtzVel', 'btnPtzStop', 'btnPtzHeartbeat', 'btnPtzGet', 'btnPtzUseCurrent']
+      .forEach((id) => { const el = $(id); if (el) { el.disabled = !connected; } });
+    [els.telemHz, els.btnSetTelem].forEach((el) => { if (el) { el.disabled = !connected; } });
   }
 
   function setConnected(connected) {
@@ -686,27 +829,28 @@
     els.connState.dataset.state = connected ? 'run' : 'offline';
     els.connStateText.textContent = connected ? '已连接' : '未连接';
     els.serialHint.textContent = connected
-      ? '已连接 USB Serial/JTAG：对齐完成后保持停止，请先设置模式与目标再点击使能；运行中且反馈有效时页面每 250 ms 发送心跳。'
+      ? '已连接 USB Serial/JTAG：M1/M2 双轴同时监控；对齐完成后保持停止，设置模式与目标后分别使能；运行中且反馈有效时每 250 ms 发送心跳。'
       : '点击“连接串口”后选择设备对应的 COM 口（仅支持 Chromium 内核浏览器）。';
     updateControlAvailability();
   }
 
-  /* 根据命令文本推导成功应答匹配串，用于把 OK 应答对应到具体待确认命令。 */
+  /* 推导成功应答匹配串：支持 M1/M2 前缀与全局 PTZ 命令。 */
   function deriveOkMatch(cmd) {
     const motorMatch = cmd.match(/^(M\d+)\s+/);
     if (motorMatch) {
       const prefix = motorMatch[1];
       const token = cmd.split(/\s+/)[1] || '';
-      if (token === 'GET') {
-        return 'OK ' + prefix + ' PARAMS';
-      }
-      return 'OK ' + prefix + ' ' + token;
+      return token === 'GET' ? 'OK ' + prefix + ' PARAMS' : 'OK ' + prefix + ' ' + token;
+    }
+    if (cmd.startsWith('PTZ ')) {
+      const parts = cmd.split(/\s+/);
+      const sub = parts[1] || '';
+      return sub === 'GET' ? 'OK PTZ state=' : 'OK PTZ ' + sub;
     }
     const token = cmd.split(/\s+/)[0] || '';
     return 'OK ' + token;
   }
 
-  /* 将一行命令串行写入串口；写入失败按断连处理。 */
   function writeLineRaw(line) {
     state.writeChain = state.writeChain.catch(() => {}).then(async () => {
       if (!state.connected || !state.writer) {
@@ -721,12 +865,12 @@
     return state.writeChain;
   }
 
-  /* 发送命令并按应答超时自动重试：OK/ERR 在 handleLine 中匹配并回调。 */
+  const SILENT_KINDS = new Set(['HEARTBEAT', 'TARGET', 'PTZ_POLL']);
+
   function sendCommand(cmd, options = {}) {
     const {
       quiet = false, retries = 2, timeoutMs = 350, kind = 'settings',
-      requested = state.selectedMotor, okMatch = deriveOkMatch(cmd),
-      onOk = null, onErr = null, onTimeout = null,
+      okMatch = deriveOkMatch(cmd), onOk = null, onErr = null, onTimeout = null,
     } = options;
     if (!state.connected || !state.writer) {
       if (!quiet) {
@@ -736,7 +880,7 @@
     }
     const id = ++state.commandSerial;
     const entry = {
-      id, cmd, okMatch, kind, requested, quiet, retries: 0, maxRetries: retries,
+      id, cmd, okMatch, kind, quiet, retries: 0, maxRetries: retries,
       timer: null, onOk, onErr, onTimeout,
     };
     state.pendingCommands.set(id, entry);
@@ -757,7 +901,7 @@
         }
         if (entry.retries < entry.maxRetries && state.connected) {
           entry.retries += 1;
-          if (!quiet || (kind !== 'HEARTBEAT' && kind !== 'TARGET')) {
+          if (!quiet || !SILENT_KINDS.has(kind)) {
             setActionStatus(`未收到确认，自动重试 ${entry.retries}/${entry.maxRetries}：${cmd}`, false);
           }
           armTimer(ms);
@@ -765,7 +909,7 @@
           return;
         }
         state.pendingCommands.delete(id);
-        if (!quiet || (kind !== 'HEARTBEAT' && kind !== 'TARGET')) {
+        if (!quiet || !SILENT_KINDS.has(kind)) {
           setActionStatus('等待确认超时：' + cmd, true);
         }
         if (onTimeout) {
@@ -780,24 +924,39 @@
     return true;
   }
 
-  /* 清理待确认命令与定时器，避免断连后残留超时回调。 */
   function clearPendingCommands() {
     state.pendingCommands.forEach((entry) => clearTimeout(entry.timer));
     state.pendingCommands.clear();
-    clearTimeout(state.targetSendTimer);
-    state.targetSendTimer = 0;
     Object.keys(state.debounceTimers).forEach((key) => {
       clearTimeout(state.debounceTimers[key]);
       state.debounceTimers[key] = null;
     });
-    if (state.axis.pendingTimer) {
-      clearTimeout(state.axis.pendingTimer);
-      state.axis.pendingTimer = null;
-    }
-    state.axis.pending = false;
+    MOTOR_IDS.forEach((id) => {
+      const a = state.axes[id];
+      clearTimeout(a.targetSendTimer);
+      clearTimeout(a.pendingTimer);
+      a.targetSendTimer = 0;
+      a.pendingTimer = null;
+      a.pending = false;
+    });
   }
 
-  /* 非预期断连处理：作废反馈、清理待确认命令、停止心跳并更新界面。 */
+  function resetAxisState(id) {
+    /* 原地复位，保持事件处理闭包持有的轴状态对象引用不变。 */
+    Object.assign(state.axes[id], createAxisState(id));
+    state.axes[id].lastTelemetryAt = Date.now();
+    state.samplesByMotor[id].length = 0;
+  }
+
+  function resetPtzState() {
+    state.ptz = {
+      state: 'unknown', pan: null, tilt: null, tpan: null, ttilt: null,
+      epan: null, etilt: null, duration_s: null, scale: [null, null],
+      lastMsg: '-', note: '-',
+    };
+    updatePtzUi();
+  }
+
   function markDisconnected(reason) {
     if (!state.connected && !state.port) {
       return;
@@ -808,52 +967,56 @@
     state.connected = false;
     const oldPort = state.port;
     state.port = null;
-    state.lastTelemetryAt = 0;
-    state.axis.enabled = false;
-    state.axis.feedbackValid = false;
-    state.axis.focOk = false;
-    state.axis.sensorPresent = false;
-    try {
-      if (state.reader) {
-        state.reader.cancel().catch(() => {});
+    MOTOR_IDS.forEach((id) => {
+      state.axes[id].feedbackValid = false;
+      state.axes[id].focOk = false;
+      state.axes[id].sensorPresent = false;
+      state.axes[id].enabled = false;
+      if (state.axes[id].lastSample) {
+        axisUi[id].tileFb.textContent = '无效';
       }
+    });
+    try {
+      if (state.reader) { state.reader.cancel().catch(() => {}); }
     } catch (err) { /* 忽略取消失败 */ }
     try {
-      if (state.writer) {
-        state.writer.releaseLock();
-      }
+      if (state.writer) { state.writer.releaseLock(); }
     } catch (err) { /* 忽略释放失败 */ }
     state.writer = null;
     state.reader = null;
-    if (oldPort) {
-      oldPort.close().catch(() => {});
-    }
+    if (oldPort) { oldPort.close().catch(() => {}); }
     setConnected(false);
-    if (state.lastSample) {
-      els.tileFb.textContent = '无效';
-    }
+    resetPtzState();
     setNotice(reason || 'USB 已断开；安全版会在心跳超时后停机，请重新连接并核对模式与目标。', 'fault');
     logLine('[串口断开] ' + (reason || ''), 'err');
     updateControlAvailability();
+    updateConnectionBadge();
   }
 
-  /* 启动上位机心跳：仅当运行中、反馈与磁状态就绪且遥测新鲜时发送。 */
+  /* 心跳：PTZ 协调/保持时发送 PTZ HEARTBEAT；否则各运行且就绪轴独立发送 M<n> HEARTBEAT。 */
   function startHeartbeat() {
     stopHeartbeat();
     state.heartbeatTimer = setInterval(() => {
       if (!state.connected || state.closing) {
         return;
       }
-      if (!state.axis.enabled || !isReady() || !isFeedbackFresh()) {
+      const ptzActive = state.ptz.state === 'moving' || state.ptz.state === 'holding';
+      if (ptzActive) {
+        sendCommand('PTZ HEARTBEAT', { quiet: true, retries: 0, timeoutMs: 1200, kind: 'HEARTBEAT' });
         return;
       }
-      sendCommand(motorCommand('HEARTBEAT'), {
-        quiet: true, retries: 0, timeoutMs: 1200, kind: 'HEARTBEAT',
+      MOTOR_IDS.forEach((id) => {
+        const a = state.axes[id];
+        if (!a.enabled || !isAxisReady(id) || !isAxisFeedbackFresh(id)) {
+          return;
+        }
+        sendCommand(`M${id} HEARTBEAT`, {
+          quiet: true, retries: 0, timeoutMs: 1200, kind: 'HEARTBEAT',
+        });
       });
     }, 250);
   }
 
-  /* 停止上位机心跳定时器。 */
   function stopHeartbeat() {
     if (state.heartbeatTimer !== null) {
       clearInterval(state.heartbeatTimer);
@@ -879,25 +1042,23 @@
       state.closing = false;
       state.rxBuffer = '';
       state.writeChain = Promise.resolve();
-      state.lastTelemetryAt = Date.now();
-      state.device.velocityLimitRpm = null;
-      state.device.supplyVoltageV = null;
-      state.lastTargetEditAt = 0;
-      state.axis.enabled = false;
-      state.axis.pending = false;
-      state.axis.feedbackValid = false;
-      state.axis.focOk = false;
-      state.axis.sensorPresent = false;
+      MOTOR_IDS.forEach((id) => {
+        resetAxisState(id);
+        resetAxisView(id);
+      });
+      resetPtzState();
       setConnected(true);
-      setNotice('串口已打开：只读连接，不自动使能；请核对保护状态、模式与实际目标。', 'ok');
+      setNotice('串口已打开：只读连接，不自动使能；两轴状态同时刷新，请核对保护状态、模式与实际目标。', 'ok');
       logLine('[已打开串口]', 'rx');
       readLoop();
       startHeartbeat();
-      /* 连接后自动同步遥测频率、版本、保护开关与固件参数。 */
+      /* 连接后自动同步遥测频率、版本、PTZ 状态与两轴参数。 */
       sendCommand('TELEM 50');
       sendCommand('STATS');
       sendCommand('VER');
-      sendCommand(motorCommand('GET'));
+      sendCommand('PTZ GET', { kind: 'PTZ_GET', quiet: true });
+      sendCommand('M1 GET', { kind: 'GET' });
+      sendCommand('M2 GET', { kind: 'GET' });
     } catch (err) {
       logLine('连接失败：' + err.message, 'err');
       stopHeartbeat();
@@ -916,31 +1077,26 @@
     clearPendingCommands();
     state.readLoopActive = false;
     try {
-      if (state.reader) {
-        await state.reader.cancel();
-      }
+      if (state.reader) { await state.reader.cancel(); }
     } catch (err) { /* 忽略取消读取错误 */ }
     try {
-      if (state.reader) {
-        state.reader.releaseLock();
-      }
+      if (state.reader) { state.reader.releaseLock(); }
     } catch (err) { /* 忽略释放锁错误 */ }
     state.reader = null;
     try {
-      if (state.writer) {
-        state.writer.releaseLock();
-      }
+      if (state.writer) { state.writer.releaseLock(); }
     } catch (err) { /* 忽略释放锁错误 */ }
     state.writer = null;
-    try {
-      await state.port.close();
-    } catch (err) { /* 忽略关闭错误 */ }
+    try { await state.port.close(); } catch (err) { /* 忽略关闭错误 */ }
     state.port = null;
-    state.axis.enabled = false;
-    state.axis.feedbackValid = false;
-    state.axis.focOk = false;
-    state.axis.sensorPresent = false;
+    MOTOR_IDS.forEach((id) => {
+      state.axes[id].enabled = false;
+      state.axes[id].feedbackValid = false;
+      state.axes[id].focOk = false;
+      state.axes[id].sensorPresent = false;
+    });
     setConnected(false);
+    resetPtzState();
     setNotice('串口已断开：安全版会在心跳超时后停机，调试旁路版请立即停机或断电。', 'info');
     logLine('[已断开串口]', 'rx');
     state.closing = false;
@@ -987,81 +1143,77 @@
       }
     }
     const sample = {
-      id: Number(fields.id),
-      t: Number(fields.t),
-      mode: fields.mode,
-      state: fields.state,
-      ang: Number(fields.ang),
-      vel: Number(fields.vel),
-      tgt: Number(fields.tgt),
-      uq: Number(fields.uq),
-      ud: Number(fields.ud),
-      en: Number(fields.en),
-      fb: Number(fields.fb),
-      foc: Number(fields.foc),
-      sp: Number(fields.sp),
-      mag: Number(fields.mag),
-      err: Number(fields.err),
-      fault: Number(fields.fault),
-      age: Number(fields.age),
-      cnt: Number(fields.cnt),
-      dir: Number(fields.dir),
-      trj: Number(fields.trj),
-      terr: Number(fields.terr),
-      prot: Number(fields.prot),
-      vlim: Number(fields.vlim),
-      stop: fields.stop || '',
+      id: Number(fields.id), t: Number(fields.t), mode: fields.mode, state: fields.state,
+      ang: Number(fields.ang), vel: Number(fields.vel), tgt: Number(fields.tgt),
+      uq: Number(fields.uq), ud: Number(fields.ud), en: Number(fields.en),
+      fb: Number(fields.fb), foc: Number(fields.foc), sp: Number(fields.sp),
+      mag: Number(fields.mag), err: Number(fields.err), fault: Number(fields.fault),
+      age: Number(fields.age), cnt: Number(fields.cnt), dir: Number(fields.dir),
+      trj: Number(fields.trj), terr: Number(fields.terr), prot: Number(fields.prot),
+      vlim: Number(fields.vlim), stop: fields.stop || '',
     };
     if (![sample.id, sample.t, sample.ang, sample.vel, sample.tgt, sample.uq, sample.ud].every(Number.isFinite)) {
       return null;
     }
-    /* tgt 语义随模式变化，按模式拆分为速度目标与位置目标，避免另一张图误用目标值。 */
     sample.velTgt = sample.mode === 'v' ? sample.tgt : null;
     sample.posTgt = sample.mode === 'p' ? sample.tgt : null;
     sample.posTrj = (sample.mode === 'p' && Number.isFinite(sample.trj)) ? sample.trj : null;
     return sample;
   }
 
-  const STATE_TEXT = { idle: '空闲 IDLE', align: '对齐中 ALIGN', run: '运行 RUN', fault: '故障 FAULT' };
-  const MODE_TEXT = { v: '速度 VEL', p: '位置 POS' };
+  function updateConnectionBadge() {
+    if (!state.connected) {
+      els.connState.dataset.state = 'offline';
+      return;
+    }
+    const states = MOTOR_IDS.map((id) => state.axes[id].lastSample && state.axes[id].lastSample.state).filter(Boolean);
+    let badge = 'run';
+    if (states.includes('fault')) { badge = 'fault'; }
+    else if (states.includes('align')) { badge = 'align'; }
+    els.connState.dataset.state = badge;
+  }
 
-  function updateTiles(sample) {
-    els.tileState.textContent = STATE_TEXT[sample.state] || sample.state;
-    els.tileMode.textContent = MODE_TEXT[sample.mode] || sample.mode;
-    els.tileAngle.textContent = sample.ang.toFixed(3);
+  function updateAxisTiles(id, sample) {
+    const u = axisUi[id];
+    const a = state.axes[id];
+    u.tileState.textContent = STATE_TEXT[sample.state] || sample.state;
+    u.tileMode.textContent = MODE_TEXT[sample.mode] || sample.mode;
+    u.tileAngle.textContent = sample.ang.toFixed(3);
     const angleDeg = ((sample.ang * 180 / Math.PI) % 360 + 360) % 360;
-    els.tileAngleDeg.textContent = angleDeg.toFixed(1);
-    els.tileVel.textContent = sample.vel.toFixed(3);
-    els.tileTarget.textContent = sample.tgt.toFixed(3);
-    els.tileUq.textContent = sample.uq.toFixed(3);
-    els.tileUd.textContent = sample.ud.toFixed(3);
-    els.tileEn.textContent = sample.en ? 'ON' : 'OFF';
-    els.tileFb.textContent = Number.isFinite(sample.fb) ? (sample.fb ? '有效' : '无效') : '-';
-    els.tileMag.textContent = Number.isFinite(sample.mag) ? '0x' + sample.mag.toString(16).padStart(2, '0') : '-';
-    els.tileStop.textContent = sample.stop || '-';
-    els.tileSp.textContent = Number.isFinite(sample.sp) ? (sample.sp ? '就绪' : '未就绪') : '-';
-    els.tileCnt.textContent = Number.isFinite(sample.cnt) ? String(sample.cnt) : '-';
-    els.tileErr.textContent = Number.isFinite(sample.err) ? String(sample.err) : '-';
-    els.tileFault.textContent = Number.isFinite(sample.fault) ? String(sample.fault) : '-';
-    els.tileAge.textContent = Number.isFinite(sample.age) ? String(sample.age) : '-';
-    els.tileTerr.textContent = Number.isFinite(sample.terr) ? sample.terr.toFixed(4) : '-';
-    els.tileDir.textContent = Number.isFinite(sample.dir) ? (sample.dir > 0 ? '+1' : '-1') : '-';
-    syncDialFromTarget();
+    u.tileAngleDeg.textContent = angleDeg.toFixed(1);
+    u.tileVel.textContent = sample.vel.toFixed(3);
+    u.tileTarget.textContent = sample.tgt.toFixed(3);
+    u.tileUq.textContent = sample.uq.toFixed(3);
+    u.tileUd.textContent = sample.ud.toFixed(3);
+    u.tileEn.textContent = sample.en ? 'ON' : 'OFF';
+    u.tileFb.textContent = Number.isFinite(sample.fb) ? (sample.fb ? '有效' : '无效') : '-';
+    u.tileStop.textContent = sample.stop || '-';
+    const mag = Number.isFinite(sample.mag) ? '0x' + sample.mag.toString(16).padStart(2, '0') : '-';
+    const sp = Number.isFinite(sample.sp) ? (sample.sp ? '就绪' : '未就绪') : '-';
+    const cnt = Number.isFinite(sample.cnt) ? String(sample.cnt) : '-';
+    const err = Number.isFinite(sample.err) ? String(sample.err) : '-';
+    const fault = Number.isFinite(sample.fault) ? String(sample.fault) : '-';
+    const age = Number.isFinite(sample.age) ? String(sample.age) + ' ms' : '-';
+    const terr = Number.isFinite(sample.terr) ? sample.terr.toFixed(4) + ' rad' : '-';
+    const dir = Number.isFinite(sample.dir) ? (sample.dir > 0 ? '+1' : '-1') : '-';
+    u.tileDetails.textContent =
+      `磁状态 ${mag} · 传感器 ${sp} · 采样 ${cnt} · 读失败 ${err} · 保护停机 ${fault} · 采样年龄 ${age} · 跟踪误差 ${terr} · 方向 ${dir}`;
+    syncDialFromTarget(id);
     /* 停机且用户未编辑目标、没有待确认 MODE 命令时，用设备端目标回显保持一致。 */
-    const pendingModeSync = Array.from(state.pendingCommands.values()).some((entry) => entry.kind === 'MODE');
-    if (!state.axis.enabled && sample.state !== 'align' && !pendingModeSync && Number.isFinite(sample.tgt) &&
-        (Date.now() - state.lastTargetEditAt) > 800 && document.activeElement !== els.targetInput) {
+    const pendingModeSync = Array.from(state.pendingCommands.values())
+      .some((entry) => entry.kind === 'MODE' && entry.cmd.startsWith(`M${id} `));
+    if (!a.enabled && sample.state !== 'align' && !pendingModeSync && Number.isFinite(sample.tgt) &&
+        (Date.now() - a.lastTargetEditAt) > 800 && document.activeElement !== u.targetInput) {
       const isPosition = sample.mode === 'p';
-      const maxVel = deviceVelocityLimit();
-      const targetValue = isPosition ? sample.tgt :
-        Math.max(-maxVel, Math.min(maxVel, sample.tgt));
-      if (Math.abs((Number(els.targetInput.value) || 0) - targetValue) > 1e-4) {
-        els.targetInput.value = String(Number(targetValue.toFixed(4)));
-        els.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
-        els.targetSlider.max = isPosition ? '6.28' : String(maxVel);
-        els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
-          Math.min(Number(els.targetSlider.max), targetValue)));
-        refreshTargetHint();
+      const maxVel = deviceVelocityLimit(id);
+      const targetValue = isPosition ? sample.tgt : Math.max(-maxVel, Math.min(maxVel, sample.tgt));
+      if (Math.abs((Number(u.targetInput.value) || 0) - targetValue) > 1e-4) {
+        u.targetInput.value = String(Number(targetValue.toFixed(4)));
+        u.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
+        u.targetSlider.max = isPosition ? '6.28' : String(maxVel);
+        u.targetSlider.value = String(Math.max(Number(u.targetSlider.min),
+          Math.min(Number(u.targetSlider.max), targetValue)));
+        refreshTargetHint(id);
       }
     }
     if (Number.isFinite(sample.prot)) {
@@ -1073,12 +1225,8 @@
         els.protectionState.className = 'status-line err';
       }
     }
-    if (state.connected) {
-      els.connState.dataset.state = sample.state;
-    }
   }
 
-  /* 将固件应答与待确认命令匹配，执行成功/失败/超时回调。 */
   function resolvePendingResponse(line) {
     const isErr = line.startsWith('ERR ');
     const pending = Array.from(state.pendingCommands.values());
@@ -1100,23 +1248,18 @@
       setActionStatus(line, isErr);
     }
     if (isErr) {
-      if (entry.onErr) {
-        entry.onErr(line);
-      }
+      if (entry.onErr) { entry.onErr(line); }
     } else if (entry.onOk) {
       entry.onOk(line);
     }
     return true;
   }
 
-  /* 解析 VER 应答中的固件版本与安全保护开关。 */
   function handleVerLine(line) {
     const fields = {};
     line.split(/\s+/).slice(2).forEach((part) => {
       const eq = part.indexOf('=');
-      if (eq > 0) {
-        fields[part.slice(0, eq)] = part.slice(eq + 1);
-      }
+      if (eq > 0) { fields[part.slice(0, eq)] = part.slice(eq + 1); }
     });
     if (fields.fw) {
       els.firmwareVersion.textContent = '固件版本 ' + fields.fw;
@@ -1130,26 +1273,97 @@
     }
   }
 
+  /* 解析 OK PTZ 应答并刷新协调面板；状态文本来自固件 PTZ GET / MOVE / STOP 等应答。 */
+  function parsePtzLine(line) {
+    if (!line.startsWith('OK PTZ')) {
+      return;
+    }
+    state.ptz.lastMsg = line;
+    const fields = {};
+    line.split(/\s+/).slice(2).forEach((part) => {
+      const eq = part.indexOf('=');
+      if (eq > 0) { fields[part.slice(0, eq)] = part.slice(eq + 1); }
+    });
+    const num = (v) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null);
+    if (line.startsWith('OK PTZ MOVE')) {
+      state.ptz.state = 'moving';
+      state.ptz.note = '协调运动已受理';
+      state.ptz.duration_s = num(fields.dur);
+      state.ptz.scale[0] = num(fields.k_pan);
+      state.ptz.scale[1] = num(fields.k_tilt);
+    } else if (line.startsWith('OK PTZ STOP')) {
+      state.ptz.state = 'idle';
+      state.ptz.note = '已停止并复位';
+      state.ptz.duration_s = null;
+      state.ptz.scale = [null, null];
+    } else if (line.startsWith('OK PTZ VEL')) {
+      state.ptz.state = 'idle';
+      state.ptz.note = '双轴速度命令已受理';
+    } else if (line.startsWith('OK PTZ HEARTBEAT')) {
+      /* 心跳应答只更新最近应答显示。 */
+    } else {
+      if (fields.state) { state.ptz.state = fields.state; }
+      state.ptz.pan = num(fields.pan);
+      state.ptz.tilt = num(fields.tilt);
+      state.ptz.tpan = num(fields.tpan);
+      state.ptz.ttilt = num(fields.ttilt);
+      state.ptz.epan = num(fields.epan);
+      state.ptz.etilt = num(fields.etilt);
+      state.ptz.duration_s = num(fields.dur);
+      state.ptz.scale[0] = num(fields.k1);
+      state.ptz.scale[1] = num(fields.k2);
+    }
+    updatePtzUi();
+  }
+
+  function updatePtzUi() {
+    const ptz = state.ptz;
+    const stateName = PTZ_STATE_TEXT[ptz.state] || ptz.state || '状态未知';
+    els.ptzStateText.textContent = stateName;
+    els.ptzStateBadge.dataset.state = ptz.state === 'unknown' ? 'offline' : ptz.state;
+    els.ptzState.textContent = stateName;
+    els.ptzReason.textContent = ptz.note || '-';
+    els.ptzDuration.textContent = Number.isFinite(ptz.duration_s) ? ptz.duration_s.toFixed(3) : '-';
+    els.ptzScalePan.textContent = Number.isFinite(ptz.scale[0]) ? ptz.scale[0].toFixed(4) : '-';
+    els.ptzScaleTilt.textContent = Number.isFinite(ptz.scale[1]) ? ptz.scale[1].toFixed(4) : '-';
+    const panSample = state.axes[1].lastSample;
+    const tiltSample = state.axes[2].lastSample;
+    const panAngle = Number.isFinite(ptz.pan) ? ptz.pan : (panSample ? panSample.ang : null);
+    const tiltAngle = Number.isFinite(ptz.tilt) ? ptz.tilt : (tiltSample ? tiltSample.ang : null);
+    const panErr = Number.isFinite(ptz.epan) ? ptz.epan : (panSample && Number.isFinite(panSample.terr) ? panSample.terr : null);
+    const tiltErr = Number.isFinite(ptz.etilt) ? ptz.etilt : (tiltSample && Number.isFinite(tiltSample.terr) ? tiltSample.terr : null);
+    els.ptzPanAngle.textContent = Number.isFinite(panAngle) ? panAngle.toFixed(4) : '-';
+    els.ptzTiltAngle.textContent = Number.isFinite(tiltAngle) ? tiltAngle.toFixed(4) : '-';
+    els.ptzPanError.textContent = Number.isFinite(panErr) ? panErr.toFixed(4) : '-';
+    els.ptzTiltError.textContent = Number.isFinite(tiltErr) ? tiltErr.toFixed(4) : '-';
+    els.ptzLastMsg.textContent = ptz.lastMsg || '-';
+  }
+
+  function updatePtzDegreeHints() {
+    const panRad = Number(els.ptzPanTarget.value);
+    const tiltRad = Number(els.ptzTiltTarget.value);
+    els.ptzPanDeg.textContent = Number.isFinite(panRad) ? (panRad * 180 / Math.PI).toFixed(1) + '°' : '非法';
+    els.ptzTiltDeg.textContent = Number.isFinite(tiltRad) ? (tiltRad * 180 / Math.PI).toFixed(1) + '°' : '非法';
+  }
+
   function handleLine(line) {
-    /* 遥测行只做曲线更新，默认不写入日志，避免刷屏。 */
     if (line.startsWith('TELE ')) {
       const sample = parseTelemetry(line);
       if (sample) {
-        state.lastTelemetryAt = Date.now();
-        const motorSamples = state.samplesByMotor[sample.id];
-        if (motorSamples) {
-          motorSamples.push(sample);
-          while (motorSamples.length > MAX_SAMPLES) {
-            motorSamples.shift();
+        const a = state.axes[sample.id];
+        if (a) {
+          a.lastTelemetryAt = Date.now();
+          a.lastSample = sample;
+          const motorSamples = state.samplesByMotor[sample.id];
+          if (motorSamples) {
+            motorSamples.push(sample);
+            while (motorSamples.length > MAX_SAMPLES) {
+              motorSamples.shift();
+            }
           }
-        }
-        if (sample.id === state.selectedMotor) {
-          state.lastSample = sample;
-          const a = state.axis;
           a.enabled = sample.en === 1;
           a.feedbackValid = sample.fb === 1;
           a.focOk = sample.foc === 1;
-          /* 兼容未包含 sp 字段的旧固件：以 fb 与 foc 同时有效推断传感器就绪。 */
           a.sensorPresent = Number.isFinite(sample.sp) ? (sample.sp === 1) :
             (sample.fb === 1 && sample.foc === 1);
           a.magnetStatus = Number.isFinite(sample.mag) ? sample.mag : 255;
@@ -1157,13 +1371,13 @@
           a.mode = observedMode;
           if (!a.enabled) {
             a.selectedMode = observedMode;
-            els.modeSelect.value = observedMode;
+            axisUi[sample.id].modeSelect.value = observedMode;
           }
           if (Number.isFinite(sample.vlim)) {
             const nextLimit = Math.max(1, Math.min(3000, sample.vlim));
-            if (nextLimit !== state.device.velocityLimitRpm) {
-              state.device.velocityLimitRpm = nextLimit;
-              applyDeviceLimitsToUi(false);
+            if (nextLimit !== a.velocityLimitRpm) {
+              a.velocityLimitRpm = nextLimit;
+              applyDeviceLimitsToUi(sample.id, false);
             }
           }
           if (a.pending && ((a.pendingDesired && a.enabled) || (!a.pendingDesired && !a.enabled))) {
@@ -1171,7 +1385,9 @@
             a.pendingTimer = null;
             a.pending = false;
           }
-          updateTiles(sample);
+          updateAxisTiles(sample.id, sample);
+          updatePtzUi();
+          updateConnectionBadge();
           updateControlAvailability();
         }
         if (els.chkShowTele.checked) {
@@ -1187,59 +1403,54 @@
       if (!matched) {
         setActionStatus(line, isErr);
       }
-      /* 双电机固件按 M1/M2 前缀返回各自参数。 */
-      if (line.startsWith('OK PARAMS ') || /^OK M\d+ PARAMS /.test(line)) {
-        fillParamInputs(line);
+      const paramMatch = line.match(/^OK M(\d+) PARAMS /);
+      if (paramMatch) {
+        fillParamInputs(Number(paramMatch[1]), line);
       }
-      if (line.startsWith('OK VER ')) {
-        handleVerLine(line);
+      if (line.startsWith('OK VER ')) { handleVerLine(line); }
+      if (line.startsWith('OK PTZ')) { parsePtzLine(line); }
+      if (isErr && line.includes('PTZ')) {
+        state.ptz.note = line;
+        updatePtzUi();
       }
       return;
     }
-    /* 其他日志行仅在连接后保留简短输出，不参与遥测解析。 */
     logLine('< ' + line, 'rx');
   }
 
-  /* 将 GET 返回的参数回填到输入控件；仅当应答电机与当前选中电机一致时回填。 */
-  function fillParamInputs(line) {
-    let body = line;
-    const match = line.match(/^OK M(\d+) PARAMS (.*)$/);
-    if (match) {
-      if (Number(match[1]) !== state.selectedMotor) {
-        return;
-      }
-      body = 'OK PARAMS ' + match[2];
-    }
+  /* 将指定电机 GET 参数回填到该轴自己的控件；M1/M2 互不覆盖。 */
+  function fillParamInputs(motorId, line) {
     const fields = {};
+    const body = line.replace(/^OK M\d+ PARAMS /, 'OK PARAMS ');
     body.split(/\s+/).slice(2).forEach((part) => {
       const eq = part.indexOf('=');
-      if (eq > 0) {
-        fields[part.slice(0, eq)] = part.slice(eq + 1);
-      }
+      if (eq > 0) { fields[part.slice(0, eq)] = part.slice(eq + 1); }
     });
     const mapping = [
       ['polePairs', 'pole_pairs'], ['supplyV', 'supply'], ['voltLimit', 'vlim'],
       ['velLimit', 'vel_lim'], ['velKp', 'vp'], ['velKi', 'vi'], ['velKd', 'vd'],
-      ['angKp', 'ap'], ['angKi', 'ai'], ['angKd', 'ad'], ['lpfTc', 'lpf'], ['telemHz', 'telem_hz'],
+      ['angKp', 'ap'], ['angKi', 'ai'], ['angKd', 'ad'], ['lpfTc', 'lpf'],
       ['accelInput', 'accel'], ['rampInput', 'ramp'],
     ];
-    mapping.forEach(([id, key]) => {
-      const el = document.getElementById(id);
-      if (el && key in fields && Number.isFinite(Number(fields[key]))) {
-        el.value = fields[key];
+    mapping.forEach(([key, field]) => {
+      const el = axisField(motorId, key);
+      if (el && field in fields && Number.isFinite(Number(fields[field]))) {
+        el.value = fields[field];
       }
     });
+    if (motorId === 1 && 'telem_hz' in fields && Number.isFinite(Number(fields.telem_hz))) {
+      els.telemHz.value = fields.telem_hz;
+    }
+    const a = state.axes[motorId];
     if ('vel_lim' in fields && Number.isFinite(Number(fields.vel_lim))) {
-      state.device.velocityLimitRpm = Math.max(1, Math.min(3000, Number(fields.vel_lim)));
+      a.velocityLimitRpm = Math.max(1, Math.min(3000, Number(fields.vel_lim)));
     }
     if ('supply' in fields && Number.isFinite(Number(fields.supply))) {
-      state.device.supplyVoltageV = Number(fields.supply);
+      a.supplyVoltageV = Number(fields.supply);
     }
-    applyDeviceLimitsToUi(false);
-    refreshTargetHint();
+    applyDeviceLimitsToUi(motorId, false);
+    refreshTargetHint(motorId);
   }
-
-  /* 计算合适的 Y 轴刻度与范围。 */
   function computeYRange(values, minSpan) {
     let min = Math.min(...values);
     let max = Math.max(...values);
@@ -1278,11 +1489,57 @@
     return value.toFixed(decimals);
   }
 
-  /* 绘制一张折线图：实测实线 + 目标虚线，悬停十字线与提示框。 */
+  function chartTimeRange() {
+    let tEnd = -Infinity;
+    let count = 0;
+    MOTOR_IDS.forEach((id) => {
+      const arr = state.samplesByMotor[id] || [];
+      if (arr.length) {
+        tEnd = Math.max(tEnd, arr[arr.length - 1].t);
+        count += arr.length;
+      }
+    });
+    if (count === 0 || !Number.isFinite(tEnd)) {
+      return null;
+    }
+    return { tEnd, tStart: tEnd - WINDOW_SECONDS * 1000 };
+  }
+
+  function chartWindows(range) {
+    const windows = { 1: [], 2: [] };
+    MOTOR_IDS.forEach((id) => {
+      windows[id] = (state.samplesByMotor[id] || []).filter((s) => s.t >= range.tStart && s.t <= range.tEnd + 1);
+    });
+    return windows;
+  }
+
+  function mergedChartTimes(windows) {
+    const set = new Set();
+    MOTOR_IDS.forEach((id) => { windows[id].forEach((s) => set.add(s.t)); });
+    return Array.from(set).sort((a, b) => a - b);
+  }
+
+  function nearestSample(arr, t) {
+    if (!arr || arr.length === 0) {
+      return null;
+    }
+    let best = arr[0];
+    let bestDist = Math.abs(best.t - t);
+    for (let i = 1; i < arr.length; i += 1) {
+      const dist = Math.abs(arr[i].t - t);
+      if (dist < bestDist) {
+        best = arr[i];
+        bestDist = dist;
+      }
+    }
+    return best;
+  }
+
+  /* 双轴同图绘制：M1 蓝、M2 橙；实线实测、虚线目标、点线轨迹。 */
   function drawChart(canvas, tooltip, config) {
     const dpr = window.devicePixelRatio || 1;
     const width = canvas.clientWidth;
-    const height = canvas.clientHeight || 220;
+    const height = canvas.clientHeight || 240;
     if (width <= 0) {
       return;
     }
@@ -1294,52 +1551,54 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    const samples = currentSamples();
     const plot = {
-      x: CHART_MARGIN.left,
-      y: CHART_MARGIN.top,
+      x: CHART_MARGIN.left, y: CHART_MARGIN.top,
       w: width - CHART_MARGIN.left - CHART_MARGIN.right,
       h: height - CHART_MARGIN.top - CHART_MARGIN.bottom,
     };
     if (plot.w <= 20 || plot.h <= 20) {
       return;
     }
-
     const surface = cssVar('--surface');
     const inkPrimary = cssVar('--ink-primary');
     const inkSecondary = cssVar('--ink-secondary');
     const grid = cssVar('--grid');
     const axis = cssVar('--axis');
-    const seriesColor = cssVar('--series-1');
-    const referenceColor = cssVar('--reference');
+    const colors = { 1: cssVar('--series-1'), 2: cssVar('--series-2') };
 
-    if (samples.length === 0) {
+    const range = chartTimeRange();
+    if (!range) {
       ctx.fillStyle = inkSecondary;
       ctx.font = '12px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText('等待遥测数据（连接串口后自动刷新）', width / 2, height / 2);
       return;
     }
-
-    const tEnd = samples[samples.length - 1].t;
-    const tStart = tEnd - WINDOW_SECONDS * 1000;
-    const windowSamples = samples.filter((s) => s.t >= tStart);
+    const windows = chartWindows(range);
     const values = [];
-    windowSamples.forEach((s) => {
-      values.push(s[config.valueKey]);
-      if (s[config.targetKey] !== null) {
-        values.push(s[config.targetKey]);
-      }
-      if (config.trajectoryKey && s[config.trajectoryKey] !== null && Number.isFinite(s[config.trajectoryKey])) {
-        values.push(s[config.trajectoryKey]);
-      }
+    MOTOR_IDS.forEach((id) => {
+      windows[id].forEach((s) => {
+        const v = s[config.valueKey];
+        if (Number.isFinite(v)) { values.push(v); }
+        const target = s[config.targetKey];
+        if (target !== null && Number.isFinite(target)) { values.push(target); }
+        if (config.trajectoryKey) {
+          const trj = s[config.trajectoryKey];
+          if (trj !== null && Number.isFinite(trj)) { values.push(trj); }
+        }
+      });
     });
+    if (values.length === 0) {
+      ctx.fillStyle = inkSecondary;
+      ctx.font = '12px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('当前窗口无有效样本', width / 2, height / 2);
+      return;
+    }
     const yRange = computeYRange(values, config.minSpan);
-
-    const xOf = (t) => plot.x + ((t - tStart) / (WINDOW_SECONDS * 1000)) * plot.w;
+    const xOf = (t) => plot.x + ((t - range.tStart) / (WINDOW_SECONDS * 1000)) * plot.w;
     const yOf = (v) => plot.y + plot.h - ((v - yRange.min) / (yRange.max - yRange.min)) * plot.h;
 
-    /* 水平网格线与 Y 轴刻度，采用细实线。 */
     ctx.lineWidth = 1;
     ctx.font = '11px system-ui, sans-serif';
     ctx.textAlign = 'right';
@@ -1347,31 +1606,20 @@
     for (let i = 0; i < yRange.ticks.length; i += 1) {
       const tickValue = yRange.ticks[i];
       const y = Math.round(yOf(tickValue)) + 0.5;
-      if (y < plot.y - 1 || y > plot.y + plot.h + 1) {
-        continue;
-      }
+      if (y < plot.y - 1 || y > plot.y + plot.h + 1) { continue; }
       ctx.strokeStyle = grid;
-      ctx.beginPath();
-      ctx.moveTo(plot.x, y);
-      ctx.lineTo(plot.x + plot.w, y);
-      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(plot.x, y); ctx.lineTo(plot.x + plot.w, y); ctx.stroke();
       ctx.fillStyle = inkSecondary;
       const step = yRange.ticks.length > 1 ? yRange.ticks[1] - yRange.ticks[0] : 1;
       ctx.fillText(formatTick(tickValue, step), plot.x - 8, y);
     }
-
-    /* X 轴底线与秒刻度。 */
     const baseY = Math.round(plot.y + plot.h) + 0.5;
     ctx.strokeStyle = axis;
-    ctx.beginPath();
-    ctx.moveTo(plot.x, baseY);
-    ctx.lineTo(plot.x + plot.w, baseY);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(plot.x, baseY); ctx.lineTo(plot.x + plot.w, baseY); ctx.stroke();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillStyle = inkSecondary;
-    const xTickStep = 2;
-    for (let offset = 0; offset <= WINDOW_SECONDS; offset += xTickStep) {
+    for (let offset = 0; offset <= WINDOW_SECONDS; offset += 2) {
       const x = plot.x + (offset / WINDOW_SECONDS) * plot.w;
       ctx.fillText((offset - WINDOW_SECONDS).toFixed(0) + 's', x, baseY + 6);
     }
@@ -1381,115 +1629,90 @@
     ctx.rect(plot.x, plot.y, plot.w, plot.h);
     ctx.clip();
 
-    /* 目标值虚线：使用次级墨色，与实测曲线区分；模式切换处断开。 */
-    ctx.strokeStyle = referenceColor;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    let hasTargetPoint = false;
-    windowSamples.forEach((s) => {
-      const target = s[config.targetKey];
-      if (target === null) {
-        hasTargetPoint = false;
-        return;
-      }
-      const x = xOf(s.t);
-      const y = yOf(target);
-      if (!hasTargetPoint) {
-        ctx.moveTo(x, y);
-        hasTargetPoint = true;
-      } else {
-        ctx.lineTo(x, y);
-      }
-    });
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    /* 位置轨迹点线：显示速度/加速度限幅后的内部轨迹，仅在位置模式下绘制。 */
-    if (config.trajectoryKey) {
-      ctx.strokeStyle = seriesColor;
-      ctx.lineWidth = 1.25;
-      ctx.setLineDash([2, 3]);
+    MOTOR_IDS.forEach((id) => {
+      const arr = windows[id];
+      if (!arr.length) { return; }
+      ctx.strokeStyle = colors[id];
+      ctx.globalAlpha = 0.65;
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
       ctx.beginPath();
-      let hasTrajectoryPoint = false;
-      windowSamples.forEach((s) => {
-        const trajectory = s[config.trajectoryKey];
-        if (trajectory === null || !Number.isFinite(trajectory)) {
-          hasTrajectoryPoint = false;
-          return;
-        }
-        const x = xOf(s.t);
-        const y = yOf(trajectory);
-        if (!hasTrajectoryPoint) {
-          ctx.moveTo(x, y);
-          hasTrajectoryPoint = true;
-        } else {
-          ctx.lineTo(x, y);
-        }
+      let has = false;
+      arr.forEach((s) => {
+        const target = s[config.targetKey];
+        if (target === null || !Number.isFinite(target)) { has = false; return; }
+        const x = xOf(s.t); const y = yOf(target);
+        if (!has) { ctx.moveTo(x, y); has = true; } else { ctx.lineTo(x, y); }
       });
       ctx.stroke();
       ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    });
+
+    if (config.trajectoryKey) {
+      MOTOR_IDS.forEach((id) => {
+        const arr = windows[id];
+        if (!arr.length) { return; }
+        ctx.strokeStyle = colors[id];
+        ctx.globalAlpha = 0.75;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        let has = false;
+        arr.forEach((s) => {
+          const trj = s[config.trajectoryKey];
+          if (trj === null || !Number.isFinite(trj)) { has = false; return; }
+          const x = xOf(s.t); const y = yOf(trj);
+          if (!has) { ctx.moveTo(x, y); has = true; } else { ctx.lineTo(x, y); }
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      });
     }
 
-    /* 实测值实线：2px 圆角连接。 */
-    ctx.strokeStyle = seriesColor;
-    ctx.lineWidth = 2;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    windowSamples.forEach((s, index) => {
-      const x = xOf(s.t);
-      const y = yOf(s[config.valueKey]);
-      if (index === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+    MOTOR_IDS.forEach((id) => {
+      const arr = windows[id];
+      if (!arr.length) { return; }
+      ctx.strokeStyle = colors[id];
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      arr.forEach((s, index) => {
+        const x = xOf(s.t); const y = yOf(s[config.valueKey]);
+        if (index === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+      });
+      ctx.stroke();
     });
-    ctx.stroke();
     ctx.restore();
 
-    /* 末端直接标注当前值，文本使用主墨色。 */
-    const last = windowSamples[windowSamples.length - 1];
-    const endX = xOf(last.t);
-    const endY = yOf(last[config.valueKey]);
-    ctx.fillStyle = surface;
-    ctx.beginPath();
-    ctx.arc(endX, endY, 6, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = seriesColor;
-    ctx.beginPath();
-    ctx.arc(endX, endY, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = inkPrimary;
-    ctx.font = '600 12px system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(last[config.valueKey].toFixed(2), endX - 8, Math.max(plot.y + 10, endY - 6));
-    const lastTarget = last[config.targetKey];
-    if (lastTarget !== null) {
-      ctx.fillStyle = inkSecondary;
-      ctx.font = '11px system-ui, sans-serif';
-      ctx.fillText('目标 ' + lastTarget.toFixed(2), endX - 8, Math.min(plot.y + plot.h - 2, endY + 16));
-    }
+    MOTOR_IDS.forEach((id, index) => {
+      const arr = windows[id];
+      if (!arr.length) { return; }
+      const last = arr[arr.length - 1];
+      const endX = xOf(last.t);
+      const endY = yOf(last[config.valueKey]);
+      ctx.fillStyle = surface;
+      ctx.beginPath(); ctx.arc(endX, endY, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = colors[id];
+      ctx.beginPath(); ctx.arc(endX, endY, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = inkPrimary;
+      ctx.font = '600 12px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = index === 0 ? 'bottom' : 'top';
+      const labelY = Math.max(plot.y + 10, Math.min(plot.y + plot.h - 2, endY + (index === 0 ? -6 : 8)));
+      ctx.fillText(`M${id} ${last[config.valueKey].toFixed(2)}`, endX - 8, labelY);
+    });
 
-    /* 悬停十字线与提示框。 */
-    const hoverIndex = state.hover[config.key];
-    if (hoverIndex >= 0 && hoverIndex < windowSamples.length) {
-      const hoverSample = windowSamples[hoverIndex];
-      const hx = Math.round(xOf(hoverSample.t)) + 0.5;
+    const hoverT = state.hover[config.key];
+    if (hoverT >= 0 && hoverT >= range.tStart && hoverT <= range.tEnd + 1) {
+      const hx = Math.round(xOf(hoverT)) + 0.5;
       ctx.strokeStyle = inkSecondary;
       ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(hx, plot.y);
-      ctx.lineTo(hx, plot.y + plot.h);
-      ctx.stroke();
-
+      ctx.beginPath(); ctx.moveTo(hx, plot.y); ctx.lineTo(hx, plot.y + plot.h); ctx.stroke();
       tooltip.style.display = 'block';
       tooltip.replaceChildren();
-      const rows = [
-        { name: config.valueLabel, color: seriesColor, value: hoverSample[config.valueKey] },
-        { name: config.targetLabel, color: referenceColor, value: hoverSample[config.targetKey] },
-      ];
-      if (config.trajectoryKey) {
-        rows.push({ name: config.trajectoryLabel, color: seriesColor, value: hoverSample[config.trajectoryKey] });
-      }
       const timeRow = document.createElement('div');
       timeRow.className = 'row';
       const timeKey = document.createElement('span');
@@ -1497,28 +1720,35 @@
       timeKey.textContent = '时间';
       const timeVal = document.createElement('span');
       timeVal.className = 'num';
-      timeVal.textContent = ((hoverSample.t - tEnd) / 1000).toFixed(2) + ' s';
+      timeVal.textContent = ((hoverT - range.tEnd) / 1000).toFixed(2) + ' s';
       timeRow.append(timeKey, timeVal);
       tooltip.appendChild(timeRow);
-      rows.forEach((row) => {
-        if (row.value === null) {
-          return;
-        }
+      const appendRow = (label, color, value) => {
+        if (value === null || value === undefined || !Number.isFinite(value)) { return; }
         const rowEl = document.createElement('div');
         rowEl.className = 'row';
         const keyEl = document.createElement('span');
         keyEl.className = 'key';
         const strokeEl = document.createElement('span');
         strokeEl.className = 'stroke';
-        strokeEl.style.background = row.color;
-        keyEl.append(strokeEl, document.createTextNode(row.name));
+        strokeEl.style.background = color;
+        keyEl.append(strokeEl, document.createTextNode(label));
         const valEl = document.createElement('span');
         valEl.className = 'num';
-        valEl.textContent = row.value.toFixed(3);
+        valEl.textContent = value.toFixed(3);
         rowEl.append(keyEl, valEl);
         tooltip.appendChild(rowEl);
+      };
+      MOTOR_IDS.forEach((id) => {
+        const s = nearestSample(windows[id], hoverT);
+        if (!s) { return; }
+        appendRow(`M${id} ${config.valueLabel}`, colors[id], s[config.valueKey]);
+        appendRow(`M${id} ${config.targetLabel}`, colors[id], s[config.targetKey]);
+        if (config.trajectoryKey) {
+          appendRow(`M${id} ${config.trajectoryLabel}`, colors[id], s[config.trajectoryKey]);
+        }
       });
-      const tipWidth = tooltip.offsetWidth || 140;
+      const tipWidth = tooltip.offsetWidth || 170;
       const tipLeft = hx + 12 + tipWidth > width ? hx - tipWidth - 12 : hx + 12;
       tooltip.style.left = Math.max(4, tipLeft) + 'px';
       tooltip.style.top = Math.max(4, plot.y + 8) + 'px';
@@ -1528,18 +1758,27 @@
   }
 
   function updateTable(tableBody, valueKey, targetKey) {
-    const samples = currentSamples();
-    const recent = samples.slice(-TABLE_ROWS);
+    const range = chartTimeRange();
+    if (!range) {
+      tableBody.replaceChildren();
+      return;
+    }
+    const windows = chartWindows(range);
+    const times = mergedChartTimes(windows).slice(-TABLE_ROWS);
     tableBody.replaceChildren();
-    for (let i = recent.length - 1; i >= 0; i -= 1) {
-      const s = recent[i];
-      const tr = document.createElement('tr');
-      const target = s[targetKey];
+    for (let i = times.length - 1; i >= 0; i -= 1) {
+      const t = times[i];
+      const s1 = nearestSample(windows[1], t);
+      const s2 = nearestSample(windows[2], t);
+      const fmt = (sample, key) => {
+        if (!sample || sample[key] === null || !Number.isFinite(sample[key])) { return '-'; }
+        return sample[key].toFixed(3);
+      };
       const values = [
-        ((s.t - samples[samples.length - 1].t) / 1000).toFixed(2),
-        s[valueKey].toFixed(3),
-        target === null ? '-' : target.toFixed(3),
+        ((t - range.tEnd) / 1000).toFixed(2),
+        fmt(s1, valueKey), fmt(s1, targetKey), fmt(s2, valueKey), fmt(s2, targetKey),
       ];
+      const tr = document.createElement('tr');
       values.forEach((text) => {
         const td = document.createElement('td');
         td.textContent = text;
@@ -1549,33 +1788,27 @@
     }
   }
 
-  /* 绑定画布悬停与键盘浏览事件，更新悬停索引。 */
   function bindChartInteraction(canvas, tooltip, config) {
     const updateFromX = (clientX) => {
-      const samples = currentSamples();
-      if (samples.length === 0) {
-        return;
-      }
+      const range = chartTimeRange();
+      if (!range) { return; }
+      const windows = chartWindows(range);
+      const times = mergedChartTimes(windows);
+      if (!times.length) { return; }
       const rect = canvas.getBoundingClientRect();
       const x = clientX - rect.left;
-      const tEnd = samples[samples.length - 1].t;
-      const tStart = tEnd - WINDOW_SECONDS * 1000;
       const plotX = CHART_MARGIN.left;
       const plotW = rect.width - CHART_MARGIN.left - CHART_MARGIN.right;
       if (x < plotX || x > plotX + plotW) {
         state.hover[config.key] = -1;
         return;
       }
-      const targetT = tStart + ((x - plotX) / plotW) * WINDOW_SECONDS * 1000;
-      const windowSamples = samples.filter((s) => s.t >= tStart);
-      let nearest = -1;
-      let bestDist = Infinity;
-      for (let i = 0; i < windowSamples.length; i += 1) {
-        const dist = Math.abs(windowSamples[i].t - targetT);
-        if (dist < bestDist) {
-          bestDist = dist;
-          nearest = i;
-        }
+      const targetT = range.tStart + ((x - plotX) / plotW) * WINDOW_SECONDS * 1000;
+      let nearest = times[0];
+      let bestDist = Math.abs(nearest - targetT);
+      for (let i = 1; i < times.length; i += 1) {
+        const dist = Math.abs(times[i] - targetT);
+        if (dist < bestDist) { bestDist = dist; nearest = times[i]; }
       }
       state.hover[config.key] = nearest;
     };
@@ -1593,25 +1826,27 @@
       renderAll();
     });
     canvas.addEventListener('keydown', (event) => {
-      const samples = currentSamples();
-      if (samples.length === 0) {
-        return;
+      const range = chartTimeRange();
+      if (!range) { return; }
+      const times = mergedChartTimes(chartWindows(range));
+      if (!times.length) { return; }
+      const current = state.hover[config.key];
+      let idx = -1;
+      if (current >= 0) {
+        let bestDist = Infinity;
+        for (let i = 0; i < times.length; i += 1) {
+          const dist = Math.abs(times[i] - current);
+          if (dist < bestDist) { bestDist = dist; idx = i; }
+        }
       }
-      const tEnd = samples[samples.length - 1].t;
-      const tStart = tEnd - WINDOW_SECONDS * 1000;
-      const count = samples.filter((s) => s.t >= tStart).length;
-      if (count === 0) {
-        return;
-      }
-      let idx = state.hover[config.key];
       if (event.key === 'ArrowLeft') {
         idx = idx <= 0 ? 0 : idx - 1;
       } else if (event.key === 'ArrowRight') {
-        idx = idx < 0 ? count - 1 : Math.min(count - 1, idx + 1);
+        idx = idx < 0 ? times.length - 1 : Math.min(times.length - 1, idx + 1);
       } else if (event.key === 'Home') {
         idx = 0;
       } else if (event.key === 'End') {
-        idx = count - 1;
+        idx = times.length - 1;
       } else if (event.key === 'Escape') {
         state.hover[config.key] = -1;
         renderAll();
@@ -1620,7 +1855,7 @@
         return;
       }
       event.preventDefault();
-      state.hover[config.key] = idx;
+      state.hover[config.key] = times[idx];
       renderAll();
     });
   }
@@ -1639,61 +1874,52 @@
     drawChart(els.posCanvas, els.posTooltip, posConfig);
   }
 
-  let tableTick = 0;
   function renderAll() {
     renderCharts();
   }
 
-  /* 统计当前电机最近窗口内速度/位置样本，输出均值、标准差与 uq 饱和次数。 */
+  /* 双轴统计：每轴独立计算速度/位置样本的均值、标准差与 uq 饱和次数。 */
   function updateStatistics() {
-    const samples = currentSamples();
-    const recent = samples.slice(-Math.min(samples.length, 100));
-    const runSamples = recent.filter((s) => s.state === 'run');
-    if (runSamples.length < 5) {
-      els.velStats.textContent = '统计：样本不足（等待 state=run 遥测）';
-      els.posStats.textContent = '统计：样本不足（等待 state=run 遥测）';
-      return;
-    }
-
-    const velSamples = runSamples.filter((s) => s.mode === 'v');
-    if (velSamples.length >= 5) {
+    const velParts = [];
+    const posParts = [];
+    MOTOR_IDS.forEach((id) => {
+      const samples = state.samplesByMotor[id] || [];
+      const recent = samples.slice(-Math.min(samples.length, 100));
+      const runSamples = recent.filter((s) => s.state === 'run');
+      const velSamples = runSamples.filter((s) => s.mode === 'v');
+      const posSamples = runSamples.filter((s) => s.mode === 'p');
       const mean = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
-      const velVals = velSamples.map((s) => s.vel);
-      const tgtVals = velSamples.map((s) => s.tgt);
-      const meanVel = mean(velVals);
-      const meanTgt = mean(tgtVals);
-      const stdVel = Math.sqrt(mean(velVals.map((v) => (v - meanVel) ** 2)));
-      const voltageLimit = Number(document.getElementById('voltLimit').value) || 5;
-      const satCount = velSamples.filter((s) => Math.abs(s.uq) > voltageLimit * 0.98).length;
-      const errPct = Math.abs(meanTgt) > 0.01 ? (Math.abs(meanVel - meanTgt) / Math.abs(meanTgt)) * 100 : 0;
-      els.velStats.textContent =
-        `统计（速度，最近 ${velSamples.length} 点）：均值 ${meanVel.toFixed(2)} RPM · 目标 ${meanTgt.toFixed(2)} ·` +
-        ` 标准差 ${stdVel.toFixed(2)} · 均值偏差 ${errPct.toFixed(1)}% · uq 饱和 ${satCount} 次`;
-    } else {
-      els.velStats.textContent = '统计：当前不在速度模式';
-    }
-
-    const posSamples = runSamples.filter((s) => s.mode === 'p');
-    if (posSamples.length >= 5) {
-      const last = posSamples[posSamples.length - 1];
-      const mean = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
-      const angVals = posSamples.map((s) => s.ang);
-      const meanAng = mean(angVals);
-      const stdAng = Math.sqrt(mean(angVals.map((v) => (v - meanAng) ** 2)));
-      els.posStats.textContent =
-        `统计（位置，最近 ${posSamples.length} 点）：角度 ${last.ang.toFixed(3)} rad · 目标 ${last.tgt.toFixed(3)} rad ·` +
-        ` 标准差 ${stdAng.toFixed(3)} rad`;
-    } else {
-      els.posStats.textContent = '统计：当前不在位置模式';
-    }
+      if (velSamples.length >= 5) {
+        const velVals = velSamples.map((s) => s.vel);
+        const tgtVals = velSamples.map((s) => s.tgt);
+        const meanVel = mean(velVals);
+        const meanTgt = mean(tgtVals);
+        const stdVel = Math.sqrt(mean(velVals.map((v) => (v - meanVel) ** 2)));
+        const voltEl = axisField(id, 'voltLimit');
+        const voltageLimit = Number(voltEl && voltEl.value) || 5;
+        const satCount = velSamples.filter((s) => Math.abs(s.uq) > voltageLimit * 0.98).length;
+        const errPct = Math.abs(meanTgt) > 0.01 ? (Math.abs(meanVel - meanTgt) / Math.abs(meanTgt)) * 100 : 0;
+        velParts.push(`M${id}: 均值 ${meanVel.toFixed(2)} RPM · 目标 ${meanTgt.toFixed(2)} · σ ${stdVel.toFixed(2)} · 偏差 ${errPct.toFixed(1)}% · uq 饱和 ${satCount}`);
+      } else {
+        velParts.push(`M${id}: 样本不足/非速度模式`);
+      }
+      if (posSamples.length >= 5) {
+        const last = posSamples[posSamples.length - 1];
+        const angVals = posSamples.map((s) => s.ang);
+        const meanAng = mean(angVals);
+        const stdAng = Math.sqrt(mean(angVals.map((v) => (v - meanAng) ** 2)));
+        posParts.push(`M${id}: 角度 ${last.ang.toFixed(3)} rad · 目标 ${last.tgt.toFixed(3)} rad · σ ${stdAng.toFixed(3)} rad`);
+      } else {
+        posParts.push(`M${id}: 样本不足/非位置模式`);
+      }
+    });
+    els.velStats.textContent = '统计（速度）— ' + velParts.join('；');
+    els.posStats.textContent = '统计（位置）— ' + posParts.join('；');
   }
 
-  /* 将角度归一化到 [0, 360) 与 [-180, 180) 范围。 */
   function wrapDeg(value) {
     let v = value % 360;
-    if (v < 0) {
-      v += 360;
-    }
+    if (v < 0) { v += 360; }
     return v;
   }
 
@@ -1702,116 +1928,89 @@
     return v >= 180 ? v - 360 : v;
   }
 
-  /* 将当前目标弧度换算为圆盘角度并更新圆盘/角度滑块显示与模式可见性。 */
-  function syncDialFromTarget() {
-    if (!els.posDial || !els.dialWrap) {
-      return;
-    }
-    const isPosition = els.modeSelect.value === 'POSITION';
-    els.dialWrap.style.display = isPosition ? 'flex' : 'none';
-    if (els.posDegRow) {
-      els.posDegRow.style.display = isPosition ? 'flex' : 'none';
-    }
-    const rad = Number(els.targetInput.value);
+  function syncDialFromTarget(id) {
+    const u = axisUi[id];
+    if (!u.posDial || !u.dialWrap) { return; }
+    const isPosition = u.modeSelect.value === 'POSITION';
+    u.dialWrap.style.display = isPosition ? 'flex' : 'none';
+    if (u.posDegRow) { u.posDegRow.style.display = isPosition ? 'flex' : 'none'; }
+    const rad = Number(u.targetInput.value);
     const rawDeg = Number.isFinite(rad) ? rad * 180 / Math.PI : 0;
     const deg = wrapDeg(rawDeg);
-    els.posDial.style.setProperty('--p', (deg / 3.6) + '%');
-    els.posDial.style.setProperty('--angle', deg + 'deg');
-    els.posDial.dataset.value = deg.toFixed(1);
-    els.posDial.setAttribute('aria-valuenow', deg.toFixed(1));
-    els.posDial.setAttribute('aria-valuetext', deg.toFixed(1) + ' 度');
-    /* 角度滑块以 0° 为中点覆盖 -360~+360°：区间内保留实际角度，超出时显示到 [-180,180)。 */
+    u.posDial.style.setProperty('--p', (deg / 3.6) + '%');
+    u.posDial.style.setProperty('--angle', deg + 'deg');
+    u.posDial.dataset.value = deg.toFixed(1);
+    u.posDial.setAttribute('aria-valuenow', deg.toFixed(1));
+    u.posDial.setAttribute('aria-valuetext', deg.toFixed(1) + ' 度');
     const sliderDeg = (rawDeg >= -360.0 - 1.0e-6 && rawDeg <= 360.0 + 1.0e-6) ? rawDeg : wrap180(rawDeg);
-    if (els.posDegSlider) {
-      els.posDegSlider.value = String(Number(sliderDeg.toFixed(1)));
-    }
-    if (els.posDegValue) {
-      els.posDegValue.textContent = sliderDeg.toFixed(1) + '°';
-    }
+    if (u.posDegSlider) { u.posDegSlider.value = String(Number(sliderDeg.toFixed(1))); }
+    if (u.posDegValue) { u.posDegValue.textContent = sliderDeg.toFixed(1) + '°'; }
   }
 
-  /* 更新位置目标提示文本与滑块位置，保持圆盘与输入框一致。 */
-  function refreshTargetHint() {
-    const isPosition = els.modeSelect.value === 'POSITION';
-    const rad = Number(els.targetInput.value);
+  function refreshTargetHint(id) {
+    const u = axisUi[id];
+    const isPosition = u.modeSelect.value === 'POSITION';
+    const rad = Number(u.targetInput.value);
     if (isPosition) {
-      els.targetHint.textContent = Number.isFinite(rad)
+      u.targetHint.textContent = Number.isFinite(rad)
         ? `位置目标：${rad.toFixed(2)} rad = ${(rad * 180 / Math.PI).toFixed(0)}°`
         : '位置目标：非法数值';
     } else {
-      els.targetHint.textContent = Number.isFinite(rad) ? `速度目标：${rad.toFixed(2)} RPM` : '速度目标：非法数值';
+      u.targetHint.textContent = Number.isFinite(rad) ? `速度目标：${rad.toFixed(2)} RPM` : '速度目标：非法数值';
     }
-    syncDialFromTarget();
+    syncDialFromTarget(id);
   }
 
-  /* 把圆盘角度按参考轴角的最近等效位置换算为绝对多圈目标弧度。 */
-  function applyDialAngle(deg, final, refRadOverride = null) {
-    if (!state.connected || els.modeSelect.value !== 'POSITION' || els.targetInput.disabled) {
-      return;
-    }
-    const fallback = (Number(els.targetInput.value) || 0);
+  function applyDialAngle(id, deg, final, refRadOverride = null) {
+    const u = axisUi[id];
+    const a = state.axes[id];
+    if (!state.connected || u.modeSelect.value !== 'POSITION' || u.targetInput.disabled) { return; }
+    const fallback = Number(u.targetInput.value) || 0;
     const refRad = (refRadOverride !== null) ? refRadOverride :
-      ((state.lastSample && Number.isFinite(state.lastSample.ang)) ? state.lastSample.ang : fallback);
+      ((a.lastSample && Number.isFinite(a.lastSample.ang)) ? a.lastSample.ang : fallback);
     const refDeg = wrapDeg(refRad * 180 / Math.PI);
     const deltaDeg = wrap180(deg - refDeg);
     const newRad = refRad + deltaDeg * Math.PI / 180;
-    els.targetInput.value = newRad.toFixed(4);
-    state.lastTargetEditAt = Date.now();
-    els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
-      Math.min(Number(els.targetSlider.max), newRad)));
-    refreshTargetHint();
-    if (state.axis.enabled) {
-      sendLiveTarget(final);
-    } else {
-      scheduleStoppedTargetSync();
-    }
+    u.targetInput.value = newRad.toFixed(4);
+    a.lastTargetEditAt = Date.now();
+    u.targetSlider.value = String(Math.max(Number(u.targetSlider.min),
+      Math.min(Number(u.targetSlider.max), newRad)));
+    refreshTargetHint(id);
+    if (a.enabled) { sendLiveTarget(id, final); } else { scheduleStoppedTargetSync(id); }
   }
 
-  /* 设置绝对位置目标角度（0~360° 对应 0~2π rad），用于角度滑块与 0°/360° 快捷键。 */
-  function applyAbsolutePositionDeg(deg, final) {
-    if (!state.connected || els.modeSelect.value !== 'POSITION' || els.targetInput.disabled) {
-      return;
-    }
+  function applyAbsolutePositionDeg(id, deg, final) {
+    const u = axisUi[id];
+    const a = state.axes[id];
+    if (!state.connected || u.modeSelect.value !== 'POSITION' || u.targetInput.disabled) { return; }
     const newRad = deg * Math.PI / 180;
-    els.targetInput.value = newRad.toFixed(4);
-    state.lastTargetEditAt = Date.now();
-    els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
-      Math.min(Number(els.targetSlider.max), newRad)));
-    refreshTargetHint();
-    if (state.axis.enabled) {
-      sendLiveTarget(final);
-    } else {
-      scheduleStoppedTargetSync();
-    }
+    u.targetInput.value = newRad.toFixed(4);
+    a.lastTargetEditAt = Date.now();
+    u.targetSlider.value = String(Math.max(Number(u.targetSlider.min),
+      Math.min(Number(u.targetSlider.max), newRad)));
+    refreshTargetHint(id);
+    if (a.enabled) { sendLiveTarget(id, final); } else { scheduleStoppedTargetSync(id); }
   }
 
-  /* 停机状态下目标编辑后约 120 ms 发送 MODE 同步设备目标。 */
-  function scheduleStoppedTargetSync() {
-    if (!state.connected || state.axis.enabled || !isReady()) {
-      return;
-    }
-    const mode = els.modeSelect.value;
-    if (mode === 'VELOCITY') {
-      clampTargetToDeviceLimit(false);
-    }
-    const target = Number(els.targetInput.value);
-    if (!Number.isFinite(target)) {
-      return;
-    }
-    scheduleDebounced('stoppedTarget', () => {
-      if (!state.connected || state.axis.enabled || els.modeSelect.value !== mode) {
-        return;
-      }
-      sendCommand(motorCommand(`MODE ${mode} ${target}`), { kind: 'MODE', quiet: true });
+  function scheduleStoppedTargetSync(id) {
+    const a = state.axes[id];
+    const u = axisUi[id];
+    if (!state.connected || a.enabled || !isAxisReady(id)) { return; }
+    const mode = u.modeSelect.value;
+    if (mode === 'VELOCITY') { clampTargetToDeviceLimit(id, false); }
+    const target = Number(u.targetInput.value);
+    if (!Number.isFinite(target)) { return; }
+    scheduleDebounced(`stoppedTarget-${id}`, () => {
+      if (!state.connected || state.axes[id].enabled || axisUi[id].modeSelect.value !== mode) { return; }
+      sendCommand(motorCommand(id, `MODE ${mode} ${target}`), { kind: 'MODE', quiet: true });
     }, 120);
   }
 
-  /* 绑定圆形位置目标盘的指针拖动与键盘微调事件。 */
-  function bindPositionDial() {
-    const dial = els.posDial;
-    if (!dial) {
-      return;
-    }
+  function bindPositionDial(id) {
+    const u = axisUi[id];
+    const a = state.axes[id];
+    const dial = u.posDial;
+    if (!dial) { return; }
     let dragging = false;
     let pointerId = null;
     let dragRefRad = 0;
@@ -1819,56 +2018,37 @@
       const rect = dial.getBoundingClientRect();
       const dx = event.clientX - (rect.left + rect.width / 2);
       const dy = event.clientY - (rect.top + rect.height / 2);
-      if (Math.hypot(dx, dy) < 14) {
-        return null;
-      }
+      if (Math.hypot(dx, dy) < 14) { return null; }
       let deg = Math.atan2(dx, -dy) * 180 / Math.PI;
-      if (deg < 0) {
-        deg += 360;
-      }
+      if (deg < 0) { deg += 360; }
       return deg;
     };
     dial.addEventListener('pointerdown', (event) => {
-      if (dial.classList.contains('disabled') || (event.button !== undefined && event.button !== 0)) {
-        return;
-      }
+      if (dial.classList.contains('disabled') || (event.button !== undefined && event.button !== 0)) { return; }
       const deg = angleAt(event);
-      if (deg === null) {
-        return;
-      }
+      if (deg === null) { return; }
       event.preventDefault();
       dragging = true;
       pointerId = event.pointerId;
-      /* 拖动期间固定参考轴角，避免电机跟随运动导致目标持续漂移。 */
-      dragRefRad = (state.lastSample && Number.isFinite(state.lastSample.ang)) ?
-        state.lastSample.ang : (Number(els.targetInput.value) || 0);
-      try {
-        dial.setPointerCapture(pointerId);
-      } catch (err) { /* 忽略指针捕获失败 */ }
+      dragRefRad = (a.lastSample && Number.isFinite(a.lastSample.ang)) ?
+        a.lastSample.ang : (Number(u.targetInput.value) || 0);
+      try { dial.setPointerCapture(pointerId); } catch (err) { /* 忽略指针捕获失败 */ }
       dial.focus({ preventScroll: true });
-      applyDialAngle(deg, false, dragRefRad);
+      applyDialAngle(id, deg, false, dragRefRad);
     });
     dial.addEventListener('pointermove', (event) => {
       if (dragging && event.pointerId === pointerId) {
         event.preventDefault();
         const deg = angleAt(event);
-        if (deg !== null) {
-          applyDialAngle(deg, false, dragRefRad);
-        }
+        if (deg !== null) { applyDialAngle(id, deg, false, dragRefRad); }
       }
     });
     const endDrag = (event) => {
-      if (!dragging || (event && event.pointerId !== pointerId)) {
-        return;
-      }
+      if (!dragging || (event && event.pointerId !== pointerId)) { return; }
       dragging = false;
-      try {
-        dial.releasePointerCapture(pointerId);
-      } catch (err) { /* 忽略释放指针捕获失败 */ }
+      try { dial.releasePointerCapture(pointerId); } catch (err) { /* 忽略释放失败 */ }
       pointerId = null;
-      if (state.axis.enabled) {
-        sendLiveTarget(true);
-      }
+      if (state.axes[id].enabled) { sendLiveTarget(id, true); }
     };
     dial.addEventListener('pointerup', endDrag);
     dial.addEventListener('pointercancel', endDrag);
@@ -1876,54 +2056,46 @@
       if (dragging) {
         dragging = false;
         pointerId = null;
-        if (state.axis.enabled) {
-          sendLiveTarget(true);
-        }
+        if (state.axes[id].enabled) { sendLiveTarget(id, true); }
       }
     });
     dial.addEventListener('keydown', (event) => {
-      if (dial.classList.contains('disabled')) {
-        return;
-      }
+      if (dial.classList.contains('disabled')) { return; }
       const step = event.shiftKey ? 10 : 1;
-      const currentRad = Number(els.targetInput.value) || 0;
+      const currentRad = Number(u.targetInput.value) || 0;
       if (event.key === 'ArrowRight' || event.key === 'ArrowUp' ||
           event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
         const delta = (event.key === 'ArrowRight' || event.key === 'ArrowUp') ? step : -step;
         event.preventDefault();
-        applyDialAngle(wrapDeg(currentRad * 180 / Math.PI + delta), true, currentRad);
+        applyDialAngle(id, wrapDeg(currentRad * 180 / Math.PI + delta), true, currentRad);
         return;
       }
       if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault();
-        const refRad = (state.lastSample && Number.isFinite(state.lastSample.ang)) ?
-          state.lastSample.ang : currentRad;
-        const targetDeg = event.key === 'Home' ? 0 : 359.9;
-        applyDialAngle(targetDeg, true, refRad);
+        const refRad = (a.lastSample && Number.isFinite(a.lastSample.ang)) ?
+          a.lastSample.ang : currentRad;
+        applyDialAngle(id, event.key === 'Home' ? 0 : 359.9, true, refRad);
       }
     });
   }
 
-  /* 读取输入框数值并校验范围，非法返回 null。 */
   function readNumberInRange(id, min, max) {
-    const el = document.getElementById(id);
-    if (!el || el.value === '') {
-      return null;
-    }
+    const el = $(id);
+    if (!el || el.value === '') { return null; }
     const value = Number(el.value);
-    if (!Number.isFinite(value) || value < min || value > max) {
-      return null;
-    }
+    if (!Number.isFinite(value) || value < min || value > max) { return null; }
     return value;
   }
 
-  /* 读取并校验 PID/LPF/斜坡/限幅字段。 */
-  function readValidated(id) {
-    const range = PID_LIMITS[id];
-    return range ? readNumberInRange(id, range[0], range[1]) : null;
+  function readValidated(motorId, key) {
+    const range = PID_LIMITS[key].slice();
+    if (key === 'voltLimit') {
+      const supply = state.axes[motorId].supplyVoltageV;
+      if (Number.isFinite(supply) && supply >= 3 && supply <= 60) { range[1] = supply; }
+    }
+    return readNumberInRange(`m${motorId}${FIELD_SUFFIX[key]}`, range[0], range[1]);
   }
 
-  /* 延迟执行参数下发，避免连续输入时逐字符发送命令。 */
   function scheduleDebounced(key, callback, delayMs) {
     clearTimeout(state.debounceTimers[key]);
     state.debounceTimers[key] = setTimeout(() => {
@@ -1932,204 +2104,173 @@
     }, delayMs);
   }
 
-  /* 返回设备当前速度限幅，未获取到时退回协议上限 3000 RPM。 */
-  function deviceVelocityLimit() {
-    const value = state.device.velocityLimitRpm;
+  function deviceVelocityLimit(id) {
+    const value = state.axes[id].velocityLimitRpm;
     return (Number.isFinite(value) && value > 0) ? Math.max(1, Math.min(3000, value)) : 3000;
   }
 
-  /* 按设备速度限幅与供电电压更新网页输入范围和当前目标。 */
-  function applyDeviceLimitsToUi(notify = false) {
-    const supply = state.device.supplyVoltageV;
-    if (Number.isFinite(supply) && supply >= 3 && supply <= 60) {
-      PID_LIMITS.voltLimit[1] = supply;
-      const voltEl = document.getElementById('voltLimit');
-      if (voltEl) {
-        voltEl.max = String(supply);
-        if (Number(voltEl.value) > supply) {
-          voltEl.value = String(supply);
-        }
-      }
+  function applyDeviceLimitsToUi(id, notify = false) {
+    const a = state.axes[id];
+    const u = axisUi[id];
+    const supply = a.supplyVoltageV;
+    const voltEl = axisField(id, 'voltLimit');
+    if (Number.isFinite(supply) && supply >= 3 && supply <= 60 && voltEl) {
+      voltEl.max = String(supply);
+      if (Number(voltEl.value) > supply) { voltEl.value = String(supply); }
     }
-    const maxVel = deviceVelocityLimit();
-    const isPosition = els.modeSelect.value === 'POSITION';
-    els.targetInput.min = isPosition ? '' : String(-maxVel);
-    els.targetInput.max = isPosition ? '' : String(maxVel);
-    els.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
-    els.targetSlider.max = isPosition ? '6.28' : String(maxVel);
-    clampTargetToDeviceLimit(notify);
-    refreshTargetHint();
+    const maxVel = deviceVelocityLimit(id);
+    const isPosition = u.modeSelect.value === 'POSITION';
+    u.targetInput.min = isPosition ? '' : String(-maxVel);
+    u.targetInput.max = isPosition ? '' : String(maxVel);
+    u.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
+    u.targetSlider.max = isPosition ? '6.28' : String(maxVel);
+    clampTargetToDeviceLimit(id, notify);
+    refreshTargetHint(id);
   }
 
-  /* 速度模式下按设备速度限幅夹紧目标输入，返回是否发生夹紧。 */
-  function clampTargetToDeviceLimit(notify = false) {
-    if (els.modeSelect.value !== 'VELOCITY' || state.device.velocityLimitRpm === null) {
-      return false;
-    }
-    const maxVel = deviceVelocityLimit();
-    const raw = Number(els.targetInput.value);
-    if (!Number.isFinite(raw)) {
-      return false;
-    }
+  function clampTargetToDeviceLimit(id, notify = false) {
+    const a = state.axes[id];
+    const u = axisUi[id];
+    if (u.modeSelect.value !== 'VELOCITY' || a.velocityLimitRpm === null) { return false; }
+    const maxVel = deviceVelocityLimit(id);
+    const raw = Number(u.targetInput.value);
+    if (!Number.isFinite(raw)) { return false; }
     const clamped = Math.max(-maxVel, Math.min(maxVel, raw));
-    if (Math.abs(clamped - raw) < 1e-9) {
-      return false;
-    }
-    els.targetInput.value = String(clamped);
-    els.targetSlider.value = String(clamped);
-    refreshTargetHint();
+    if (Math.abs(clamped - raw) < 1e-9) { return false; }
+    u.targetInput.value = String(clamped);
+    u.targetSlider.value = String(clamped);
+    refreshTargetHint(id);
     if (notify) {
-      setNotice(`目标已按设备速度限幅夹紧到 ${clamped} RPM。`, 'info');
-      setActionStatus(`目标已夹紧到 ${clamped} RPM`, false);
+      setNotice(`M${id} 目标已按设备速度限幅夹紧到 ${clamped} RPM。`, 'info');
+      setActionStatus(`M${id} 目标已夹紧到 ${clamped} RPM`, false);
     }
     return true;
   }
 
-  /* 运行中目标实时下发：位置拖动按 60 ms 节流，松手补发最终值。 */
-  function sendLiveTarget(final = false) {
-    if (!state.connected || !state.axis.enabled) {
-      return;
-    }
-    if (!isFeedbackFresh()) {
-      setNotice('反馈未验证，已暂停发送目标命令；请检查编码器或断开重连。', 'fault');
+  function sendLiveTarget(id, final = false) {
+    const a = state.axes[id];
+    const u = axisUi[id];
+    if (!state.connected || !a.enabled) { return; }
+    if (!isAxisFeedbackFresh(id)) {
+      setNotice(`M${id} 反馈未验证，已暂停发送目标命令；请检查编码器或断开重连。`, 'fault');
       updateControlAvailability();
       return;
     }
-    if (state.axis.mode === 'VELOCITY') {
-      clampTargetToDeviceLimit(false);
-    }
-    const value = Number(els.targetInput.value);
-    if (!Number.isFinite(value)) {
-      return;
-    }
-    const cmd = motorCommand(`TARGET ${els.targetInput.value}`);
+    if (a.mode === 'VELOCITY') { clampTargetToDeviceLimit(id, false); }
+    const value = Number(u.targetInput.value);
+    if (!Number.isFinite(value)) { return; }
+    const cmd = motorCommand(id, `TARGET ${u.targetInput.value}`);
     const invoke = () => {
-      state.lastTargetSendAt = Date.now();
+      a.lastTargetSendAt = Date.now();
       sendCommand(cmd, { quiet: true, retries: 1, timeoutMs: 300, kind: 'TARGET' });
     };
     if (final) {
-      clearTimeout(state.targetSendTimer);
-      state.targetSendTimer = 0;
+      clearTimeout(a.targetSendTimer);
+      a.targetSendTimer = 0;
       invoke();
       return;
     }
     const now = Date.now();
-    const gap = 60 - (now - state.lastTargetSendAt);
+    const gap = 60 - (now - a.lastTargetSendAt);
     if (gap <= 0) {
-      clearTimeout(state.targetSendTimer);
-      state.targetSendTimer = 0;
+      clearTimeout(a.targetSendTimer);
+      a.targetSendTimer = 0;
       invoke();
-    } else if (!state.targetSendTimer) {
-      state.targetSendTimer = setTimeout(() => {
-        state.targetSendTimer = 0;
+    } else if (!a.targetSendTimer) {
+      a.targetSendTimer = setTimeout(() => {
+        a.targetSendTimer = 0;
         invoke();
       }, gap);
     }
   }
 
-  /* 发送速度环 PID；校验不通过时拒绝发送并提示。 */
-  function sendVelocityPid(quiet = false) {
-    const kp = readValidated('velKp');
-    const ki = readValidated('velKi');
-    const kd = readValidated('velKd');
+  function sendVelocityPid(id, quiet = false) {
+    const kp = readValidated(id, 'velKp');
+    const ki = readValidated(id, 'velKi');
+    const kd = readValidated(id, 'velKd');
     if (kp === null || ki === null || kd === null) {
-      setActionStatus('速度环 PID 超出范围或非法，未发送', true);
+      setActionStatus(`M${id} 速度环 PID 超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`PID VEL ${kp} ${ki} ${kd}`), {
-      quiet, kind: 'PID', requested: state.selectedMotor,
-    });
+    return sendCommand(motorCommand(id, `PID VEL ${kp} ${ki} ${kd}`), { quiet, kind: 'PID' });
   }
 
-  /* 发送位置环 PID。 */
-  function sendAnglePid(quiet = false) {
-    const kp = readValidated('angKp');
-    const ki = readValidated('angKi');
-    const kd = readValidated('angKd');
+  function sendAnglePid(id, quiet = false) {
+    const kp = readValidated(id, 'angKp');
+    const ki = readValidated(id, 'angKi');
+    const kd = readValidated(id, 'angKd');
     if (kp === null || ki === null || kd === null) {
-      setActionStatus('位置环 PID 超出范围或非法，未发送', true);
+      setActionStatus(`M${id} 位置环 PID 超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`PID ANG ${kp} ${ki} ${kd}`), {
-      quiet, kind: 'PID', requested: state.selectedMotor,
-    });
+    return sendCommand(motorCommand(id, `PID ANG ${kp} ${ki} ${kd}`), { quiet, kind: 'PID' });
   }
 
-  /* 发送电压限幅与速度限幅。 */
-  function sendLimits(quiet = false) {
-    const volt = readValidated('voltLimit');
-    const vel = readValidated('velLimit');
+  function sendLimits(id, quiet = false) {
+    const volt = readValidated(id, 'voltLimit');
+    const vel = readValidated(id, 'velLimit');
     if (volt === null || vel === null) {
-      setActionStatus('限幅超出范围或非法，未发送', true);
+      setActionStatus(`M${id} 限幅超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`LIMIT ${volt} ${vel}`), {
-      quiet,
-      kind: 'LIMITS',
+    return sendCommand(motorCommand(id, `LIMIT ${volt} ${vel}`), {
+      quiet, kind: 'LIMITS',
       onOk: () => {
-        state.device.velocityLimitRpm = Math.max(1, Math.min(3000, vel));
-        applyDeviceLimitsToUi(false);
+        state.axes[id].velocityLimitRpm = Math.max(1, Math.min(3000, vel));
+        applyDeviceLimitsToUi(id, false);
       },
     });
   }
 
-  /* 发送轨迹加速度。 */
-  function sendAcceleration(quiet = false) {
-    const accel = readValidated('accelInput');
+  function sendAcceleration(id, quiet = false) {
+    const accel = readValidated(id, 'accelInput');
     if (accel === null) {
-      setActionStatus('加速度超出范围或非法，未发送', true);
+      setActionStatus(`M${id} 加速度超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`ACCEL ${accel}`), { quiet, kind: 'ACCEL' });
+    return sendCommand(motorCommand(id, `ACCEL ${accel}`), { quiet, kind: 'ACCEL' });
   }
 
-  /* 发送速度环电压斜坡。 */
-  function sendRamp(quiet = false) {
-    const ramp = readValidated('rampInput');
+  function sendRamp(id, quiet = false) {
+    const ramp = readValidated(id, 'rampInput');
     if (ramp === null) {
-      setActionStatus('电压斜坡超出范围或非法，未发送', true);
+      setActionStatus(`M${id} 电压斜坡超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`RAMP ${ramp}`), { quiet, kind: 'RAMP' });
+    return sendCommand(motorCommand(id, `RAMP ${ramp}`), { quiet, kind: 'RAMP' });
   }
 
-  /* 发送速度低通时间常数。 */
-  function sendLpf(quiet = false) {
-    const lpf = readValidated('lpfTc');
+  function sendLpf(id, quiet = false) {
+    const lpf = readValidated(id, 'lpfTc');
     if (lpf === null) {
-      setActionStatus('LPF 时间常数超出范围或非法，未发送', true);
+      setActionStatus(`M${id} LPF 时间常数超出范围或非法，未发送`, true);
       return false;
     }
-    return sendCommand(motorCommand(`LPF ${lpf}`), { quiet, kind: 'LPF' });
+    return sendCommand(motorCommand(id, `LPF ${lpf}`), { quiet, kind: 'LPF' });
   }
 
-  /* 请求使能：满足对齐、反馈、磁状态与模式条件后发送 ENABLE 并显示 pending。 */
-  function requestEnable() {
-    const a = state.axis;
-    if (!state.connected || a.pending) {
-      return;
-    }
-    if (!isReady()) {
-      setNotice('尚未取得有效的 FOC、磁状态和反馈，不能使能。', 'fault');
+  function requestEnable(id) {
+    const a = state.axes[id];
+    const u = axisUi[id];
+    if (!state.connected || a.pending) { return; }
+    if (!isAxisReady(id)) {
+      setNotice(`M${id} 尚未取得有效的 FOC、磁状态和反馈，不能使能。`, 'fault');
       updateControlAvailability();
       return;
     }
     if (a.selectedMode !== a.mode) {
-      setNotice('模式尚未生效，请先点击“设置模式与目标”确认模式。', 'fault');
+      setNotice(`M${id} 模式尚未生效，请先点击“设置模式与目标”确认模式。`, 'fault');
       return;
     }
     a.pending = true;
     a.pendingDesired = true;
     clearTimeout(a.pendingTimer);
     a.pendingTimer = setTimeout(() => {
-      if (a.pending) {
-        a.pending = false;
-        updateControlAvailability();
-      }
+      if (a.pending) { a.pending = false; updateControlAvailability(); }
     }, 1800);
     updateControlAvailability();
-    setNotice('已发送使能请求，等待状态确认；请保持低速和安全限幅。', 'info');
-    sendCommand(motorCommand('ENABLE'), {
+    setNotice(`M${id} 已发送使能请求，等待状态确认；请保持低速和安全限幅。`, 'info');
+    sendCommand(motorCommand(id, 'ENABLE'), {
       kind: 'ENABLE',
       onOk: () => {
         if (a.pendingDesired) {
@@ -2148,23 +2289,17 @@
     });
   }
 
-  /* 请求停机/关闭输出：即使反馈瞬时无效也保持可点击。 */
-  function requestStop(commandText, kind = 'STOP') {
-    const a = state.axis;
-    if (!state.connected || a.pending) {
-      return;
-    }
+  function requestStop(id, commandText, kind = 'STOP') {
+    const a = state.axes[id];
+    if (!state.connected || a.pending) { return; }
     a.pending = true;
     a.pendingDesired = false;
     clearTimeout(a.pendingTimer);
     a.pendingTimer = setTimeout(() => {
-      if (a.pending) {
-        a.pending = false;
-        updateControlAvailability();
-      }
+      if (a.pending) { a.pending = false; updateControlAvailability(); }
     }, 1800);
     updateControlAvailability();
-    sendCommand(motorCommand(commandText), {
+    sendCommand(motorCommand(id, commandText), {
       kind,
       onOk: () => {
         a.pending = false;
@@ -2181,115 +2316,160 @@
     });
   }
 
-  /* 全部停止：依次向所有已配置电机发送 STOP，并同步当前电机的待确认状态。 */
   function requestStopAll() {
-    if (!state.connected) {
-      return;
-    }
-    const a = state.axis;
-    a.pending = true;
-    a.pendingDesired = false;
-    clearTimeout(a.pendingTimer);
-    a.pendingTimer = setTimeout(() => {
-      if (a.pending) {
-        a.pending = false;
-        updateControlAvailability();
-      }
-    }, 1800);
-    updateControlAvailability();
-    for (let motorId = 1; motorId <= MOTOR_COUNT; motorId += 1) {
-      const isSelected = motorId === state.selectedMotor;
+    if (!state.connected) { return; }
+    MOTOR_IDS.forEach((id) => {
+      const a = state.axes[id];
+      a.pending = true;
+      a.pendingDesired = false;
+      clearTimeout(a.pendingTimer);
+      a.pendingTimer = setTimeout(() => {
+        if (a.pending) { a.pending = false; updateControlAvailability(); }
+      }, 1800);
       const finish = () => {
-        if (isSelected) {
-          a.pending = false;
-          clearTimeout(a.pendingTimer);
-          a.pendingTimer = null;
-          updateControlAvailability();
-        }
+        a.pending = false;
+        clearTimeout(a.pendingTimer);
+        a.pendingTimer = null;
+        updateControlAvailability();
       };
-      sendCommand(`M${motorId} STOP`, {
-        kind: 'STOP',
-        requested: motorId,
-        onOk: finish,
-        onErr: finish,
-      });
-    }
+      sendCommand(`M${id} STOP`, { kind: 'STOP', onOk: finish, onErr: finish });
+    });
+    updateControlAvailability();
   }
 
-  /* 根据模式同步目标输入框、滑块范围、圆盘与显示提示。 */
-  function syncTargetControls(mode, value) {
+  function syncTargetControls(id, mode, value) {
+    const u = axisUi[id];
+    const a = state.axes[id];
     const isPosition = mode === 'POSITION';
-    const maxVel = deviceVelocityLimit();
+    const maxVel = deviceVelocityLimit(id);
     let numeric = Number.isFinite(Number(value)) ? Number(value) : (isPosition ? 0 : 10);
-    if (!isPosition && state.device.velocityLimitRpm !== null) {
+    if (!isPosition && a.velocityLimitRpm !== null) {
       numeric = Math.max(-maxVel, Math.min(maxVel, numeric));
     }
-    els.targetInput.value = String(numeric);
-    els.targetInput.step = isPosition ? '0.1' : '1';
-    els.targetInput.min = isPosition ? '' : String(-maxVel);
-    els.targetInput.max = isPosition ? '' : String(maxVel);
-    els.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
-    els.targetSlider.max = isPosition ? '6.28' : String(maxVel);
-    els.targetSlider.step = isPosition ? '0.01' : '1';
-    els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
-      Math.min(Number(els.targetSlider.max), numeric)));
-    refreshTargetHint();
+    u.targetInput.value = String(numeric);
+    u.targetInput.step = isPosition ? '0.1' : '1';
+    u.targetInput.min = isPosition ? '' : String(-maxVel);
+    u.targetInput.max = isPosition ? '' : String(maxVel);
+    u.targetSlider.min = isPosition ? '-6.28' : String(-maxVel);
+    u.targetSlider.max = isPosition ? '6.28' : String(maxVel);
+    u.targetSlider.step = isPosition ? '0.01' : '1';
+    u.targetSlider.value = String(Math.max(Number(u.targetSlider.min),
+      Math.min(Number(u.targetSlider.max), numeric)));
+    refreshTargetHint(id);
     updateControlAvailability();
   }
 
-  /* 按固定节拍刷新图表，避免每条遥测都重绘。 */
-  setInterval(() => {
-    renderAll();
-    tableTick += 1;
-    if (tableTick % 10 === 0) {
-      updateTable(els.velTableBody, 'vel', 'velTgt');
-      updateTable(els.posTableBody, 'ang', 'posTgt');
-      updateStatistics();
-    }
-  }, 50);
-
-  /** 生成带当前电机前缀的命令文本。 */
-  function motorCommand(text) {
-    return `M${state.selectedMotor} ${text}`;
+  function motorCommand(id, text) {
+    return `M${id} ${text}`;
   }
 
-  /** 清空当前电机的遥测样本、悬停状态和卡片显示。 */
-  function resetMotorView() {
+  function resetAxisView(id) {
+    const u = axisUi[id];
+    const a = state.axes[id];
     state.hover.vel = -1;
     state.hover.pos = -1;
-    state.lastSample = null;
-    state.axis = {
-      enabled: false, pending: false, pendingDesired: false, pendingTimer: null,
-      feedbackValid: false, focOk: false, sensorPresent: false, magnetStatus: 255,
-      mode: 'VELOCITY', selectedMode: 'VELOCITY',
-    };
-    els.tileState.textContent = '-';
-    els.tileMode.textContent = '-';
-    els.tileAngle.textContent = '-';
-    els.tileAngleDeg.textContent = '-';
-    els.tileVel.textContent = '-';
-    els.tileTarget.textContent = '-';
-    els.tileUq.textContent = '-';
-    els.tileUd.textContent = '-';
-    els.tileEn.textContent = '-';
-    els.tileFb.textContent = '-';
-    els.tileMag.textContent = '-';
-    els.tileStop.textContent = '-';
-    els.tileSp.textContent = '-';
-    els.tileCnt.textContent = '-';
-    els.tileErr.textContent = '-';
-    els.tileFault.textContent = '-';
-    els.tileAge.textContent = '-';
-    els.tileTerr.textContent = '-';
-    els.tileDir.textContent = '-';
-    els.protectionState.textContent = '保护状态：等待遥测';
-    els.protectionState.className = 'status-line';
-    els.connState.dataset.state = state.connected ? 'run' : 'offline';
-    updateControlAvailability();
-    renderAll();
+    u.tileState.textContent = '-';
+    u.tileMode.textContent = '-';
+    u.tileAngle.textContent = '-';
+    u.tileAngleDeg.textContent = '-';
+    u.tileVel.textContent = '-';
+    u.tileTarget.textContent = '-';
+    u.tileUq.textContent = '-';
+    u.tileUd.textContent = '-';
+    u.tileEn.textContent = '-';
+    u.tileFb.textContent = '-';
+    u.tileStop.textContent = '-';
+    u.tileDetails.textContent = '磁状态 - · 传感器 - · 采样 - · 读失败 - · 保护停机 - · 采样年龄 - ms · 跟踪误差 - rad · 方向 -';
+    u.modeSelect.value = a.mode;
+    syncTargetControls(id, a.mode, a.mode === 'POSITION' ? 0 : 10);
   }
 
-  /* 绑定按钮事件。 */
+  /* PTZ 协调命令：参数校验、发送、应答解析与状态更新。 */
+  function sendPtzMove() {
+    const pan = Number(els.ptzPanTarget.value);
+    const tilt = Number(els.ptzTiltTarget.value);
+    const velRaw = els.ptzVelocity.value === '' ? 0 : Number(els.ptzVelocity.value);
+    const accRaw = els.ptzAccel.value === '' ? 0 : Number(els.ptzAccel.value);
+    if (!Number.isFinite(pan) || !Number.isFinite(tilt)) {
+      setActionStatus('PTZ 目标角度非法，未发送', true);
+      return;
+    }
+    if (!Number.isFinite(velRaw) || !Number.isFinite(accRaw) || velRaw < 0 || accRaw < 0) {
+      setActionStatus('PTZ 速度/加速度必须为非负数，未发送', true);
+      return;
+    }
+    let cmd = `PTZ MOVE ${pan} ${tilt}`;
+    if (velRaw > 0 || accRaw > 0) { cmd += ` ${velRaw} ${accRaw}`; }
+    sendCommand(cmd, {
+      kind: 'PTZ_MOVE',
+      onOk: (line) => {
+        state.ptz.note = '协调运动已受理';
+        parsePtzLine(line);
+        setNotice('PTZ 协调运动已启动：M1=pan、M2=tilt 将按公共时长同时到达。', 'info');
+      },
+      onErr: (line) => {
+        state.ptz.note = line;
+        updatePtzUi();
+      },
+    });
+  }
+
+  function sendPtzVel() {
+    const pan = Number(els.ptzPanRpm.value);
+    const tilt = Number(els.ptzTiltRpm.value);
+    if (!Number.isFinite(pan) || !Number.isFinite(tilt)) {
+      setActionStatus('PTZ 速度参数非法，未发送', true);
+      return;
+    }
+    sendCommand(`PTZ VEL ${pan} ${tilt}`, {
+      kind: 'PTZ_VEL',
+      onOk: (line) => { state.ptz.note = '双轴速度命令已受理'; parsePtzLine(line); },
+      onErr: (line) => { state.ptz.note = line; updatePtzUi(); },
+    });
+  }
+
+  function sendPtzStop() {
+    sendCommand('PTZ STOP', {
+      kind: 'PTZ_STOP',
+      onOk: () => {
+        state.ptz.state = 'idle';
+        state.ptz.note = '已停止并复位';
+        updatePtzUi();
+      },
+      onErr: (line) => { state.ptz.note = line; updatePtzUi(); },
+    });
+  }
+
+  function sendPtzGet() {
+    sendCommand('PTZ GET', { kind: 'PTZ_GET' });
+  }
+
+  function sendPtzHeartbeat() {
+    sendCommand('PTZ HEARTBEAT', { kind: 'PTZ_HEARTBEAT' });
+  }
+
+  function ptzUseCurrentTargets() {
+    const pan = state.axes[1].lastSample && state.axes[1].lastSample.ang;
+    const tilt = state.axes[2].lastSample && state.axes[2].lastSample.ang;
+    if (!Number.isFinite(pan) || !Number.isFinite(tilt)) {
+      setActionStatus('尚未取得两轴有效角度，无法填入目标', true);
+      return;
+    }
+    els.ptzPanTarget.value = Number(pan).toFixed(4);
+    els.ptzTiltTarget.value = Number(tilt).toFixed(4);
+    updatePtzDegreeHints();
+    setActionStatus(`已填入当前角度：pan=${Number(pan).toFixed(4)} rad, tilt=${Number(tilt).toFixed(4)} rad`, false);
+  }
+  function setupCanvases() {
+    [els.velCanvas, els.posCanvas].forEach((canvas) => {
+      canvas.style.height = '240px';
+    });
+    bindChartInteraction(els.velCanvas, els.velTooltip, velConfig);
+    bindChartInteraction(els.posCanvas, els.posTooltip, posConfig);
+    window.addEventListener('resize', () => renderAll());
+  }
+
+  /* 绑定所有全局、PTZ 与双轴独立控件事件。 */
   function bindButtons() {
     els.btnConnect.addEventListener('click', connect);
     els.btnDisconnect.addEventListener('click', disconnect);
@@ -2300,194 +2480,18 @@
       root.dataset.theme = isDark ? 'light' : 'dark';
       renderAll();
     });
-    els.motorSelect.addEventListener('change', (event) => {
-      state.selectedMotor = Number(event.target.value);
-      resetMotorView();
-      if (state.connected) {
-        sendCommand(motorCommand('GET'));
-      }
-    });
-
-    els.targetSlider.addEventListener('input', (event) => {
-      const value = event.target.value;
-      els.targetInput.value = Number(value).toFixed(2);
-      state.lastTargetEditAt = Date.now();
-      refreshTargetHint();
-      if (state.axis.enabled) {
-        sendLiveTarget(false);
-      } else {
-        scheduleStoppedTargetSync();
-      }
-    });
-    els.targetSlider.addEventListener('change', () => {
-      /* 松开滑块即下发最终目标；停机时按防抖同步 MODE。 */
-      if (state.connected) {
-        if (state.axis.enabled) {
-          sendLiveTarget(true);
-        } else {
-          scheduleStoppedTargetSync();
-        }
-      }
-    });
-    els.targetInput.addEventListener('input', () => {
-      const value = Number(els.targetInput.value);
-      state.lastTargetEditAt = Date.now();
-      if (!Number.isFinite(value)) {
-        refreshTargetHint();
-        return;
-      }
-      els.targetSlider.value = String(Math.max(Number(els.targetSlider.min),
-        Math.min(Number(els.targetSlider.max), value)));
-      if (els.modeSelect.value === 'VELOCITY' && clampTargetToDeviceLimit(false)) {
-        /* 夹紧函数已刷新提示与圆盘。 */
-      } else {
-        refreshTargetHint();
-      }
-      if (state.axis.enabled) {
-        sendLiveTarget(false);
-      } else {
-        scheduleStoppedTargetSync();
-      }
-    });
-    if (els.posDegSlider) {
-      els.posDegSlider.addEventListener('input', () => {
-        if (els.modeSelect.value !== 'POSITION') {
-          return;
-        }
-        applyAbsolutePositionDeg(Number(els.posDegSlider.value), false);
-      });
-      els.posDegSlider.addEventListener('change', () => {
-        if (els.modeSelect.value !== 'POSITION') {
-          return;
-        }
-        applyAbsolutePositionDeg(Number(els.posDegSlider.value), true);
-      });
-    }
-    [[els.btnPos0, 0], [els.btnPos360, 360], [els.btnPosZeroMark, 0]].forEach(([button, targetDeg]) => {
-      if (!button) {
-        return;
-      }
-      button.addEventListener('click', () => {
-        if (els.modeSelect.value !== 'POSITION') {
-          return;
-        }
-        applyAbsolutePositionDeg(targetDeg, true);
-      });
-    });
-    els.btnTargetDown.addEventListener('click', () => {
-      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 10;
-      const value = Number(els.targetInput.value) - stepSize;
-      els.targetInput.value = value.toFixed(2);
-      state.lastTargetEditAt = Date.now();
-      els.targetInput.dispatchEvent(new Event('input'));
-    });
-    els.btnTargetUp.addEventListener('click', () => {
-      const stepSize = els.modeSelect.value === 'POSITION' ? 0.1 : 10;
-      const value = Number(els.targetInput.value) + stepSize;
-      els.targetInput.value = value.toFixed(2);
-      state.lastTargetEditAt = Date.now();
-      els.targetInput.dispatchEvent(new Event('input'));
-    });
-
-    document.querySelectorAll('button[data-preset-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const mode = btn.dataset.presetMode;
-        let target = btn.dataset.presetTarget;
-        if (mode === 'VELOCITY') {
-          const maxVel = deviceVelocityLimit();
-          const raw = Number(target);
-          const clamped = Math.max(-maxVel, Math.min(maxVel, raw));
-          if (clamped !== raw) {
-            setNotice(`预设目标已按设备速度限幅夹紧到 ${clamped} RPM。`, 'info');
-            target = String(clamped);
-          }
-        }
-        state.lastTargetEditAt = Date.now();
-        if (state.axis.enabled) {
-          /* 运行中只允许同模式修改目标，切换模式必须先停止。 */
-          if (mode !== state.axis.mode) {
-            setNotice('运行中不能切换模式，请先停止再选择新预设。', 'fault');
-            return;
-          }
-          els.targetInput.value = target;
-          refreshTargetHint();
-          sendLiveTarget(true);
-          return;
-        }
-        els.modeSelect.value = mode;
-        state.axis.selectedMode = mode;
-        syncTargetControls(mode, target);
-        sendCommand(motorCommand(`MODE ${mode} ${target}`), {
-          kind: 'MODE',
-          onErr: () => {
-            state.axis.selectedMode = state.axis.mode;
-            els.modeSelect.value = state.axis.mode;
-            syncTargetControls(state.axis.mode, state.axis.mode === 'POSITION' ? 0 : 10);
-          },
-        });
-      });
-    });
-
-    els.btnApplyMode.addEventListener('click', () => {
-      const mode = els.modeSelect.value;
-      state.lastTargetEditAt = Date.now();
-      if (mode === 'VELOCITY') {
-        clampTargetToDeviceLimit(true);
-      }
-      const target = Number(els.targetInput.value);
-      if (!Number.isFinite(target)) {
-        setActionStatus('目标数值非法，未发送', true);
-        return;
-      }
-      state.axis.selectedMode = mode;
-      sendCommand(motorCommand(`MODE ${mode} ${target}`), { kind: 'MODE' });
-    });
-    els.btnApplyTarget.addEventListener('click', () => {
-      state.lastTargetEditAt = Date.now();
-      if (state.axis.mode === 'VELOCITY') {
-        clampTargetToDeviceLimit(true);
-      }
-      const target = Number(els.targetInput.value);
-      if (!Number.isFinite(target)) {
-        setActionStatus('目标数值非法，未发送', true);
-        return;
-      }
-      sendCommand(motorCommand(`TARGET ${target}`), { kind: 'TARGET' });
-    });
-    els.btnEnable.addEventListener('click', requestEnable);
-    els.btnDisable.addEventListener('click', () => requestStop('DISABLE', 'STOP'));
-    els.btnStop.addEventListener('click', () => requestStop('STOP', 'STOP'));
-    els.btnStopAll.addEventListener('click', () => requestStopAll());
-    els.btnAlign.addEventListener('click', () => {
-      sendCommand(motorCommand('ALIGN'), {
-        kind: 'ALIGN',
-        onOk: () => setNotice('已发送重新对齐请求，对齐期间保持输出关闭。', 'info'),
-      });
-    });
-    els.btnGet.addEventListener('click', () => sendCommand(motorCommand('GET')));
+    els.btnStopAll.addEventListener('click', requestStopAll);
     els.btnStats.addEventListener('click', () => sendCommand('STATS'));
 
-    els.btnSetVelPid.addEventListener('click', () => sendVelocityPid(false));
-    els.btnSetAngPid.addEventListener('click', () => sendAnglePid(false));
-    els.btnSetLimit.addEventListener('click', () => sendLimits(false));
-    els.btnSetAccel.addEventListener('click', () => sendAcceleration(false));
-    els.btnSetRamp.addEventListener('click', () => sendRamp(false));
-    els.btnSetLpf.addEventListener('click', () => sendLpf(false));
-    els.btnSetMotor.addEventListener('click', () => {
-      const polePairs = readNumberInRange('polePairs', 1, 64);
-      const supply = readNumberInRange('supplyV', 3, 60);
-      if (polePairs === null || supply === null) {
-        setActionStatus('电机参数超出范围或非法，未发送', true);
-        return;
-      }
-      sendCommand(motorCommand(`MOTOR ${polePairs} ${supply}`), {
-        kind: 'MOTOR',
-        onOk: () => {
-          state.device.supplyVoltageV = supply;
-          applyDeviceLimitsToUi(false);
-        },
-      });
-    });
+    els.ptzPanTarget.addEventListener('input', updatePtzDegreeHints);
+    els.ptzTiltTarget.addEventListener('input', updatePtzDegreeHints);
+    els.btnPtzMove.addEventListener('click', sendPtzMove);
+    els.btnPtzVel.addEventListener('click', sendPtzVel);
+    els.btnPtzStop.addEventListener('click', sendPtzStop);
+    els.btnPtzHeartbeat.addEventListener('click', sendPtzHeartbeat);
+    els.btnPtzGet.addEventListener('click', sendPtzGet);
+    els.btnPtzUseCurrent.addEventListener('click', ptzUseCurrentTargets);
+
     els.btnSetTelem.addEventListener('click', () => {
       const hz = readNumberInRange('telemHz', 1, 100);
       if (hz === null) {
@@ -2496,11 +2500,11 @@
       }
       sendCommand(`TELEM ${hz}`, { kind: 'TELEM' });
     });
-    document.getElementById('btnClearLog').addEventListener('click', () => {
+    els.btnClearLog.addEventListener('click', () => {
       els.logBox.replaceChildren();
       state.logLines = [];
     });
-    document.getElementById('btnExportLog').addEventListener('click', () => {
+    els.btnExportLog.addEventListener('click', () => {
       const blob = new Blob([state.logLines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -2510,124 +2514,279 @@
       URL.revokeObjectURL(url);
     });
 
-    /* 运行中直接调节 PID、滤波与斜坡：输入后约 100 ms 防抖自动下发。 */
-    ['velKp', 'velKi', 'velKd'].forEach((id) => {
-      document.getElementById(id).addEventListener('input', () => {
-        if (!state.connected) {
-          return;
-        }
-        if (['velKp', 'velKi', 'velKd'].some((key) => readValidated(key) === null)) {
-          setActionStatus('速度环 PID 超出范围或非法，未发送', true);
-          return;
-        }
-        scheduleDebounced('velPid', () => sendVelocityPid(true), 100);
-      });
-    });
-    ['angKp', 'angKi', 'angKd'].forEach((id) => {
-      document.getElementById(id).addEventListener('input', () => {
-        if (!state.connected) {
-          return;
-        }
-        if (['angKp', 'angKi', 'angKd'].some((key) => readValidated(key) === null)) {
-          setActionStatus('位置环 PID 超出范围或非法，未发送', true);
-          return;
-        }
-        scheduleDebounced('angPid', () => sendAnglePid(true), 100);
-      });
-    });
-    ['rampInput', 'lpfTc'].forEach((id) => {
-      document.getElementById(id).addEventListener('input', () => {
-        if (!state.connected) {
-          return;
-        }
-        if (id === 'rampInput') {
-          if (readValidated(id) === null) {
-            setActionStatus('电压斜坡超出范围或非法，未发送', true);
-            return;
-          }
-          scheduleDebounced('ramp', () => sendRamp(true), 100);
-        } else {
-          if (readValidated(id) === null) {
-            setActionStatus('LPF 时间常数超出范围或非法，未发送', true);
-            return;
-          }
-          scheduleDebounced('lpf', () => sendLpf(true), 100);
-        }
-      });
-    });
-    ['voltLimit', 'velLimit'].forEach((id) => {
-      document.getElementById(id).addEventListener('input', () => {
-        if (!state.connected) {
-          return;
-        }
-        if (readValidated('voltLimit') === null || readValidated('velLimit') === null) {
-          setActionStatus('限幅超出范围或非法，未发送', true);
-          return;
-        }
-        scheduleDebounced('limits', () => sendLimits(true), 55);
-      });
-    });
-    document.getElementById('accelInput').addEventListener('input', () => {
-      if (!state.connected) {
-        return;
-      }
-      if (readValidated('accelInput') === null) {
-        setActionStatus('加速度超出范围或非法，未发送', true);
-        return;
-      }
-      scheduleDebounced('accel', () => sendAcceleration(true), 55);
-    });
+    MOTOR_IDS.forEach((id) => {
+      const u = axisUi[id];
+      const a = state.axes[id];
 
-    els.modeSelect.addEventListener('change', (event) => {
-      /* 仅在停机状态允许切换模式；切换后同步控件并立即向固件配置新模式。 */
-      if (state.axis.enabled) {
-        return;
-      }
-      const mode = event.target.value;
-      const target = mode === 'POSITION' ? 0 : 10;
-      state.axis.selectedMode = mode;
-      syncTargetControls(mode, target);
-      if (state.connected) {
-        sendCommand(motorCommand(`MODE ${mode} ${target}`), {
-          kind: 'MODE',
-          onErr: () => {
-            state.axis.selectedMode = state.axis.mode;
-            els.modeSelect.value = state.axis.mode;
-            syncTargetControls(state.axis.mode, state.axis.mode === 'POSITION' ? 0 : 10);
-          },
+      u.targetSlider.addEventListener('input', (event) => {
+        const value = event.target.value;
+        u.targetInput.value = Number(value).toFixed(2);
+        a.lastTargetEditAt = Date.now();
+        refreshTargetHint(id);
+        if (a.enabled) { sendLiveTarget(id, false); } else { scheduleStoppedTargetSync(id); }
+      });
+      u.targetSlider.addEventListener('change', () => {
+        if (state.connected) {
+          if (a.enabled) { sendLiveTarget(id, true); } else { scheduleStoppedTargetSync(id); }
+        }
+      });
+      u.targetInput.addEventListener('input', () => {
+        const value = Number(u.targetInput.value);
+        a.lastTargetEditAt = Date.now();
+        if (!Number.isFinite(value)) {
+          refreshTargetHint(id);
+          return;
+        }
+        u.targetSlider.value = String(Math.max(Number(u.targetSlider.min),
+          Math.min(Number(u.targetSlider.max), value)));
+        if (u.modeSelect.value === 'VELOCITY' && clampTargetToDeviceLimit(id, false)) {
+          /* 夹紧函数已刷新提示与圆盘。 */
+        } else {
+          refreshTargetHint(id);
+        }
+        if (a.enabled) { sendLiveTarget(id, false); } else { scheduleStoppedTargetSync(id); }
+      });
+      if (u.posDegSlider) {
+        u.posDegSlider.addEventListener('input', () => {
+          if (u.modeSelect.value !== 'POSITION') { return; }
+          applyAbsolutePositionDeg(id, Number(u.posDegSlider.value), false);
+        });
+        u.posDegSlider.addEventListener('change', () => {
+          if (u.modeSelect.value !== 'POSITION') { return; }
+          applyAbsolutePositionDeg(id, Number(u.posDegSlider.value), true);
         });
       }
-    });
-  }
+      [[u.btnPos0, 0], [u.btnPos360, 360], [u.btnPosZeroMark, 0]].forEach(([button, targetDeg]) => {
+        if (!button) { return; }
+        button.addEventListener('click', () => {
+          if (u.modeSelect.value !== 'POSITION') { return; }
+          applyAbsolutePositionDeg(id, targetDeg, true);
+        });
+      });
+      u.btnTargetDown.addEventListener('click', () => {
+        const stepSize = u.modeSelect.value === 'POSITION' ? 0.1 : 10;
+        const value = Number(u.targetInput.value) - stepSize;
+        u.targetInput.value = value.toFixed(2);
+        a.lastTargetEditAt = Date.now();
+        u.targetInput.dispatchEvent(new Event('input'));
+      });
+      u.btnTargetUp.addEventListener('click', () => {
+        const stepSize = u.modeSelect.value === 'POSITION' ? 0.1 : 10;
+        const value = Number(u.targetInput.value) + stepSize;
+        u.targetInput.value = value.toFixed(2);
+        a.lastTargetEditAt = Date.now();
+        u.targetInput.dispatchEvent(new Event('input'));
+      });
 
-  /* 初始化画布高度并监听尺寸变化。 */
-  function setupCanvases() {
-    [els.velCanvas, els.posCanvas].forEach((canvas) => {
-      canvas.style.height = '220px';
-    });
-    bindChartInteraction(els.velCanvas, els.velTooltip, velConfig);
-    bindChartInteraction(els.posCanvas, els.posTooltip, posConfig);
-    window.addEventListener('resize', () => renderAll());
-  }
+      u.presets.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.dataset.presetMode;
+          let target = btn.dataset.presetTarget;
+          if (mode === 'VELOCITY') {
+            const maxVel = deviceVelocityLimit(id);
+            const raw = Number(target);
+            const clamped = Math.max(-maxVel, Math.min(maxVel, raw));
+            if (clamped !== raw) {
+              setNotice(`M${id} 预设目标已按设备速度限幅夹紧到 ${clamped} RPM。`, 'info');
+              target = String(clamped);
+            }
+          }
+          a.lastTargetEditAt = Date.now();
+          if (a.enabled) {
+            if (mode !== a.mode) {
+              setNotice(`M${id} 运行中不能切换模式，请先停止再选择新预设。`, 'fault');
+              return;
+            }
+            u.targetInput.value = target;
+            refreshTargetHint(id);
+            sendLiveTarget(id, true);
+            return;
+          }
+          u.modeSelect.value = mode;
+          a.selectedMode = mode;
+          syncTargetControls(id, mode, target);
+          sendCommand(motorCommand(id, `MODE ${mode} ${target}`), {
+            kind: 'MODE',
+            onErr: () => {
+              a.selectedMode = a.mode;
+              u.modeSelect.value = a.mode;
+              syncTargetControls(id, a.mode, a.mode === 'POSITION' ? 0 : 10);
+            },
+          });
+        });
+      });
 
-  /* 每 100 ms 检查遥测新鲜度：超过 550 ms 未更新则作废反馈并提示。 */
-  setInterval(() => {
-    if (!state.connected) {
-      return;
-    }
-    if (state.lastTelemetryAt === 0 || (Date.now() - state.lastTelemetryAt) > 550) {
-      if (state.axis.feedbackValid || state.lastSample) {
-        state.axis.feedbackValid = false;
-        if (els.tileFb) {
-          els.tileFb.textContent = '无效';
+      u.btnApplyMode.addEventListener('click', () => {
+        const mode = u.modeSelect.value;
+        a.lastTargetEditAt = Date.now();
+        if (mode === 'VELOCITY') { clampTargetToDeviceLimit(id, true); }
+        const target = Number(u.targetInput.value);
+        if (!Number.isFinite(target)) {
+          setActionStatus(`M${id} 目标数值非法，未发送`, true);
+          return;
         }
-        updateControlAvailability();
+        a.selectedMode = mode;
+        sendCommand(motorCommand(id, `MODE ${mode} ${target}`), { kind: 'MODE' });
+      });
+      u.btnApplyTarget.addEventListener('click', () => {
+        a.lastTargetEditAt = Date.now();
+        if (a.mode === 'VELOCITY') { clampTargetToDeviceLimit(id, true); }
+        const target = Number(u.targetInput.value);
+        if (!Number.isFinite(target)) {
+          setActionStatus(`M${id} 目标数值非法，未发送`, true);
+          return;
+        }
+        sendCommand(motorCommand(id, `TARGET ${target}`), { kind: 'TARGET' });
+      });
+
+      u.btnEnable.addEventListener('click', () => requestEnable(id));
+      u.btnDisable.addEventListener('click', () => requestStop(id, 'DISABLE', 'STOP'));
+      u.btnStop.addEventListener('click', () => requestStop(id, 'STOP', 'STOP'));
+      u.btnAlign.addEventListener('click', () => {
+        sendCommand(motorCommand(id, 'ALIGN'), {
+          kind: 'ALIGN',
+          onOk: () => setNotice(`M${id} 已发送重新对齐请求，对齐期间保持输出关闭。`, 'info'),
+        });
+      });
+      u.btnGet.addEventListener('click', () => sendCommand(motorCommand(id, 'GET')));
+
+      u.btnSetVelPid.addEventListener('click', () => sendVelocityPid(id, false));
+      u.btnSetAngPid.addEventListener('click', () => sendAnglePid(id, false));
+      u.btnSetLimit.addEventListener('click', () => sendLimits(id, false));
+      u.btnSetAccel.addEventListener('click', () => sendAcceleration(id, false));
+      u.btnSetRamp.addEventListener('click', () => sendRamp(id, false));
+      u.btnSetLpf.addEventListener('click', () => sendLpf(id, false));
+      u.btnSetMotor.addEventListener('click', () => {
+        const polePairs = readNumberInRange(`m${id}PolePairs`, 1, 64);
+        const supply = readNumberInRange(`m${id}SupplyV`, 3, 60);
+        if (polePairs === null || supply === null) {
+          setActionStatus(`M${id} 电机参数超出范围或非法，未发送`, true);
+          return;
+        }
+        sendCommand(motorCommand(id, `MOTOR ${polePairs} ${supply}`), {
+          kind: 'MOTOR',
+          onOk: () => {
+            state.axes[id].supplyVoltageV = supply;
+            applyDeviceLimitsToUi(id, false);
+          },
+        });
+      });
+
+      ['velKp', 'velKi', 'velKd'].forEach((key) => {
+        axisField(id, key).addEventListener('input', () => {
+          if (!state.connected) { return; }
+          if (['velKp', 'velKi', 'velKd'].some((k) => readValidated(id, k) === null)) {
+            setActionStatus(`M${id} 速度环 PID 超出范围或非法，未发送`, true);
+            return;
+          }
+          scheduleDebounced(`velPid-${id}`, () => sendVelocityPid(id, true), 100);
+        });
+      });
+      ['angKp', 'angKi', 'angKd'].forEach((key) => {
+        axisField(id, key).addEventListener('input', () => {
+          if (!state.connected) { return; }
+          if (['angKp', 'angKi', 'angKd'].some((k) => readValidated(id, k) === null)) {
+            setActionStatus(`M${id} 位置环 PID 超出范围或非法，未发送`, true);
+            return;
+          }
+          scheduleDebounced(`angPid-${id}`, () => sendAnglePid(id, true), 100);
+        });
+      });
+      ['rampInput', 'lpfTc'].forEach((key) => {
+        axisField(id, key).addEventListener('input', () => {
+          if (!state.connected) { return; }
+          if (readValidated(id, key) === null) {
+            setActionStatus(`M${id} ${key === 'rampInput' ? '电压斜坡' : 'LPF 时间常数'}超出范围或非法，未发送`, true);
+            return;
+          }
+          if (key === 'rampInput') {
+            scheduleDebounced(`ramp-${id}`, () => sendRamp(id, true), 100);
+          } else {
+            scheduleDebounced(`lpf-${id}`, () => sendLpf(id, true), 100);
+          }
+        });
+      });
+      ['voltLimit', 'velLimit'].forEach((key) => {
+        axisField(id, key).addEventListener('input', () => {
+          if (!state.connected) { return; }
+          if (readValidated(id, 'voltLimit') === null || readValidated(id, 'velLimit') === null) {
+            setActionStatus(`M${id} 限幅超出范围或非法，未发送`, true);
+            return;
+          }
+          scheduleDebounced(`limits-${id}`, () => sendLimits(id, true), 55);
+        });
+      });
+      axisField(id, 'accelInput').addEventListener('input', () => {
+        if (!state.connected) { return; }
+        if (readValidated(id, 'accelInput') === null) {
+          setActionStatus(`M${id} 加速度超出范围或非法，未发送`, true);
+          return;
+        }
+        scheduleDebounced(`accel-${id}`, () => sendAcceleration(id, true), 55);
+      });
+
+      u.modeSelect.addEventListener('change', (event) => {
+        if (a.enabled) { return; }
+        const mode = event.target.value;
+        const target = mode === 'POSITION' ? 0 : 10;
+        a.selectedMode = mode;
+        syncTargetControls(id, mode, target);
+        if (state.connected) {
+          sendCommand(motorCommand(id, `MODE ${mode} ${target}`), {
+            kind: 'MODE',
+            onErr: () => {
+              a.selectedMode = a.mode;
+              u.modeSelect.value = a.mode;
+              syncTargetControls(id, a.mode, a.mode === 'POSITION' ? 0 : 10);
+            },
+          });
+        }
+      });
+    });
+  }
+
+  /* 每 50 ms 刷新图表，约每 500 ms 刷新双轴数据表与统计。 */
+  let tableTick = 0;
+  setInterval(() => {
+    renderAll();
+    tableTick += 1;
+    if (tableTick % 10 === 0) {
+      updateTable(els.velTableBody, 'vel', 'velTgt');
+      updateTable(els.posTableBody, 'ang', 'posTgt');
+      updateStatistics();
+    }
+  }, 50);
+
+  /* 每 100 ms 检查各轴遥测新鲜度：任一轴超过 550 ms 未更新则作废该轴反馈。 */
+  setInterval(() => {
+    if (!state.connected) { return; }
+    let stale = false;
+    MOTOR_IDS.forEach((id) => {
+      const a = state.axes[id];
+      if (a.lastTelemetryAt === 0 || (Date.now() - a.lastTelemetryAt) > 550) {
+        if (a.feedbackValid || a.lastSample) {
+          a.feedbackValid = false;
+          axisUi[id].tileFb.textContent = '无效';
+        }
+        stale = true;
       }
+    });
+    if (stale) {
       setNotice('USB 未在约 0.55 秒内收到遥测，反馈已作废；请勿依赖旧数据或发送使能，必要时断开重连。', 'fault');
+      updateControlAvailability();
     }
   }, 100);
 
-  /* 监听浏览器串口设备热拔出事件，触发与读循环一致的断连清理。 */
+  /* 周期刷新 PTZ 协调状态：PTZ GET 同时刷新固件两路心跳。 */
+  setInterval(() => {
+    if (!state.connected || state.closing) { return; }
+    const pendingPoll = Array.from(state.pendingCommands.values()).some((entry) => entry.kind === 'PTZ_POLL');
+    if (pendingPoll) { return; }
+    sendCommand('PTZ GET', {
+      quiet: true, retries: 0, timeoutMs: 650, kind: 'PTZ_POLL', okMatch: 'OK PTZ state=',
+    });
+  }, 800);
+
   if ('serial' in navigator) {
     navigator.serial.addEventListener('disconnect', () => {
       if (!state.closing) {
@@ -2638,8 +2797,12 @@
 
   setupCanvases();
   bindButtons();
-  bindPositionDial();
-  syncTargetControls(els.modeSelect.value, els.targetInput.value);
+  MOTOR_IDS.forEach((id) => {
+    bindPositionDial(id);
+    syncTargetControls(id, axisUi[id].modeSelect.value, axisUi[id].targetInput.value);
+  });
+  updatePtzDegreeHints();
+  updatePtzUi();
   updateControlAvailability();
   renderAll();
 })();
