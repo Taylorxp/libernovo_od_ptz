@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-25 BLE 网页默认显示全部设备并支持非 NUS 设备降级连接（Comet change: ble-web-scan-all-devices）
+
+- `tools/ble_debug.html`：扫描过滤默认选中「显示全部设备」（`acceptAllDevices: true`），OD-PTZ 名称 / 0xFEF5 服务 / NUS UUID 三个过滤选项保留且行为不变；`optionalServices` 在 NUS + 0xFEF5 基础上补充 `battery_service`、`device_information`、`generic_access` 常见标准服务。
+- 连接未提供 NUS Service 的设备时不再报「未找到 NUS Service」并断开：新增「仅 GATT 连接」降级状态（`state.gattOnly` + `enterGattOnlyMode()`），保持 GATT 连接、连接面板显示设备名与「未订阅（无 NUS）」、列出浏览器可访问的服务清单（含 optionalServices 限制说明），协议按钮（心跳/使能/会话/A6/A0/原始帧）经 `protocolReady()` 全部禁用，「断开」「重连上次设备」可用且重连仍进入降级状态；连接 OD-PTZ（含 NUS）时行为与现状一致。
+- 连接面板提示文案更新；`PAGE_VERSION` 提升为 `1.1.0`（页面自身版本，独立于固件 VERSION）。
+- 补充需求（2026-12-25，用户确认）：「扫描后显示设备列表可自主选择」按「沿用浏览器自带设备选择器」方案处理——Web Bluetooth 标准 API 下选择器即设备列表（页面内枚举设备只有实验性 `requestLEScan`，连接也必须经选择器确认），不做实验性扫描列表与本地 BLE 网关；连接面板提示文案已明确「设备选择器即设备列表，可在其中自由选择任意设备连接」。
+- 验证情况：Node 打桩测试（DOM + mock Web Bluetooth）26 项全部通过，覆盖默认 all 过滤、acceptAllDevices + optionalServices 参数、非 NUS 设备降级连接与断开/重连、OD-PTZ 正常连接与 0x86 心跳写入、协议自检 29/29、无蓝牙环境提示；两个内联脚本 `node --check` 通过；`git diff --check` 通过。尚未连接真实 OD-PTZ 与其它 BLE 设备做实机扫描/连接联调。
+
 ## 2026-12-24 修复无串口主机时上电自动对齐误触发 encoder_measurement_gap
 
 - 现象：物理按键复位或网页断开（USB 串口关闭触发设备重启）后设备冷启动，自动对齐未完成，双轴处于 `fault stop=encoder_measurement_gap`（`dir=1`、`fault_stops=0`，表明故障发生在对齐阶段），重新打开网页显示 FAULT。COM11 复现：`esptool --after hard_reset` 复位且串口无主机读取，8 s 后两路均为该故障；有主机持续读取时对齐正常。
