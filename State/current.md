@@ -1,5 +1,17 @@
 # 当前状态
 
+## 2026-12-24 两轴支架 BLE 线协议与运控实现（Comet change: two-axis-stand-firmware）
+
+- 新增 `docs/PTZ_STAND_BLE_2AXIS.md`：从参考包整理两电机硬件（M1=pan/axis0 符号取反、M2=tilt/axis1、无 roll 忽略并上报 0）的 BLE NUS 线协议与运控实现规范，覆盖 GATT UUID、帧格式与 CRC-8/MAXIM、`0x86/0x9A/0x81/0xA6/0xA0/0xA1/0xA7/0x85` 全部命令、伺服与轨迹参数、断连/超时保持策略及非目标。
+- 新增 `main/stand/stand_frame.h/.c`：零依赖纯协议编解码（组包/增量解帧/各命令解析与组包，接口按 ≤3 入参规范使用结构体）。
+- 新增 `main/stand/stand_motion.h/.c`：轴映射（axis0=-pan、axis1=+tilt、axis2 忽略）、A6 100 Hz 位置积分外环（死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3800 cdps；速度指令 `v = axis_sign × 2.5 × off`，即 offX>0 驱动 axis0 负向、offY>0 增大 axis1 正向/抬头）、A0 Hermite 关键帧轨迹（切线饱和 ±6000 cdps、续传排队、0xA1/0xA7）、1 s 会话看门狗（清会话与陈目标并保持姿态）、断连保持位置闭环并钉住当前实测目标、0x85 反馈组装（roll=0、mcuClock 341 ticks/ms）。
+- 新增 `docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`：iPhone 13 Pro + nRF Connect 连接与测试指南（扫描/连接/订阅 Notify/HEX 写入/日志导出、T1–T12 测试用例与全部测试帧及预期应答、记录表、本轮构建烧录记录、排查表）。
+- 新增 `main/ble/stand_ble.h/.c`：NimBLE NUS 服务（Write/Notify）、扩展广播实例 0（legacy PDU，flags+0xFEF5+名称 `OD-PTZ`，扫描响应携带 NUS UUID）、`nvs_flash_init()`、连接后请求 15~30 ms 连接参数、RX 环形缓冲、独立 `stand` 任务（5 ms 节拍、66 Hz 反馈、事件通知失败延迟重发）、栈高水位周期日志。
+- `main/app_main.c` 与 `main/CMakeLists.txt`：初始化并启动 stand 运控与 BLE 通道，注册新源文件、include 目录与依赖 `bt`、`nvs_flash`。
+- `main/foc/foc_motor.c`：`prv_apply_live_target()` 在线目标刷新日志由 INFO 降为 DEBUG，避免 100 Hz 刷新造成日志洪泛；控制逻辑不变。
+- 新增 `tools/stand_frame_test.c`：参考包全部抓包向量对拍（CRC、心跳、会话开关、A6 五种租约、AC/9B、A0 单轴/两轴/停止/确认/完成、0x85 布局、任意分片/损坏/敌对噪声解码）。
+- 验证情况：主机侧 `stand_frame_test` 全部通过；`idf.py build` 通过（`od_ptz.bin` 0x86060 字节），`idf.py -p COM11 flash` 哈希校验通过；COM11 上电日志显示 `stand ble started, device name OD-PTZ`、`ble synced, notify handle=18`、`NimBLE: GAP procedure initiated: extended advertise; instance=0`，无 NVS/广播报错；`STATS` 两个周期均为 `foc_hwm=2592 console_hwm=2124 heap=8610571 heap_min=8574204`，`stand task stack hwm=1428 bytes`。修复记录：GATT 服务注册（ble_svc_gap_init/ble_svc_gatt_init/count_cfg/add_svcs/device_name）已从 sync 回调移到 `nimble_port_freertos_init()` 之前，解决 nRF Connect 只能看到 Generic Access/Generic Attribute 的问题；sync 回调只做广播并打印 notify 句柄。遗留：COM11 当前两路电机均为 `fault stop=encoder_measurement_gap`（既有设备状态），`0x86 ready=0`，A6/A0 实际动作与 iPhone nRF Connect 联调按 `docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md` 在电机就绪后执行。
+
 ## 2026-12-24 新增统一版本号管理与固件版本输出获取
 
 - 新增根目录 `VERSION`（`1.0.0`）作为固件版本号唯一来源；`CMakeLists.txt` 配置阶段读取并校验语义化版本 `MAJOR.MINOR.PATCH`，设为 `PROJECT_VER` 并监听文件变化，同时用 `git rev-parse --short HEAD` 获取短提交号（不可用时 `unknown`）；`main/CMakeLists.txt` 注册 `firmware_version.c` 并注入版本编译宏。
