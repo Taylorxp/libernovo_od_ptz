@@ -14,6 +14,13 @@
 - 文档：`docs/PTZ_STAND_BLE_2AXIS.md` 补充 FOC 心跳续期与外部停机后重新使能说明。
 - 验证情况：主机侧 `tools/stand_frame_test.c` 全部通过；新增主机仿真（stub `foc_motor` 模拟 1.5 s 心跳超时）验证修复前 4 s 内停机、修复后 T8/T10/A6 持续运行且无心跳超时；实机 COM11 通过临时串口注入帧验证 T2/T3/T8/T10/A6（0x86 ready=1、轨迹 1 s/2 s 执行完成、外部 `M1 STOP` 后重新使能、A6 伺服越过 1.5 s 并在会话超时后保持姿态）；临时注入代码已移除，最终固件重新编译烧录 COM11 并完成上电对齐与串口使能/运动回归。
 
+## 2026-12-24 新增 BLE 网页调试台（Comet change: ble-debug-web-tool）
+
+- 新增 `tools/ble_debug.html`：单文件独立中文网页（内联 CSS/JS、无外部依赖，`PAGE_VERSION = '1.0.0'` 与 `VERSION` 同步），在桌面版 Chrome / Edge 中通过 Web Bluetooth（`navigator.bluetooth`，需 HTTPS 或 localhost）调试 OD-PTZ 两轴支架 BLE NUS 二进制协议；不修改 `tools/foc_debug.html`、固件与协议文档。
+- 页面结构：连接设备（默认 `namePrefix: OD-PTZ` 过滤，可选 `0xFEF5` 服务 / NUS UUID / 全部设备；获取 NUS Service `6E400001-…`、Write `…0002`、Notify `…0003` 并订阅；断开/重连与周期发送清理）、心跳与使能（`0x86` 手动/1 Hz 自动查询与 ready/延迟显示、`0x9A` 使能）、`0x85` 实时反馈（三轴实测/目标 cdeg 与 °、queueRemainingMs、statusFlags、mcuClock、上报频率、帧计数、静止就绪判据连续 20 帧）、`0x81` 会话开关与 700 ms keepalive / AC 目标（`0x9B` 回显解析）、`0xA6` 偏移流（租约位、offsetX/Y、observation 自动递增、单次与 15 Hz/2 Hz/自定义周期发送）、`0xA0` 关键帧轨迹（axis0/axis1、seq 自动递增、continuation、关键帧编辑、T8/T9/T10 预设、超过 9 帧自动分块续传、4 B 停止帧、`0xA1`/`0xA7` 应答展示）、原始 HEX 帧收发与 TX/RX 日志（时间戳/方向/HEX/解码摘要，自动滚动与清空）、离线协议自检。
+- 协议核心位于 `<script id="protocol-core">`（纯函数，不依赖 DOM）：`[0xA5][cmd][len][payload][crc8]` 组包、CRC-8/MAXIM（反射 0x8C/初值 0）、增量解帧（任意分片、噪声丢弃、坏 CRC/长度滑窗重同步、pending 不超过单帧长度）、各命令组包与 `0x85/0x86/0x9B/0xA1/0xA7/0xA0` 解析、`FeedbackReadiness` 静止判据、`runSelfTest()`（29 个用例，覆盖 §4 速查表全部帧向量与解帧异常用例）。Write 发送采用串行队列，优先 Write Without Response、失败回退 Write With Response 并做最多 5 次退避重试。
+- 验证情况：`node --check` 两个内联脚本通过；Node 提取 `protocol-core` 运行 `runSelfTest()` 29/29 通过；headless Chrome 加载页面点击“协议自检”显示 29/29 全部通过，mock Web Bluetooth 验证连接/心跳/使能/0x85 20 帧静止就绪/会话与 keepalive/0xA6 单次与周期发送/0xA0 T8 发送与停止帧/原始帧非法与超长提示/0x9B·0xA1·0xA7 解析/断开清理与重连均通过，缺少 `navigator.bluetooth` 时显示不支持提示并禁用连接。尚未连接真实 OD-PTZ 设备进行 BLE 实机联调；需在桌面 Chrome/Edge 通过 `python -m http.server 8000` 访问 `http://localhost:8000/tools/ble_debug.html` 验证真实扫描、MTU 与运动控制。
+
 ## 2026-12-24 两轴支架 BLE 线协议与运控实现（Comet change: two-axis-stand-firmware）
 
 - 新增 `docs/PTZ_STAND_BLE_2AXIS.md`：从参考包整理两电机硬件（M1=pan/axis0 符号取反、M2=tilt/axis1、无 roll 忽略并上报 0）的 BLE NUS 线协议与运控实现规范，覆盖 GATT UUID、帧格式与 CRC-8/MAXIM、`0x86/0x9A/0x81/0xA6/0xA0/0xA1/0xA7/0x85` 全部命令、伺服与轨迹参数、断连/超时保持策略及非目标。
