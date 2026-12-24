@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-12-24 网页端改造为 PTZ 双轴同屏调试
+
+- `tools/foc_debug.html`：移除“当前电机”选择器；M1（水平 pan）与 M2（俯仰 tilt）的遥测磁贴、运动控制（模式/目标/圆盘/角度滑块/预设/使能/停止/对齐/GET）与参数调试（速度环 PID、位置环 PID、限幅、加速度、斜坡、LPF、电机参数）左右并排同时展示，`TELE id=1/id=2` 独立更新；新增顶部 PTZ 协调面板（pan/tilt 目标与角度换算、可选速度/加速度、`PTZ MOVE/VEL/STOP/HEARTBEAT/GET`、取当前角度、状态/时长/k_pan/k_tilt/两轴角度与误差显示）；速度/位置曲线改为双轴同图（M1 蓝、M2 橙，实测实线、目标虚线、轨迹点线，双轴 tooltip/数据表/统计）；连接自动发送 `TELEM 50`、`STATS`、`VER`、`PTZ GET`、`M1 GET`、`M2 GET`；心跳覆盖 PTZ 与双轴独立运行，每 0.8 s 轮询 `PTZ GET`；保留断连清理、超时重试、防抖、日志与主题。
+- `doc/FOC_DEBUG_GUIDE.md`：更新准备工作、双轴同屏布局、PTZ 面板、独立轴使能流程与心跳说明。
+- 验证情况：内联脚本 `node --check` 通过、`git diff --check` 通过、DOM id 无重复且脚本引用 id 均存在；尚未连接设备实机验证。需确认 M1/M2 遥测同时刷新、PTZ 面板各命令与状态显示、双轴同图曲线以及 `PTZ MOVE` 后双轴同时运动。
+
 ## 2026-12-24 PTZ 运动固件编译修复
 
 - `main/ptz/ptz_motion.c`：`ptz_motion_move_axis()` 将 `axis >= PTZ_AXIS_COUNT`（`ptz_axis_t` 与匿名枚举比较）改为分别校验 `PTZ_AXIS_PAN`/`PTZ_AXIS_TILT`，消除 `-Werror=enum-compare`，参数校验语义不变。
