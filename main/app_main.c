@@ -13,6 +13,8 @@
 #include "foc_motor.h"
 #include "ptz_motion.h"
 #include "serial_console.h"
+#include "stand_ble.h"
+#include "stand_motion.h"
 
 static const char* TAG = "[app_main]";
 
@@ -46,6 +48,18 @@ void app_main(void) {
     err = ptz_motion_init();
     if (err != ESP_OK) {
         APP_LOGE(TAG, "ptz motion init failed, err=%d", (int)err);
+    }
+
+    /* 初始化支架运控层（轴映射/伺服/轨迹状态与互斥锁），供 BLE 通道使用。 */
+    err = stand_motion_init();
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "stand motion init failed, err=%d", (int)err);
+    }
+
+    /* 启动支架 BLE 通道：NUS 线协议与 0x85 反馈上报，失败不影响 USB 调试与 FOC 控制。 */
+    err = stand_ble_start();
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "stand ble start failed, err=%d", (int)err);
     }
 
     APP_LOGI(TAG, "od_ptz dual motor simple foc ready");

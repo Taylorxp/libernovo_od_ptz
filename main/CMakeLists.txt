@@ -11,12 +11,17 @@ idf_component_register(
         "foc/foc_pid.c"
         "foc/foc_motor.c"
         "ptz/ptz_motion.c"
+        "stand/stand_frame.c"
+        "stand/stand_motion.c"
+        "ble/stand_ble.c"
         "debug/serial_console.c"
     INCLUDE_DIRS "."
                  "platform"
                  "drivers"
                  "foc"
                  "ptz"
+                 "stand"
+                 "ble"
                  "debug"
     PRIV_REQUIRES
         esp_driver_mcpwm
@@ -24,6 +29,8 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_usb_serial_jtag
         esp_timer
+        bt
+        nvs_flash
 )
 
 # 顶层 CMakeLists 从 VERSION 解析出的版本号与短提交号必须存在，避免静默生成空版本。

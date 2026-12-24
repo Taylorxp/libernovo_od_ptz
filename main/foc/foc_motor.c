@@ -654,7 +654,8 @@ static void prv_apply_live_target(foc_motor_instance_t* motor, const foc_params_
         foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
                                       motor->runtime.target);
     }
-    APP_LOGI(TAG, "motor=%u target updated to %.3f", (unsigned)motor->motor_id,
+    /* 支架轨迹/伺服以 100 Hz 连续刷新在线目标，降为调试级别避免日志洪泛。 */
+    APP_LOGD(TAG, "motor=%u target updated to %.3f", (unsigned)motor->motor_id,
              (double)motor->runtime.target);
 }
 
