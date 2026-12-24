@@ -193,6 +193,7 @@
       <label>当前电机
         <select id="motorSelect">
           <option value="1">电机 1</option>
+          <option value="2">电机 2</option>
         </select>
       </label>
       <span class="spacer"></span>
@@ -401,6 +402,8 @@
 
   /* 采样窗口上限：50 Hz 下约 600 点即 12 秒滚动窗口。 */
   const MAX_SAMPLES = 600;
+  /* 固件支持的电机数量：电机 1 与电机 2。 */
+  const MOTOR_COUNT = 2;
   /* 图表边距与时间轴跨度（秒）。 */
   const CHART_MARGIN = { left: 52, right: 18, top: 16, bottom: 26 };
   const WINDOW_SECONDS = 12;
@@ -447,10 +450,10 @@
     lastTargetSendAt: 0,
     /** 参数自动下发防抖定时器。 */
     debounceTimers: {},
-    /** 当前在页面显示与控制的电机编号（单电机固件固定为 1）。 */
+    /** 当前在页面显示与控制的电机编号（1 或 2）。 */
     selectedMotor: 1,
     /** 电机滚动样本数组，按电机编号索引。 */
-    samplesByMotor: { 1: [] },
+    samplesByMotor: { 1: [], 2: [] },
     /** 每个图表独立的悬停索引（-1 表示未悬停）。 */
     hover: { vel: -1, pos: -1 },
     /** 纯文本日志副本，用于导出。 */
@@ -690,12 +693,14 @@
 
   /* 根据命令文本推导成功应答匹配串，用于把 OK 应答对应到具体待确认命令。 */
   function deriveOkMatch(cmd) {
-    if (cmd.startsWith('M1 ')) {
+    const motorMatch = cmd.match(/^(M\d+)\s+/);
+    if (motorMatch) {
+      const prefix = motorMatch[1];
       const token = cmd.split(/\s+/)[1] || '';
       if (token === 'GET') {
-        return 'OK M1 PARAMS';
+        return 'OK ' + prefix + ' PARAMS';
       }
-      return 'OK M1 ' + token;
+      return 'OK ' + prefix + ' ' + token;
     }
     const token = cmd.split(/\s+/)[0] || '';
     return 'OK ' + token;
@@ -1182,8 +1187,8 @@
       if (!matched) {
         setActionStatus(line, isErr);
       }
-      /* 单电机固件只返回 M1 参数。 */
-      if (line.startsWith('OK PARAMS ') || line.startsWith('OK M1 PARAMS ')) {
+      /* 双电机固件按 M1/M2 前缀返回各自参数。 */
+      if (line.startsWith('OK PARAMS ') || /^OK M\d+ PARAMS /.test(line)) {
         fillParamInputs(line);
       }
       if (line.startsWith('OK VER ')) {
@@ -2176,6 +2181,41 @@
     });
   }
 
+  /* 全部停止：依次向所有已配置电机发送 STOP，并同步当前电机的待确认状态。 */
+  function requestStopAll() {
+    if (!state.connected) {
+      return;
+    }
+    const a = state.axis;
+    a.pending = true;
+    a.pendingDesired = false;
+    clearTimeout(a.pendingTimer);
+    a.pendingTimer = setTimeout(() => {
+      if (a.pending) {
+        a.pending = false;
+        updateControlAvailability();
+      }
+    }, 1800);
+    updateControlAvailability();
+    for (let motorId = 1; motorId <= MOTOR_COUNT; motorId += 1) {
+      const isSelected = motorId === state.selectedMotor;
+      const finish = () => {
+        if (isSelected) {
+          a.pending = false;
+          clearTimeout(a.pendingTimer);
+          a.pendingTimer = null;
+          updateControlAvailability();
+        }
+      };
+      sendCommand(`M${motorId} STOP`, {
+        kind: 'STOP',
+        requested: motorId,
+        onOk: finish,
+        onErr: finish,
+      });
+    }
+  }
+
   /* 根据模式同步目标输入框、滑块范围、圆盘与显示提示。 */
   function syncTargetControls(mode, value) {
     const isPosition = mode === 'POSITION';
@@ -2417,7 +2457,7 @@
     els.btnEnable.addEventListener('click', requestEnable);
     els.btnDisable.addEventListener('click', () => requestStop('DISABLE', 'STOP'));
     els.btnStop.addEventListener('click', () => requestStop('STOP', 'STOP'));
-    els.btnStopAll.addEventListener('click', () => requestStop('STOP', 'STOP'));
+    els.btnStopAll.addEventListener('click', () => requestStopAll());
     els.btnAlign.addEventListener('click', () => {
       sendCommand(motorCommand('ALIGN'), {
         kind: 'ALIGN',
