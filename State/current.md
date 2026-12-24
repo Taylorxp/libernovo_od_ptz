@@ -1,5 +1,19 @@
 # 当前状态
 
+## 2026-12-24 修复无串口主机时上电自动对齐误触发 encoder_measurement_gap
+
+- 现象：物理按键复位或网页断开（USB 串口关闭触发设备重启）后设备冷启动，自动对齐未完成，双轴处于 `fault stop=encoder_measurement_gap`（`dir=1`、`fault_stops=0`，表明故障发生在对齐阶段），重新打开网页显示 FAULT。COM11 复现：`esptool --after hard_reset` 复位且串口无主机读取，8 s 后两路均为该故障；有主机持续读取时对齐正常。
+- 根因：控制台日志钩子 `prv_log_vprintf()` 以 `portMAX_DELAY` 等待与遥测共用的 `s_tx_mutex`，并通过 USB Serial/JTAG 以 20 ms 超时写日志；无主机读取时 TX 环形缓冲填满，控制台启动 HELP/PARAMS 与启动日志持锁阻塞，FOC 控制任务在打印对齐开始日志时被阻塞超过 10 ms，下一拍编码器采样间隔超过 `FOC_MAX_ENCODER_SAMPLE_GAP_US` 保护阈值，对齐期间（已使能）触发 `encoder_measurement_gap`。
+- 修复：`main/debug/serial_console.c` 的 `prv_log_vprintf()` 改为非阻塞日志输出（`xSemaphoreTake(s_tx_mutex, 0)`，`usb_serial_jtag_write_bytes(..., 0)`），互斥或 USB 缓冲忙时丢弃该行日志；命令回复与遥测仍走 `prv_write_line()` 原阻塞发送路径，控制任务不再被日志/USB 输出阻塞。
+- 验证情况：ESP-IDF v6.0.3 `idf.py build` 与 `idf.py -p COM11 flash` 成功；串口关闭状态下冷启动三次（烧录后首次 + 两次 `esptool --after hard_reset`），等待 8 s 后两路均 `idle/ready`、`aligned`、`dir=-1`（无故障）；网页断开/重连流程（断开触发重启、对齐期间打开串口发 `TELEM 50` 等命令）对齐完成后双轴 `idle/ready`；对齐日志、串口使能+心跳运动回归与 `STATS` 高水位正常；主机 `stand_frame_test` 与 stand 心跳仿真继续通过。
+
+## 2026-12-24 修复 BLE 支架运控未续期 FOC 心跳导致上电对齐后运动指令 1.5 s 停机
+
+- 根因：`main/stand/stand_motion.c` 使能轴闭环后只下发位置目标，未刷新 `foc_motor` 心跳；FOC 层 1.5 s 心跳超时保护会在 BLE 运动约 1.5 s 后将电机停回 `idle`，而 `stand_motion` 仍保留 `output_enabled=true`，导致后续 `0xA6`/`0xA0` 运动命令不再重新使能，表现为上电对齐、使能并下发运动指令后电机运行异常。
+- 修复：`stand_motion_tick()` 在轴 `output_enabled` 且 FOC 处于 `RUNNING` 时每 5 ms 调用 `foc_motor_heartbeat(motor_id)` 续期（断连/会话超时保持姿态期间同样保持）；FOC 回 `IDLE` 且超过 50 ms 使能过渡宽限时清除 `output_enabled`，使后续运动命令可重新使能。`stand_axis_t` 新增 `enable_request_us` 记录使能请求时刻。
+- 文档：`docs/PTZ_STAND_BLE_2AXIS.md` 补充 FOC 心跳续期与外部停机后重新使能说明。
+- 验证情况：主机侧 `tools/stand_frame_test.c` 全部通过；新增主机仿真（stub `foc_motor` 模拟 1.5 s 心跳超时）验证修复前 4 s 内停机、修复后 T8/T10/A6 持续运行且无心跳超时；实机 COM11 通过临时串口注入帧验证 T2/T3/T8/T10/A6（0x86 ready=1、轨迹 1 s/2 s 执行完成、外部 `M1 STOP` 后重新使能、A6 伺服越过 1.5 s 并在会话超时后保持姿态）；临时注入代码已移除，最终固件重新编译烧录 COM11 并完成上电对齐与串口使能/运动回归。
+
 ## 2026-12-24 两轴支架 BLE 线协议与运控实现（Comet change: two-axis-stand-firmware）
 
 - 新增 `docs/PTZ_STAND_BLE_2AXIS.md`：从参考包整理两电机硬件（M1=pan/axis0 符号取反、M2=tilt/axis1、无 roll 忽略并上报 0）的 BLE NUS 线协议与运控实现规范，覆盖 GATT UUID、帧格式与 CRC-8/MAXIM、`0x86/0x9A/0x81/0xA6/0xA0/0xA1/0xA7/0x85` 全部命令、伺服与轨迹参数、断连/超时保持策略及非目标。

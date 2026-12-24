@@ -40,6 +40,9 @@ static const char* TAG = "[stand_motion]";
 /* 反馈流 MCU 时钟标称标度：约 341 ticks/ms。 */
 #define STAND_MCU_TICKS_PER_MS 341
 
+/* 发出使能请求后的过渡宽限时间：FOC 控制任务需至少一拍消费命令并发布遥测。 */
+#define STAND_OUTPUT_REENABLE_GRACE_US 50000
+
 /** 单轴运控状态。 */
 typedef struct {
     uint8_t motor_id;           /*!< 电机编号（0=pan，1=tilt）。 */
@@ -50,6 +53,7 @@ typedef struct {
     double zero_rad;            /*!< 协议零点对应的电机角度，单位 rad。 */
     double hold_target_rad;     /*!< 当前位置目标（电机坐标系），单位 rad。 */
     bool output_enabled;        /*!< 本轴闭环输出是否已使能。 */
+    int64_t enable_request_us;  /*!< 最近一次使能请求时刻，用于区分使能过渡与 FOC 侧停机。 */
     /* A6 伺服。 */
     double servo_target_cdeg;   /*!< 伺服积分出的协议轴目标位置，单位 cdeg。 */
     bool servo_active;          /*!< A6 伺服本拍正在驱动电机（超过死区）。 */
@@ -184,6 +188,7 @@ static void prv_enable_output(stand_axis_t* axis, const foc_telemetry_t* telemet
     }
     if (err == ESP_OK) {
         axis->output_enabled = true;
+        axis->enable_request_us = esp_timer_get_time();
         APP_LOGI(TAG, "axis output enabled, axis=%d", axis->motor_id == 0 ? 0 : 1);
     } else {
         APP_LOGW(TAG, "axis enable failed, axis=%d err=%d", axis->motor_id == 0 ? 0 : 1, (int)err);
@@ -605,6 +610,17 @@ void stand_motion_tick(const stand_tick_input_t* input) {
             }
             prv_disable_output(axis, &telemetry);
             continue;
+        }
+        if (axis->output_enabled) {
+            if (telemetry.state == FOC_STATE_RUNNING) {
+                /* FOC 运行中 1.5 s 无心跳即停机；stand 任务作为本地控制器每拍续期。 */
+                foc_motor_heartbeat(axis->motor_id);
+            } else if ((telemetry.state == FOC_STATE_IDLE) &&
+                       ((input->now_us - axis->enable_request_us) > STAND_OUTPUT_REENABLE_GRACE_US)) {
+                /* FOC 侧已停机（如外部 STOP）：清除标记，使后续运动命令可重新使能。 */
+                APP_LOGW(TAG, "axis output stopped by foc, re-arm, axis=%d", axis->motor_id == 0 ? 0 : 1);
+                axis->output_enabled = false;
+            }
         }
         if (axis->traj_active) {
             /* 轨迹执行需要闭环输出：零点就绪后自动使能。 */

@@ -82,18 +82,23 @@ static void prv_write_line(const char* text) {
     }
 }
 
-/* 日志输出钩子：将 ESP_LOG 格式化后的整行内容走同一发送通道，避免与遥测行交错。 */
+/* 日志输出钩子：将 ESP_LOG 格式化后的整行内容走同一发送通道，避免与遥测行交错。
+ * 日志为非关键输出：互斥与发送缓冲均非阻塞，忙或无主机读取时直接丢弃。
+ * 控制任务等实时任务不能被 USB 输出阻塞，否则编码器采样间隔超过 10 ms
+ * 保护阈值会误触发 encoder_measurement_gap。 */
 static int prv_log_vprintf(const char* format, va_list args) {
     if (s_tx_mutex == NULL) {
         return vprintf(format, args);
     }
 
-    (void)xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
+    if (xSemaphoreTake(s_tx_mutex, 0) != pdTRUE) {
+        return 0;
+    }
     const int written = vsnprintf(s_log_buffer, sizeof(s_log_buffer), format, args);
     if (written > 0) {
         const size_t length = ((size_t)written < sizeof(s_log_buffer)) ? (size_t)written
                                                                        : (sizeof(s_log_buffer) - 1U);
-        (void)usb_serial_jtag_write_bytes(s_log_buffer, length, pdMS_TO_TICKS(20));
+        (void)usb_serial_jtag_write_bytes(s_log_buffer, length, 0);
     }
     xSemaphoreGive(s_tx_mutex);
     return written;
