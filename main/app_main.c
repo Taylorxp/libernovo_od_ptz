@@ -10,6 +10,7 @@
 #include "app_log.h"
 #include "foc_config.h"
 #include "foc_motor.h"
+#include "ptz_motion.h"
 #include "serial_console.h"
 
 static const char* TAG = "[app_main]";
@@ -35,6 +36,12 @@ void app_main(void) {
         if (err != ESP_OK) {
             APP_LOGE(TAG, "foc motor %u init failed, err=%d", (unsigned)(motor_id + 1U), (int)err);
         }
+    }
+
+    /* 两路电机初始化后建立 PTZ 双轴运动编排层，统一管理 pan/tilt 协调运动。 */
+    err = ptz_motion_init();
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "ptz motion init failed, err=%d", (int)err);
     }
 
     APP_LOGI(TAG, "od_ptz dual motor simple foc ready");

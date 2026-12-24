@@ -15,6 +15,22 @@
 static const double s_min_dt_s = 0.00005;
 static const double s_max_dt_s = 0.05;
 static const double s_min_acceleration_rad_s2 = 0.001;
+/* 估算最短运动时间时视为零距离的阈值。 */
+static const double s_min_duration_distance_rad = 1.0e-12;
+
+/* 将时间缩放系数限制在有效范围，非法值回退为 1.0 保持原始行为。 */
+static double prv_clamp_time_scale(double time_scale) {
+    if (!isfinite(time_scale) || !(time_scale > 0.0)) {
+        return FOC_MOTION_TIME_SCALE_MAX;
+    }
+    if (time_scale < FOC_MOTION_TIME_SCALE_MIN) {
+        return FOC_MOTION_TIME_SCALE_MIN;
+    }
+    if (time_scale > FOC_MOTION_TIME_SCALE_MAX) {
+        return FOC_MOTION_TIME_SCALE_MAX;
+    }
+    return time_scale;
+}
 
 /* 将数值限制在 [min_value, max_value]。 */
 static double prv_clamp(double value, double min_value, double max_value) {
@@ -64,6 +80,8 @@ double foc_motion_step(foc_motion_t* motion, const foc_motion_command_t* command
     }
 
     const double dt = prv_clamp(dt_s, s_min_dt_s, s_max_dt_s);
+    /* 位置轨迹按时间缩放推进，速度模式仍使用实际周期。 */
+    const double position_dt = dt * prv_clamp_time_scale(command->time_scale);
     const double max_velocity = fmax(command->velocity_limit_rad_s, 0.0);
     const double acceleration = fmax(command->acceleration_rad_s2, s_min_acceleration_rad_s2);
 
@@ -108,20 +126,40 @@ double foc_motion_step(foc_motion_t* motion, const foc_motion_command_t* command
 
     /* 按剩余距离计算制动速度上限，并与最大速度和最小爬行速度取较优上限。 */
     const double stop_speed = sqrt(2.0 * acceleration * fabs(error));
-    const double finish_speed = acceleration * dt;
+    const double finish_speed = acceleration * position_dt;
     const double cap = fmax(fmin(max_velocity, stop_speed), fmin(max_velocity, finish_speed));
     const double wanted_velocity = copysign(cap, error);
-    motion->velocity_rad_s += prv_clamp(wanted_velocity - motion->velocity_rad_s, -acceleration * dt,
-                                        acceleration * dt);
+    motion->velocity_rad_s += prv_clamp(wanted_velocity - motion->velocity_rad_s, -acceleration * position_dt,
+                                        acceleration * position_dt);
     motion->velocity_rad_s = prv_clamp(motion->velocity_rad_s, -max_velocity, max_velocity);
 
-    double step = motion->velocity_rad_s * dt;
+    double step = motion->velocity_rad_s * position_dt;
     if (((error > 0.0) && (step > error)) || ((error < 0.0) && (step < error))) {
         /* 本周期跨过目标时按剩余距离和减速度收敛末端速度，避免速度突变。 */
-        const double decel = fabs(wanted_velocity - motion->velocity_rad_s) / dt;
-        motion->velocity_rad_s = copysign(fmin(fabs(error) / dt, decel), error);
-        step = motion->velocity_rad_s * dt;
+        const double decel = fabs(wanted_velocity - motion->velocity_rad_s) / position_dt;
+        motion->velocity_rad_s = copysign(fmin(fabs(error) / position_dt, decel), error);
+        step = motion->velocity_rad_s * position_dt;
     }
     motion->trajectory_rad += step;
     return motion->velocity_rad_s;
+}
+
+/* 按梯形/三角形速度曲线估算单轴最短运动时间，供双轴协调运动计算公共总时长。 */
+double foc_motion_estimate_duration(double distance_rad, double velocity_limit_rad_s, double acceleration_rad_s2) {
+    if (!isfinite(distance_rad) || !isfinite(velocity_limit_rad_s) || !isfinite(acceleration_rad_s2)) {
+        return 0.0;
+    }
+
+    const double distance = fabs(distance_rad);
+    const double velocity_limit = fmax(velocity_limit_rad_s, 0.0);
+    const double acceleration = fmax(acceleration_rad_s2, s_min_acceleration_rad_s2);
+    if ((distance <= s_min_duration_distance_rad) || (velocity_limit <= 0.0)) {
+        return 0.0;
+    }
+
+    const double triangular_distance = (velocity_limit * velocity_limit) / acceleration;
+    if (distance <= triangular_distance) {
+        return 2.0 * sqrt(distance / acceleration);
+    }
+    return distance / velocity_limit + velocity_limit / acceleration;
 }

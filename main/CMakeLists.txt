@@ -9,11 +9,13 @@ idf_component_register(
         "foc/foc_motion.c"
         "foc/foc_pid.c"
         "foc/foc_motor.c"
+        "ptz/ptz_motion.c"
         "debug/serial_console.c"
     INCLUDE_DIRS "."
                  "platform"
                  "drivers"
                  "foc"
+                 "ptz"
                  "debug"
     PRIV_REQUIRES
         esp_driver_mcpwm

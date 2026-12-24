@@ -15,6 +15,10 @@
 extern "C" {
 #endif
 
+/* 位置轨迹时间缩放范围：1.0 为原始速度，数值越小轨迹在时间轴上拉得越长。 */
+#define FOC_MOTION_TIME_SCALE_MIN 0.01
+#define FOC_MOTION_TIME_SCALE_MAX 1.0
+
 /** 运动轨迹状态，所有角度均为控制坐标系多圈弧度。 */
 typedef struct {
     double target_rad;          /*!< 最终目标位置，单位 rad。 */
@@ -34,6 +38,7 @@ typedef struct {
     double acceleration_rad_s2;    /*!< 最大加速度，单位 rad/s²。 */
     bool velocity_mode;            /*!< true 为速度模式，false 为位置模式。 */
     bool feedback_valid;           /*!< 反馈是否有效，无效时轨迹复位到当前轴角。 */
+    double time_scale;             /*!< 位置轨迹时间缩放系数 0.01~1.0，仅影响位置模式。 */
 } foc_motion_command_t;
 
 /**
@@ -65,6 +70,18 @@ void foc_motion_configure_position(foc_motion_t* motion, double shaft_rad, doubl
  * @return 当前轨迹速度参考，单位 rad/s。
  */
 double foc_motion_step(foc_motion_t* motion, const foc_motion_command_t* command, double dt_s);
+
+/**
+ * @brief 按梯形/三角形速度曲线估算单轴最短运动时间。
+ *
+ * 距离为 0 或限幅非正时返回 0；用于双轴协调运动计算公共总时长与时间缩放系数。
+ *
+ * @param[in] distance_rad 目标与当前轴角的距离绝对值，单位 rad。
+ * @param[in] velocity_limit_rad_s 速度上限，单位 rad/s。
+ * @param[in] acceleration_rad_s2 加速度上限，单位 rad/s²。
+ * @return 估算运动时间，单位 s。
+ */
+double foc_motion_estimate_duration(double distance_rad, double velocity_limit_rad_s, double acceleration_rad_s2);
 
 #ifdef __cplusplus
 }

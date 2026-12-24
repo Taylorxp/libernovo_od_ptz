@@ -107,6 +107,19 @@ esp_err_t foc_motor_init(uint8_t motor_id);
 esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target);
 
 /**
+ * @brief 设置指定电机位置轨迹的时间缩放系数。
+ *
+ * 范围 0.01~1.0，默认 1.0；仅在停止态使能前下发有效，供双轴协调运动同步到达使用。
+ * 停止、故障、对齐、模式配置或在线位置目标更新后会复位为 1.0，使能时保留。
+ *
+ * @param[in] motor_id 电机编号。
+ * @param[in] time_scale 时间缩放系数，范围 0.01~1.0。
+ * @return 成功返回 `ESP_OK`，参数或编号无效返回 `ESP_ERR_INVALID_ARG`，
+ *         电机运行中返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t foc_motor_set_position_time_scale(uint8_t motor_id, float time_scale);
+
+/**
  * @brief 请求使能或关闭指定电机的闭环输出。
  *
  * 使能前会检查对齐、反馈新鲜度和磁状态是否就绪，不满足时返回 `ESP_ERR_INVALID_STATE`。

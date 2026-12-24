@@ -113,6 +113,8 @@ typedef struct {
     bool enable_valid;    /*!< 使能/停机请求有效。 */
     bool enable;          /*!< true 请求使能，false 请求停机。 */
     bool heartbeat;       /*!< 刷新心跳请求。 */
+    bool time_scale_valid;/*!< 位置轨迹时间缩放请求有效。 */
+    double position_time_scale; /*!< 请求的位置轨迹时间缩放系数。 */
 } foc_command_slot_t;
 
 /* 仅控制任务访问的内部运行状态。 */
@@ -140,6 +142,7 @@ typedef struct {
     int64_t overspeed_since_us;   /*!< 普通超速开始时间，0 表示未持续超速。 */
     int64_t severe_overspeed_since_us; /*!< 严重超速开始时间，0 表示未持续超速。 */
     foc_motion_t motion;       /*!< 轨迹规划状态。 */
+    double position_time_scale; /*!< 位置轨迹时间缩放系数，默认 1.0，供双轴同步使用。 */
     int64_t last_good_sample_us; /*!< 最近一次有效采样的时间戳。 */
     uint16_t last_good_raw;    /*!< 最近一次有效采样的原始计数。 */
     bool has_last_good_raw;    /*!< 是否存在最近一次有效原始计数。 */
@@ -455,6 +458,8 @@ static void prv_stop_with_reason(foc_motor_instance_t* motor, const char* reason
     prv_reset_speed_protection(motor);
     prv_reset_speed_history(motor);
     foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
+    /* 停止或故障后清除协同时间缩放，后续运动恢复单轴默认轨迹速度。 */
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     prv_output_safe_state(motor);
     prv_set_stop_reason(motor, reason);
 
@@ -628,6 +633,8 @@ static void prv_configure_mode_stopped(foc_motor_instance_t* motor, const foc_pa
     motor->runtime.mode = mode_target->mode;
     motor->runtime.target = prv_clamp_target(mode_target->mode, mode_target->target, params);
     foc_motion_reset(&motor->runtime.motion, motor->runtime.control_angle);
+    /* 重新配置模式时恢复默认时间缩放，协调运动随后会单独下发目标缩放系数。 */
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     if (motor->runtime.mode == FOC_MODE_POSITION) {
         foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
                                       motor->runtime.target);
@@ -641,6 +648,8 @@ static void prv_configure_mode_stopped(foc_motor_instance_t* motor, const foc_pa
 static void prv_apply_live_target(foc_motor_instance_t* motor, const foc_params_t* params,
                                   const foc_mode_target_t* mode_target) {
     motor->runtime.target = prv_clamp_target(motor->runtime.mode, mode_target->target, params);
+    /* 在线独立目标更新不使用双轴同步缩放，恢复默认时间缩放。 */
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     if (motor->runtime.mode == FOC_MODE_POSITION) {
         foc_motion_configure_position(&motor->runtime.motion, motor->runtime.control_angle,
                                       motor->runtime.target);
@@ -718,6 +727,8 @@ static void prv_start_alignment(foc_motor_instance_t* motor, const foc_params_t*
     motor->runtime.i2c_fail_count = 0U;
     motor->runtime.has_prev_sample = false;
     motor->runtime.has_last_good_raw = false;
+    /* 对齐会重建零点与轨迹，清除协同时间缩放。 */
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     motor->deferred.valid = false;
     motor->align.phase = FOC_ALIGN_PHASE_HOLD;
     motor->align.tick = 0U;
@@ -747,6 +758,7 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
         motor->command.target_valid = false;
         motor->command.enable_valid = false;
         motor->command.heartbeat = false;
+        motor->command.time_scale_valid = false;
         xSemaphoreGive(motor->mutex);
     }
 
@@ -798,6 +810,13 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
             APP_LOGW(TAG, "motor=%u target command ignored, state=%d", (unsigned)motor->motor_id,
                      (int)motor->runtime.state);
         }
+    }
+
+    if (command.time_scale_valid) {
+        /* 时间缩放在模式配置之后、使能之前生效，确保使能时保留协调运动系数。 */
+        motor->runtime.position_time_scale = command.position_time_scale;
+        APP_LOGD(TAG, "motor=%u position time scale updated to %.4f", (unsigned)motor->motor_id,
+                 motor->runtime.position_time_scale);
     }
 
     if (command.enable_valid && command.enable) {
@@ -1006,6 +1025,8 @@ static void prv_finish_alignment(foc_motor_instance_t* motor, const foc_params_t
     motor->runtime.is_aligned = true;
     motor->runtime.foc_ok = true;
     motor->runtime.velocity_filt = 0.0f;
+    /* 对齐成功后恢复默认时间缩放，避免旧缩放残留影响独立位置运动。 */
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     (void)foc_pid_reset(&motor->velocity_pid);
     (void)foc_pid_reset(&motor->angle_pid);
     foc_motion_reset(&motor->runtime.motion, 0.0);
@@ -1111,6 +1132,7 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
         .acceleration_rad_s2 = (double)params->acceleration_rpm_s * (double)FOC_RPM_TO_RAD_S,
         .velocity_mode = (motor->runtime.mode == FOC_MODE_VELOCITY),
         .feedback_valid = motor->runtime.feedback_valid,
+        .time_scale = motor->runtime.position_time_scale,
     };
     const double velocity_reference = foc_motion_step(&motor->runtime.motion, &motion_command, (double)dt_s);
 
@@ -1311,6 +1333,7 @@ esp_err_t foc_motor_init(uint8_t motor_id) {
     motor->runtime.mode = FOC_MODE_VELOCITY;
     motor->runtime.direction = 1;
     motor->runtime.magnet_status = 0xFFU;
+    motor->runtime.position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
     prv_set_stop_reason(motor, "startup");
     motor->shared_state = FOC_STATE_IDLE;
     motor->shared_mode = motor->runtime.mode;
@@ -1417,6 +1440,34 @@ esp_err_t foc_motor_set_mode(uint8_t motor_id, foc_mode_t mode, double target) {
         motor->command.mode = mode;
         motor->command.target_valid = false;
         motor->command.target = clamped;
+    }
+    xSemaphoreGive(motor->mutex);
+    return result;
+}
+
+/* 设置位置轨迹时间缩放系数，范围 0.01~1.0，需在停止态使能前下发。 */
+esp_err_t foc_motor_set_position_time_scale(uint8_t motor_id, float time_scale) {
+    if (!prv_is_finite(time_scale) || (time_scale < (float)FOC_MOTION_TIME_SCALE_MIN) ||
+        (time_scale > (float)FOC_MOTION_TIME_SCALE_MAX)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    foc_motor_instance_t* motor = NULL;
+    esp_err_t result = prv_get_active_motor(motor_id, &motor);
+    if (result != ESP_OK) {
+        return result;
+    }
+
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    if (motor->shared_state != FOC_STATE_IDLE) {
+        result = ESP_ERR_INVALID_STATE;
+    } else {
+        motor->command.time_scale_valid = true;
+        motor->command.position_time_scale = (double)time_scale;
+        APP_LOGI(TAG, "motor=%u position time scale requested %.4f", (unsigned)motor_id, (double)time_scale);
     }
     xSemaphoreGive(motor->mutex);
     return result;
