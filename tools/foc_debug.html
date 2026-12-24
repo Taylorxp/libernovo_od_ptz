@@ -699,7 +699,22 @@
     hover: { vel: -1, pos: -1 },
     debounceTimers: {},
     logLines: [],
+    /** 日志是否跟随底部：用户上滑查看历史时置 false，滚回底部附近或清空日志后恢复。 */
+    logFollow: true,
   };
+
+  /* 日志框判定“接近底部”的像素容差，吸收字体/缩放差异并区分用户明显上滑。 */
+  const LOG_FOLLOW_TOLERANCE_PX = 24;
+
+  /* 根据当前滚动位置更新是否跟随底部；用户手动拖动/滚动日志时触发。 */
+  function updateLogFollow() {
+    const box = els.logBox;
+    if (!box) {
+      return;
+    }
+    const distanceToBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+    state.logFollow = distanceToBottom <= LOG_FOLLOW_TOLERANCE_PX;
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -803,7 +818,10 @@
     while (els.logBox.childElementCount > 300) {
       els.logBox.removeChild(els.logBox.firstElementChild);
     }
-    els.logBox.scrollTop = els.logBox.scrollHeight;
+    /* 仅在跟随底部时自动滚动；用户上滑查看历史时保持当前阅读位置不回落。 */
+    if (state.logFollow) {
+      els.logBox.scrollTop = els.logBox.scrollHeight;
+    }
   }
 
   function setActionStatus(text, isError) {
@@ -1116,6 +1134,8 @@
         resetAxisView(id);
       });
       resetPtzState();
+      /* 重新连接时恢复日志自动跟随底部。 */
+      state.logFollow = true;
       setConnected(true);
       setNotice('串口已打开：只读连接，不自动使能；两轴状态同时刷新，请核对保护状态、模式与实际目标。', 'ok');
       logLine('[已打开串口]', 'rx');
@@ -2576,7 +2596,12 @@
     els.btnClearLog.addEventListener('click', () => {
       els.logBox.replaceChildren();
       state.logLines = [];
+      /* 清空日志后恢复自动跟随底部。 */
+      state.logFollow = true;
+      els.logBox.scrollTop = 0;
     });
+    /* 用户手动滚动/拖动日志时更新跟随标志：上滑查看历史暂停回底，滚回底部附近恢复。 */
+    els.logBox.addEventListener('scroll', updateLogFollow, { passive: true });
     els.btnExportLog.addEventListener('click', () => {
       const blob = new Blob([state.logLines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
