@@ -7,6 +7,7 @@ idf_component_register(
         "drivers/foc_pwm_driver.c"
         "drivers/as5600.c"
         "drivers/brushed_driver.c"
+        "brushed/brushed_encoder.c"
         "brushed/brushed_motor.c"
         "foc/foc_math.c"
         "foc/foc_motion.c"
@@ -32,6 +33,7 @@ idf_component_register(
         esp_driver_gpio
         esp_driver_usb_serial_jtag
         esp_driver_ledc
+        esp_driver_pcnt
         esp_adc
         esp_timer
         bt

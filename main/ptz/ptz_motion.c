@@ -5,10 +5,10 @@
  * 设计要点：
  * - 不创建任务/队列/动态内存，所有调用均发生在串口控制台任务上下文。
  * - 轴映射：pan=M1（motor_id=0，FOC 位置闭环）；tilt=M3（YF-80 有刷，
- *   开环位置执行器 + 航位推算估计，无编码器闭环）。
+ *   编码器实测反馈 + 位置闭环）。
  * - 双轴协调运动通过位置轨迹时间缩放实现：公共总时长取两轴最短时间较大值，
  *   每轴缩放系数 k = T_i / T_common，使两轴同时启动、同时到达。
- *   M3 为开环执行，缩放系数仅用于 pan 轴与时长展示，tilt 按估计速度近似到达。
+ *   M3 时长按满速规格常量估算，到位判定用编码器实测位置。
  * - 任一路故障或反馈失效时停止另一路，置 FAULT；PTZ STOP 统一复位。
  */
 
@@ -128,8 +128,8 @@ static void prv_stop_all_axes(void) {
     brushed_motor_stop();
 }
 
-/* tilt 轴（M3 有刷）快照：就绪条件与估计位置。 */
-static bool prv_tilt_ready(double* position_rad, float* nominal_speed_rad_s) {
+/* tilt 轴（M3 有刷）快照：就绪条件与编码器实测位置。 */
+static bool prv_tilt_ready(double* position_rad) {
     brushed_telemetry_t telemetry;
     brushed_motor_get_telemetry(&telemetry);
     if (!telemetry.driver_ok || (telemetry.state == BRUSHED_STATE_FAULT) ||
@@ -140,9 +140,6 @@ static bool prv_tilt_ready(double* position_rad, float* nominal_speed_rad_s) {
     }
     if (position_rad != NULL) {
         *position_rad = telemetry.position_rad;
-    }
-    if (nominal_speed_rad_s != NULL) {
-        *nominal_speed_rad_s = telemetry.nominal_speed_rad_s;
     }
     return true;
 }
@@ -159,7 +156,7 @@ static bool prv_pan_ready(foc_telemetry_t* telemetry, foc_params_t* params) {
     return true;
 }
 
-/* 下发协调位置运动：pan 走 FOC（模式/缩放/使能），tilt 走 M3 开环位置执行器。 */
+/* 下发协调位置运动：pan 走 FOC（模式/缩放/使能），tilt 走 M3 编码器位置闭环。 */
 static esp_err_t prv_start_sync_move(const ptz_sync_plan_t* plan) {
     /* pan（M1）：位置模式 + 时间缩放 + 使能。 */
     esp_err_t err = foc_motor_set_mode((uint8_t)PTZ_PAN_MOTOR_ID, FOC_MODE_POSITION,
@@ -183,7 +180,7 @@ static esp_err_t prv_start_sync_move(const ptz_sync_plan_t* plan) {
         return err;
     }
 
-    /* tilt（M3）：开环位置模式 + 使能（无时间缩放概念，按估计速度近似到达）。 */
+    /* tilt（M3）：编码器位置闭环 + 使能（无时间缩放概念，按满速估算近似到达）。 */
     err = brushed_motor_set_mode(BRUSHED_MODE_POSITION, plan->target_rad[PTZ_AXIS_TILT]);
     if (err != ESP_OK) {
         APP_LOGE(TAG, "tilt set mode failed err=%d", (int)err);
@@ -230,12 +227,11 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
         return ESP_ERR_INVALID_STATE;
     }
     double tilt_position_rad = 0.0;
-    float tilt_nominal_speed_rad_s = 0.0f;
-    if (!prv_tilt_ready(&tilt_position_rad, &tilt_nominal_speed_rad_s)) {
+    if (!prv_tilt_ready(&tilt_position_rad)) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* pan：FOC 限幅与轨迹时长估算；tilt：按名义速度估算开环时长。 */
+    /* pan：FOC 限幅与轨迹时长估算；tilt：按满速规格常量估算时长。 */
     ptz_sync_plan_t plan = {0};
     double move_times[PTZ_AXIS_COUNT] = {0.0};
     double common_time_s = 0.0;
@@ -251,10 +247,8 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
     }
 
     plan.target_rad[PTZ_AXIS_TILT] = command->tilt_rad;
-    if (tilt_nominal_speed_rad_s > 0.0f) {
-        move_times[PTZ_AXIS_TILT] =
-            fabs(command->tilt_rad - tilt_position_rad) / (double)tilt_nominal_speed_rad_s;
-    }
+    move_times[PTZ_AXIS_TILT] =
+        fabs(command->tilt_rad - tilt_position_rad) / (double)BRUSHED_FULL_SPEED_RAD_S;
     if (move_times[PTZ_AXIS_TILT] > common_time_s) {
         common_time_s = move_times[PTZ_AXIS_TILT];
     }
@@ -303,7 +297,7 @@ esp_err_t ptz_motion_set_velocity(const ptz_velocity_command_t* command) {
     if (!prv_pan_ready(&pan_telemetry, &pan_params)) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (!prv_tilt_ready(NULL, NULL)) {
+    if (!prv_tilt_ready(NULL)) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -352,8 +346,8 @@ esp_err_t ptz_motion_move_axis(ptz_axis_t axis, double target_rad, float velocit
     }
 
     if (axis == PTZ_AXIS_TILT) {
-        /* tilt（M3）：开环位置执行器，速度上限由名义速度间接决定，忽略缩放参数。 */
-        if (!prv_tilt_ready(NULL, NULL)) {
+        /* tilt（M3）：编码器位置闭环，速度上限由满速规格间接决定，忽略缩放参数。 */
+        if (!prv_tilt_ready(NULL)) {
             return ESP_ERR_INVALID_STATE;
         }
         esp_err_t err = brushed_motor_set_mode(BRUSHED_MODE_POSITION, target_rad);
@@ -365,7 +359,7 @@ esp_err_t ptz_motion_move_axis(ptz_axis_t axis, double target_rad, float velocit
             brushed_motor_stop();
             return err;
         }
-        APP_LOGI(TAG, "tilt move target=%.4f (open-loop)", target_rad);
+        APP_LOGI(TAG, "tilt move target=%.4f (encoder closed-loop)", target_rad);
         return ESP_OK;
     }
 
@@ -491,7 +485,7 @@ void ptz_motion_tick(void) {
         if (pan_done && tilt_done) {
             s_ptz.state = PTZ_MOTION_HOLDING;
             prv_set_reason("holding");
-            APP_LOGI(TAG, "coordinated move reached target, holding pan=%.4f tilt(est)=%.4f",
+            APP_LOGI(TAG, "coordinated move reached target, holding pan=%.4f tilt=%.4f",
                      pan_telemetry.angle_rad, tilt_telemetry.position_rad);
         }
     }
