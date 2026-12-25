@@ -1,5 +1,14 @@
 # 坑点记录
 
+## 2026-12-25 foc_debug 网页 M3 模式下拉被 50 Hz 遥测覆盖导致发错 MODE（已修复并 COM3 实机复测）
+
+- 现象：在 M3 完整控制卡把模式下拉选为 VELOCITY 并填目标 -2/2，点击「设置模式与目标」后实际发出 `M3 MODE POSITION 2`；ENABLE 后 M3 以 97% 占空比冲向 2 rad 位置目标（实测 350 ms 到 0.83 rad），存在机械超程风险。
+- 原因：`tools/foc_debug.html` 的 `handleLine()` 处理 `TELE id=3` 时，只要 M3 未运行就无条件执行 `m3Ui.modeSelect.value = mode === 'v' ? 'VELOCITY' : 'POSITION'`；固件 50 Hz 遥测持续把用户刚选择的 VELOCITY 覆盖回设备当前 POSITION。
+- 解决过程：仅在设备遥测模式实际变化时回填下拉框（`isModeChanged`），保持用户选择；同步更新 M3 零参考提示文案、新增 `位置归零 ZERO` 按钮，并更新 `doc/FOC_DEBUG_GUIDE.md`（补充 `M3 ZERO`、修正旧零参考描述）。
+- 证据：`tools/foc_debug.html` 的 `handleLine()`、`m3Ui.btnZero` 事件；COM3 实机复测 `M3 MODE VELOCITY -2` 正确发送、duty=12.12%、dir=-1、vel=-0.172 rad/s，`M3 ZERO` 空闲 OK/运行中拒绝。
+- 当前状态：已修复并实机复测通过。
+- 遗留风险：M3 串口直接模式无软件角度包络保护，网页测试速度/大位置目标时必须限制时长并随时 STOP；修复前那次 `POSITION 2` 实际运动到 0.83 rad 未确认机械限位余量。
+
 ## 2026-12-25 有刷电机位置零参考随 MODE/使能自动清零导致绝对目标漂移（已修复并 COM3 实机验证）
 
 - 现象/风险：`brushed_motor` 在每次 `MODE`、使能或直接占空比命令时调用 `prv_reset_position_locked()` 清零编码器累计计数，而 `ptz_motion` 与 `stand_motion` 按上电后的绝对角度下发目标；连续 `PTZ MOVE` 或重新使能时，旧位置被当成 0，目标误差按新零点计算，造成行程累加/漂移，`ptz_motion_tick` 到位判定与 `stand` 零位换算也会偏。

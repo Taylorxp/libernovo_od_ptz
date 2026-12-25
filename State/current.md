@@ -1,5 +1,15 @@
 # 当前状态
 
+## 2026-12-25 网页调试台实机联调（foc_debug Web Serial COM3 + ble_debug Web Bluetooth）
+
+- 环境：Chrome 159 独立配置 + 本地静态服务器，真实 Web Serial/Web Bluetooth 连接 OD-PTZ（COM3 / BLE），固件为本次已烧录版本（commit c7d77f2 + 本地有刷提交，含 M3 有载 16 RPM 基准、绝对零参考与 `enc_inv=1` 默认极性）。
+- `tools/foc_debug.html` 实机验证（Web Serial 选择 COM3）：页面 1.1.0 自动同步 `TELEM 50`/`VER`/`STATS`/`PTZ GET`/`M1/M2/M3 GET` 正常；M3 快捷位置 +0.1 rad 到位 0.1036 rad 并保持心跳；同模式快捷位置 0 仅发 `M3 TARGET 0` 回到 -0.0014 rad；FWD/REV 30% 分别测得 dir +1/-1、duty 30%、位置 ±0.045 rad 后停止；PTZ `0 0.03` 到位 holding（tilt 0.0280 rad）后 STOP 回 idle；断开串口后页面回未连接。
+- 发现并修复页面问题：`handleLine()` 每帧 `TELE id=3` 在未运行时都回填 M3 模式下拉框，50 Hz 遥测会覆盖用户选择的 VELOCITY，导致完整控制卡实际发出 `M3 MODE POSITION 2`；已改为仅在设备模式实际变化时回填（`isModeChanged`），实机复测选择 VELOCITY 输入 -2 正确发送 `M3 MODE VELOCITY -2`，ENABLE 后 duty=12.12%（2/16×97）、dir=-1、vel=-0.172 rad/s。
+- 同步页面/文档：M3 控制卡新增「位置归零 ZERO」按钮（空闲 OK、运行中 `ERR zero rejected (idle required)` 已实机验证）；更新 M3 零参考提示文案与 `doc/FOC_DEBUG_GUIDE.md`（M3 命令补充 `M3 ZERO`，移除“每次 MODE/使能重建零参考”旧描述）。
+- `tools/ble_debug.html` 实机验证（Web Bluetooth 名称过滤连接 OD-PTZ）：NUS 订阅成功，0x9A 使能后 0x85 反馈约 67~72 Hz、`0x11` 静止就绪；三电机快捷卡 axis1(M3) +1° 目标 100 cdeg 实测 80 cdeg、回零目标 0 实测 16 cdeg、-1° 目标 -84 cdeg 实测 -72 cdeg（均在 0.005 rad 死区内），全部停止后目标钉在当前实测；轴2静止判据与三轴反馈解析正常。
+- 风险记录：修复前验证时 `M3 MODE POSITION 2` + ENABLE 曾使 M3 在 97% 占空比下运行约 350 ms 至 0.83 rad（约 47°）后被 STOP 停止；修复模式选择覆盖后不再出现，后续网页操作均限制在小角度/短脉冲。
+- 状态：页面与文档改动已复测通过，已提交为 fix(debug-web) 提交。
+
 ## 2026-12-25 两份网页调试适配三电机并新增三电机快捷调试（Comet change: web-debug-three-motor-quick）
 
 - `tools/foc_debug.html`（PAGE_VERSION 1.1.0）：角色修正为 M1 水平 pan、M2 横滚 roll、M3 俯仰 tilt；PTZ tilt 改用 M3 遥测与 `取当前角度`；新增 M3 数值遥测（`TELE id=3` 与 `OK M3 PARAMS`）与完整控制卡（MODE/TARGET/FWD/REV/ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT/CAL/ENC/ENCINV/GET）；新增独立「三电机快捷调试」区域（M1/M2 速度±10/0 与位置 0°/90°/180°、M3 位置 0/±0.1 rad、速度±10/0、正转/反转 30%、停止；未使能先 MODE、就绪后补 ENABLE，运行中同模式仅 TARGET）；连接后自动发 `M3 GET`；自动心跳与 `STOP ALL` 覆盖 M3；保留 M1/M2 原有控制与双轴曲线，M3 不加入曲线。
