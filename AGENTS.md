@@ -61,29 +61,23 @@
 
 ## 硬件约束
 
-- 当前固件只支持 OD2 新板：ESP32-S3，8 MB Flash，8 MB Octal PSRAM，主频 240 MHz。
-- 系统控制台使用 USB Serial/JTAG；USB 口只承载文本调试命令和日志，不承载 adapter 二进制协议。
-- JCB35N 升降桌使用 UART1：GPIO17 TX、GPIO18 RX，9600-8-N-1。
-- M0603B223 使用 UART2：GPIO47 TX、GPIO48 RX，115200-8-N-1，GPIO47/48 禁止复用。
-- M0603B223 正常外伸命令上限为 225 mm，结构极限为 230 mm；普通目标不得直接指向 230 mm。
-- 小桌板目标上限和结构极限由注册键盘驱动元数据提供，随动、档位和键盘应用不得写死具体驱动型号或专属上限。
-- 应用层小桌板组件统一使用 `keyboard` 命名；应用层不得出现具体驱动型号或 `motor` 标识，驱动操作表只在 `od2_keyboard_start()` 初始化时注册。
-- 运动命令必须先返回受理/拒绝结果；若后续遇到阻挡、驱动故障、目标不可达或超时，必须通过带原请求标识的终态事件报告失败，同时保持控制入口可接收下一笔合法命令。
-- 小桌板机械原点唯一来源为 GPIO41 低有效限位开关；任何回零路径都必须实际触发开关。
-- 上电时若 GPIO41 已触发，必须先向外释放、确认开关释放并停稳，再重新向内触发开关确认原点。
-- 外伸方向发生堵转时立即停止并上报遇阻，仅终止当前这次运动；后续新的位置命令或随动命令可解除遇阻锁存并重新控制（含向外方向），向内收回和重新回零始终允许。
-- 外伸堵转电流暂定 3000 mA、连续 500 ms、位置变化不超过 0.5 mm，最终值必须实机标定。
-- M0603B223 协议、速度方向、位置换算、回零和故障判定以 `drivers/od2_m0603` 中复用的旧驱动代码为准，不采用与代码冲突的说明文档。
-- M0603B223 供电桥：MODE=GPIO11、nRESET=GPIO14、nSLEEP=GPIO13、nFAULT=GPIO12、
-  AIN1/EN=GPIO9、AIN2/PH=GPIO10、BIN1=GPIO46、BIN2=GPIO3。
-- 上电和异常退出时 AIN1/AIN2/BIN1/BIN2 必须保持低电平；GPIO46 和 GPIO3 为 strap 脚，必须复核启动电平。
-- M0603B223 小桌板电机电流全部来自串口反馈解析（Iq 电流与母线电流），不使用 GPIO16 ADC；GPIO16 固定用作压力膜 A 路。
-- GN1650 手控器使用 GPIO5 CLK、GPIO6 DIO，两线协议不是标准 I2C；J11 的 INT 线当前不使用。
-- GN1650 三数码管固定显示桌子高度厘米值，显示无效时使用 `---`；不得用常驻故障、档位或托盘位置替代桌高显示。
-- TOF 使用 I2C1：GPIO38 SDA、GPIO39 SCL，地址 0x29；当前 `CONFIG_APP_TOF_SENSOR_COUNT=1`，GPIO40 仅在槽数大于 1 时用于菊花链。
+- 当前固件目标硬件为 OD-PTZ 三电机设备：ESP32-S3，8 MB Flash，8 MB Octal PSRAM，主频 240 MHz，双核；完整引脚分配见 `docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`。
+- 系统控制台使用 USB Serial/JTAG（固定占用 GPIO19 D−、GPIO20 D+，GPIO20 禁止复用）；USB 口只承载文本调试命令和日志，不承载 BLE 二进制协议。
+- 固件不使用任何 UART/SPI 外设引脚；BLE 使用 NimBLE NUS 服务（设备名 `OD-PTZ`，Service/Write/Notify UUID 为 `6E400001/2/3-B5A3-F393-E0A9-E50E24DCCA9E`），二进制线协议与 USB 文本通道相互独立。
+- 电机 M1/M2 为 FOC 无刷电机：M1 三相 PWM=GPIO16/15/7、EN=GPIO6、AS5600 I2C0 SDA=GPIO5/SCL=GPIO4、MCPWM group 0；M2 三相 PWM=GPIO13/12/11、EN=GPIO10、AS5600 I2C1 SDA=GPIO3/SCL=GPIO8、MCPWM group 1。MCPWM 20 kHz 中心对齐，AS5600 地址固定 0x36、I2C 400 kHz。
+- 两颗 AS5600 地址相同，必须分别挂独立 I2C 控制器（port 0 与 port 1），禁止并联到同一总线。
+- M1/M2 驱动 EN 高电平使能、上电默认低电平；初始化后自动执行对齐，对齐完成前保持停止；运行中超过 1.5 s 无心跳、超速、编码器采样间隔超过 10 ms、角度跳变超限、I2C 连续失败或磁状态无效必须保护停机。
+- 电机 M3 为 YF-80 有刷电机（tilt 轴）：PWM1=GPIO42、PWM2=GPIO41、EN=GPIO40、CURR=GPIO9（ADC1_CH8）；LEDC 8 kHz，占空比硬限 97%，不得输出 100%。
+- M3 驱动真值表：EN=0 滑行；EN=1 且仅 PWM1 有占空比为正转；EN=1 且仅 PWM2 有占空比为反转；EN=1 且双 PWM 为 0 为刹车。上电与异常退出必须 EN=0。
+- M3 编码器 180B 使用 GPIO1（ENC_A）/GPIO2（ENC_B），内部上拉 + PCNT 正交四倍频，输出轴 4488 counts/转；增量编码器无绝对零点，每次进入执行（使能/MODE/FWD/REV）时清零重建零参考。
+- M3 保护：CURR 换算 0–3.48 V ↔ 0–10 A，需 `M3 CAL` 校准零偏；电流 >8.0 A 持续 500 ms 或占空比 ≥30% 持续 1 s 且位移 <0.05 rad 触发故障滑行停机，电流回落/M3 STOP 后恢复；运行中超过 1.5 s 无心跳滑行停机；M3 停止后无带电保持。
+- 轴映射：串口 PTZ 的 pan=M1、tilt=M3；BLE 协议 axis0 yaw=M1（符号取反）、axis1 pitch=M3（直接映射）、axis2 roll=M2（直接映射）。
+- BLE 安全包络：axis0 ±9,000 cdeg、axis1 −1,200…+600 cdeg、axis2 −10,000…+9,000 cdeg；`0x81` 会话 keepalive 超时 1,000 ms，断连或超时后停止轨迹/伺服并保持姿态，M3 滑行。
 - 双 OTA 分区固定为 app0/app1 各 0x3C0000，NVS 为 0x70000，不得压缩 OTA 回滚能力。
 - 所有 FreeRTOS 任务栈使用内部 RAM；高频通信禁止动态分配、阻塞日志和大局部数组。
-- M0603B223 高频通信采用独立任务、RX 环形缓冲、TX 最新值邮箱和遥测快照，原始高频帧不得进入发布订阅总线。
+- BLE 通道采用独立 `stand` 任务 5 ms 节拍、RX 环形缓冲（256 字节）与事件队列，原始高频帧不得进入发布订阅总线。
+- 运动命令必须先返回受理/拒绝结果；若后续遇到阻挡、驱动故障、目标不可达或超时，必须通过带原请求标识的终态事件报告失败，同时保持控制入口可接收下一笔合法命令。
+- 引脚与硬件配置以源码为准：`main/foc_config.c/.h`、`main/brushed/*`、`main/drivers/*`、`main/ble/stand_ble.c`、`sdkconfig`；修改接线须同步更新代码与 `docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`。
 
 ## 开发流程要求
 
