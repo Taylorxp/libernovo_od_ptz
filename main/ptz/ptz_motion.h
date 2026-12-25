@@ -3,9 +3,10 @@
 
 /**
  * @file ptz_motion.h
- * @brief PTZ 双轴运动编排接口：在现有 foc_motor 之上实现 pan/tilt 协调运动与故障联动。
+ * @brief PTZ 双轴运动编排接口：pan/tilt 协调运动与故障联动。
  *
- * 轴映射：水平 pan = M1（motor_id=0），俯仰 tilt = M2（motor_id=1）。
+ * 轴映射：水平 pan = M1（FOC motor_id=0），俯仰 tilt = M3（YF-80 有刷，
+ * 开环位置执行器 + 航位推算估计）。
  * 本模块不创建任务和队列，所有接口在串口控制台任务中调用。
  */
 

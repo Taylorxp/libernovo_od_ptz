@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 
 #include "app_log.h"
+#include "brushed_motor.h"
 #include "firmware_version.h"
 #include "foc_config.h"
 #include "foc_motor.h"
@@ -42,6 +43,12 @@ void app_main(void) {
         if (err != ESP_OK) {
             APP_LOGE(TAG, "foc motor %u init failed, err=%d", (unsigned)(motor_id + 1U), (int)err);
         }
+    }
+
+    /* 电机 3（YF-80 有刷，TILT 轴）：初始化失败仅记录错误，不影响其余模块。 */
+    err = brushed_motor_init();
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "brushed motor init failed, err=%d", (int)err);
     }
 
     /* 两路电机初始化后建立 PTZ 双轴运动编排层，统一管理 pan/tilt 协调运动。 */

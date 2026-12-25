@@ -2,8 +2,10 @@
  * @file stand_motion.c
  * @brief 支架运控层实现：A6 伺服外环、A0 Hermite 关键帧轨迹、会话看门狗。
  *
- * 电机统一在位置闭环下驱动：伺服把偏移按动态特性积分成位置目标，
- * 轨迹每节拍直接下发曲线位置；目标位置统一经软件包络限幅。
+ * 三电机混合驱动：axis0(yaw)与 axis2(roll)由 FOC 电机位置闭环执行；
+ * axis1(pitch)由 YF-80 有刷电机开环执行（无编码器，位置反馈为航位推算估计）。
+ * 伺服把偏移按动态特性积分成位置目标，轨迹每节拍直接下发曲线位置；
+ * 目标位置统一经软件包络限幅。
  * 所有共享状态由互斥锁保护，handle_frame 与 tick 可运行在不同任务上下文。
  */
 
@@ -18,9 +20,15 @@
 #include "esp_timer.h"
 
 #include "app_log.h"
+#include "brushed_motor.h"
 #include "foc_motor.h"
 
 static const char* TAG = "[stand_motion]";
+
+/* 协议轴数量：axis0=yaw、axis1=pitch、axis2=roll。 */
+enum {
+    STAND_AXIS_COUNT = 3,
+};
 
 /* rad 与 cdeg 换算：1 rad = 18000/pi cdeg。 */
 #define STAND_RAD_TO_CDEG (18000.0 / M_PI)
@@ -45,15 +53,17 @@ static const char* TAG = "[stand_motion]";
 
 /** 单轴运控状态。 */
 typedef struct {
-    uint8_t motor_id;           /*!< 电机编号（0=pan，1=tilt）。 */
-    int axis_sign;              /*!< 协议轴到电机角度的符号：axis0=-1，axis1=+1。 */
+    uint8_t axis_id;            /*!< 协议轴编号（0=yaw，1=pitch，2=roll）。 */
+    uint8_t motor_id;           /*!< FOC 电机编号（仅 is_brushed=false 时有效）。 */
+    bool is_brushed;            /*!< 本轴是否由有刷电机 3（开环）执行。 */
+    int axis_sign;              /*!< 协议轴到电机角度的符号：axis0=-1，axis1/axis2=+1。 */
     int16_t min_cdeg;           /*!< 软件安全包络下限。 */
     int16_t max_cdeg;           /*!< 软件安全包络上限。 */
     bool zero_valid;            /*!< 零点是否已捕获。 */
     double zero_rad;            /*!< 协议零点对应的电机角度，单位 rad。 */
     double hold_target_rad;     /*!< 当前位置目标（电机坐标系），单位 rad。 */
-    bool output_enabled;        /*!< 本轴闭环输出是否已使能。 */
-    int64_t enable_request_us;  /*!< 最近一次使能请求时刻，用于区分使能过渡与 FOC 侧停机。 */
+    bool output_enabled;        /*!< 本轴输出是否已使能。 */
+    int64_t enable_request_us;  /*!< 最近一次使能请求时刻，用于区分使能过渡与电机侧停机。 */
     /* A6 伺服。 */
     double servo_target_cdeg;   /*!< 伺服积分出的协议轴目标位置，单位 cdeg。 */
     bool servo_active;          /*!< A6 伺服本拍正在驱动电机（超过死区）。 */
@@ -68,6 +78,16 @@ typedef struct {
     stand_keyframe_t pending_keyframes[STAND_TRAJECTORY_KEYFRAME_CAPACITY]; /*!< 排队轨迹关键帧。 */
     uint8_t pending_count;      /*!< 排队轨迹关键帧数。 */
 } stand_axis_t;
+
+/** 轴后端统一快照：屏蔽 FOC 与有刷电机的状态/遥测差异。 */
+typedef struct {
+    bool running;    /*!< 执行中（FOC RUNNING / 有刷 RUNNING）。 */
+    bool idle;       /*!< 空闲（FOC IDLE / 有刷 IDLE）。 */
+    bool fault;      /*!< 故障。 */
+    bool aligning;   /*!< 对齐中（仅 FOC）。 */
+    bool zero_ready; /*!< 零点捕获条件是否满足（FOC 对齐+反馈有效 / 有刷驱动就绪）。 */
+    double angle_rad; /*!< 当前位置：FOC 编码器角度 / 有刷估计位置。 */
+} stand_axis_snapshot_t;
 
 /** 通知事件队列条目（编码后的完整帧）。 */
 typedef struct {
@@ -86,25 +106,90 @@ static struct {
     int16_t offset_x_cdeg;      /*!< 最新 offsetX。 */
     int16_t offset_y_cdeg;      /*!< 最新 offsetY。 */
     uint16_t offset_lease;      /*!< 最新租约位掩码。 */
-    stand_axis_t axes[2];       /*!< axis0=yaw(pan)、axis1=pitch(tilt)。 */
+    stand_axis_t axes[STAND_AXIS_COUNT]; /*!< axis0=yaw(M1)、axis1=pitch(M3 有刷)、axis2=roll(M2)。 */
     stand_event_t events[STAND_EVENT_QUEUE_DEPTH]; /*!< 通知事件环形队列。 */
     uint8_t event_head;         /*!< 队列写指针。 */
     uint8_t event_tail;         /*!< 队列读指针。 */
 } s_stand;
 
+/* 读取轴后端统一快照：FOC 电机走 foc_motor，有刷轴走 brushed_motor。 */
+static void prv_axis_snapshot(const stand_axis_t* axis, stand_axis_snapshot_t* out) {
+    memset(out, 0, sizeof(*out));
+    if (axis->is_brushed) {
+        brushed_telemetry_t telemetry;
+        brushed_motor_get_telemetry(&telemetry);
+        out->running = (telemetry.state == BRUSHED_STATE_RUNNING);
+        out->idle = (telemetry.state == BRUSHED_STATE_IDLE);
+        out->fault = (telemetry.state == BRUSHED_STATE_FAULT);
+        out->zero_ready = telemetry.driver_ok && !out->fault;
+        out->angle_rad = telemetry.position_rad;
+    } else {
+        foc_telemetry_t telemetry;
+        foc_motor_get_telemetry(axis->motor_id, &telemetry);
+        out->running = (telemetry.state == FOC_STATE_RUNNING);
+        out->idle = (telemetry.state == FOC_STATE_IDLE);
+        out->fault = (telemetry.state == FOC_STATE_FAULT);
+        out->aligning = (telemetry.state == FOC_STATE_ALIGNING);
+        out->zero_ready = telemetry.aligned && telemetry.feedback_valid;
+        out->angle_rad = telemetry.angle_rad;
+    }
+}
+
+/* 配置轴后端位置模式与初始目标（FOC 位置闭环 / 有刷开环位置执行器）。 */
+static esp_err_t prv_axis_configure_position(const stand_axis_t* axis, double target_rad) {
+    if (axis->is_brushed) {
+        return brushed_motor_set_mode(BRUSHED_MODE_POSITION, target_rad);
+    }
+    return foc_motor_set_mode(axis->motor_id, FOC_MODE_POSITION, target_rad);
+}
+
+/* 在线更新轴后端位置目标。 */
+static esp_err_t prv_axis_update_target(const stand_axis_t* axis, double target_rad) {
+    if (axis->is_brushed) {
+        return brushed_motor_set_target(target_rad);
+    }
+    return foc_motor_set_target(axis->motor_id, target_rad);
+}
+
+/* 使能轴后端输出。 */
+static esp_err_t prv_axis_enable(const stand_axis_t* axis) {
+    if (axis->is_brushed) {
+        return brushed_motor_set_enabled(true);
+    }
+    return foc_motor_set_enabled(axis->motor_id, true);
+}
+
+/* 请求轴后端停止（滑行/停机）。 */
+static void prv_axis_stop(const stand_axis_t* axis) {
+    if (axis->is_brushed) {
+        brushed_motor_stop();
+    } else {
+        foc_motor_stop(axis->motor_id);
+    }
+}
+
+/* 刷新轴后端心跳。 */
+static void prv_axis_heartbeat(const stand_axis_t* axis) {
+    if (axis->is_brushed) {
+        brushed_motor_heartbeat();
+    } else {
+        foc_motor_heartbeat(axis->motor_id);
+    }
+}
+
 /**
- * @brief 捕获协议零点：电机完成对齐后把当前角度定义为该轴 0 cdeg。
+ * @brief 捕获协议零点：后端就绪后把当前角度定义为该轴 0 cdeg。
  *
  * @param[in,out] axis 轴状态。
- * @param[in] telemetry 电机遥测快照。
+ * @param[in] snapshot 轴后端快照。
  */
-static void prv_capture_zero(stand_axis_t* axis, const foc_telemetry_t* telemetry) {
-    if (!axis->zero_valid && telemetry->aligned && telemetry->feedback_valid) {
-        axis->zero_rad = telemetry->angle_rad;
-        axis->hold_target_rad = telemetry->angle_rad;
+static void prv_capture_zero(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
+    if (!axis->zero_valid && snapshot->zero_ready) {
+        axis->zero_rad = snapshot->angle_rad;
+        axis->hold_target_rad = snapshot->angle_rad;
         axis->servo_target_cdeg = 0.0;
         axis->zero_valid = true;
-        APP_LOGI(TAG, "axis zero captured, axis=%d zero=%.4frad", axis->motor_id == 0 ? 0 : 1,
+        APP_LOGI(TAG, "axis zero captured, axis=%u zero=%.4frad", (unsigned)axis->axis_id,
                  axis->zero_rad);
     }
 }
@@ -165,33 +250,34 @@ static void prv_push_event(const uint8_t* bytes, uint8_t length) {
 }
 
 /**
- * @brief 使能指定轴的位置闭环：以当前角度为初始目标，失败记录日志。
+ * @brief 使能指定轴的位置输出：以当前角度为初始目标，失败记录日志。
  *
  * @param[in,out] axis 轴状态。
- * @param[in] telemetry 电机遥测快照。
+ * @param[in] snapshot 轴后端快照。
  */
-static void prv_enable_output(stand_axis_t* axis, const foc_telemetry_t* telemetry) {
+static void prv_enable_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
     if (axis->output_enabled || !axis->zero_valid) {
         return;
     }
     /* 伺服积分基准从当前实测位置重新开始，避免陈旧目标引起跳变。 */
-    axis->servo_target_cdeg = prv_clamp_to_envelope(axis, prv_motor_rad_to_axis_cdeg(axis, telemetry->angle_rad));
-    axis->hold_target_rad = telemetry->angle_rad;
-    esp_err_t err = foc_motor_set_mode(axis->motor_id, FOC_MODE_POSITION, telemetry->angle_rad);
+    axis->servo_target_cdeg = prv_clamp_to_envelope(axis,
+                                                    prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
+    axis->hold_target_rad = snapshot->angle_rad;
+    esp_err_t err = prv_axis_configure_position(axis, snapshot->angle_rad);
     if (err == ESP_ERR_INVALID_STATE) {
         /* 电机运行在其他模式：先请求停止，下一节拍再重试配置与使能。 */
-        foc_motor_stop(axis->motor_id);
+        prv_axis_stop(axis);
         return;
     }
     if (err == ESP_OK) {
-        err = foc_motor_set_enabled(axis->motor_id, true);
+        err = prv_axis_enable(axis);
     }
     if (err == ESP_OK) {
         axis->output_enabled = true;
         axis->enable_request_us = esp_timer_get_time();
-        APP_LOGI(TAG, "axis output enabled, axis=%d", axis->motor_id == 0 ? 0 : 1);
+        APP_LOGI(TAG, "axis output enabled, axis=%u", (unsigned)axis->axis_id);
     } else {
-        APP_LOGW(TAG, "axis enable failed, axis=%d err=%d", axis->motor_id == 0 ? 0 : 1, (int)err);
+        APP_LOGW(TAG, "axis enable failed, axis=%u err=%d", (unsigned)axis->axis_id, (int)err);
     }
 }
 
@@ -199,32 +285,34 @@ static void prv_enable_output(stand_axis_t* axis, const foc_telemetry_t* telemet
  * @brief 保持当前姿态：把位置目标钉在当前实测角度并同步伺服积分基准。
  *
  * @param[in,out] axis 轴状态。
- * @param[in] telemetry 电机遥测快照。
+ * @param[in] snapshot 轴后端快照。
  */
-static void prv_hold_position(stand_axis_t* axis, const foc_telemetry_t* telemetry) {
+static void prv_hold_position(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
     axis->traj_active = false;
     axis->pending_valid = false;
     axis->servo_active = false;
     if (axis->zero_valid) {
-        axis->servo_target_cdeg = prv_clamp_to_envelope(axis, prv_motor_rad_to_axis_cdeg(axis, telemetry->angle_rad));
+        axis->servo_target_cdeg = prv_clamp_to_envelope(axis,
+                                                        prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
     }
     if (axis->output_enabled) {
-        axis->hold_target_rad = telemetry->angle_rad;
-        (void)foc_motor_set_target(axis->motor_id, axis->hold_target_rad);
+        axis->hold_target_rad = snapshot->angle_rad;
+        (void)prv_axis_update_target(axis, axis->hold_target_rad);
     }
 }
 
 /**
  * @brief 停止轴输出并清伺服/轨迹状态（保持姿态语义由调用方先钉住目标）。
  *
- * 故障态电机已由 FOC 保护停机，不再下发停止命令以免清掉故障态。
+ * 故障态电机已由后端保护停机，不再下发停止命令以免清掉故障态。
+ * 有刷轴停止为滑行态（无带电保持）。
  *
  * @param[in,out] axis 轴状态。
- * @param[in] telemetry 电机遥测快照。
+ * @param[in] snapshot 轴后端快照。
  */
-static void prv_disable_output(stand_axis_t* axis, const foc_telemetry_t* telemetry) {
-    if (axis->output_enabled && telemetry->state != FOC_STATE_FAULT) {
-        foc_motor_stop(axis->motor_id);
+static void prv_disable_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
+    if (axis->output_enabled && !snapshot->fault) {
+        prv_axis_stop(axis);
     }
     axis->output_enabled = false;
     axis->traj_active = false;
@@ -296,10 +384,10 @@ static uint16_t prv_traj_remaining_ms(const stand_axis_t* axis, int64_t now_us) 
  * @brief 轨迹推进：到点则保持末帧位置并推 0xA7，随后接管排队续传。
  *
  * @param[in,out] axis 轴状态。
- * @param[in] telemetry 电机遥测快照。
+ * @param[in] snapshot 轴后端快照。
  * @param[in] now_us 当前单调时间，单位 us。
  */
-static void prv_tick_trajectory(stand_axis_t* axis, const foc_telemetry_t* telemetry, int64_t now_us) {
+static void prv_tick_trajectory(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot, int64_t now_us) {
     if (!axis->traj_active) {
         return;
     }
@@ -310,13 +398,13 @@ static void prv_tick_trajectory(stand_axis_t* axis, const foc_telemetry_t* telem
         axis->servo_target_cdeg = final_cdeg;
         if (axis->output_enabled) {
             axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, final_cdeg);
-            (void)foc_motor_set_target(axis->motor_id, axis->hold_target_rad);
+            (void)prv_axis_update_target(axis, axis->hold_target_rad);
         }
         uint8_t out[STAND_FRAME_MAX_SIZE];
-        const size_t len = stand_frame_build_axis_done(out, axis->traj_seq, (uint8_t)(0x01 << axis->motor_id));
+        const size_t len = stand_frame_build_axis_done(out, axis->traj_seq, (uint8_t)(0x01 << axis->axis_id));
         prv_push_event(out, (uint8_t)len);
-        APP_LOGI(TAG, "trajectory done, seq=%u axis=%d", (unsigned)axis->traj_seq,
-                 axis->motor_id == 0 ? 0 : 1);
+        APP_LOGI(TAG, "trajectory done, seq=%u axis=%u", (unsigned)axis->traj_seq,
+                 (unsigned)axis->axis_id);
         axis->traj_active = false;
         /* 接管已确认的续传轨迹。 */
         if (axis->pending_valid) {
@@ -333,7 +421,7 @@ static void prv_tick_trajectory(stand_axis_t* axis, const foc_telemetry_t* telem
     axis->servo_target_cdeg = position_cdeg;
     if (axis->output_enabled) {
         axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, position_cdeg);
-        (void)foc_motor_set_target(axis->motor_id, axis->hold_target_rad);
+        (void)prv_axis_update_target(axis, axis->hold_target_rad);
     }
 }
 
@@ -408,10 +496,10 @@ static void prv_handle_session(const stand_frame_t* frame) {
         s_stand.offset_y_cdeg = 0;
         if (!enabled) {
             /* 退出会话：伺服停止并保持姿态。 */
-            for (uint8_t i = 0; i < 2; ++i) {
-                foc_telemetry_t telemetry;
-                foc_motor_get_telemetry(s_stand.axes[i].motor_id, &telemetry);
-                prv_hold_position(&s_stand.axes[i], &telemetry);
+            for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+                stand_axis_snapshot_t snapshot;
+                prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+                prv_hold_position(&s_stand.axes[i], &snapshot);
             }
         }
         APP_LOGI(TAG, "tracking session %s", enabled ? "started" : "stopped");
@@ -450,10 +538,10 @@ static void prv_handle_track_offset(const stand_frame_t* frame) {
  * @param[in] sequence 帧 seq。
  */
 static void prv_handle_trajectory_stop(uint8_t sequence) {
-    for (uint8_t i = 0; i < 2; ++i) {
-        foc_telemetry_t telemetry;
-        foc_motor_get_telemetry(s_stand.axes[i].motor_id, &telemetry);
-        prv_hold_position(&s_stand.axes[i], &telemetry);
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+        prv_hold_position(&s_stand.axes[i], &snapshot);
     }
     APP_LOGI(TAG, "trajectory cleared by stop frame, seq=%u", (unsigned)sequence);
 }
@@ -485,8 +573,8 @@ static void prv_handle_trajectory(const stand_frame_t* frame, int64_t now_us) {
         }
         const uint8_t axis_id = block.axis_id;
         const uint8_t count = block.count;
-        if (axis_id > 1) {
-            continue; /* 缺 roll 电机：忽略 axis2 轴块，不回确认。 */
+        if (axis_id >= STAND_AXIS_COUNT) {
+            continue; /* 轴编号超出三轴范围：忽略，不回确认。 */
         }
         stand_axis_t* axis = &s_stand.axes[axis_id];
         if (count < 2) {
@@ -540,22 +628,34 @@ static void prv_handle_trajectory(const stand_frame_t* frame, int64_t now_us) {
         APP_LOGI(TAG, "trajectory accepted, seq=%u axis=%u kf=%u queued=%d", (unsigned)header.sequence,
                  (unsigned)axis_id, (unsigned)count, queue_behind ? 1 : 0);
         /* 使能该轴输出以执行轨迹。 */
-        foc_telemetry_t telemetry;
-        foc_motor_get_telemetry(axis->motor_id, &telemetry);
-        prv_enable_output(axis, &telemetry);
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(axis, &snapshot);
+        prv_enable_output(axis, &snapshot);
     }
 }
 
 esp_err_t stand_motion_init(void) {
     memset(&s_stand, 0, sizeof(s_stand));
+    /* axis0=yaw -> M1（FOC pan，符号取反），包络 ±90°。 */
+    s_stand.axes[0].axis_id = 0;
     s_stand.axes[0].motor_id = 0;
+    s_stand.axes[0].is_brushed = false;
     s_stand.axes[0].axis_sign = -1;
     s_stand.axes[0].min_cdeg = -9000;
     s_stand.axes[0].max_cdeg = 9000;
-    s_stand.axes[1].motor_id = 1;
+    /* axis1=pitch -> M3（YF-80 有刷 tilt，开环+估计反馈），包络维持 −12°~+6°。 */
+    s_stand.axes[1].axis_id = 1;
+    s_stand.axes[1].is_brushed = true;
     s_stand.axes[1].axis_sign = +1;
     s_stand.axes[1].min_cdeg = -1200;
     s_stand.axes[1].max_cdeg = 600;
+    /* axis2=roll -> M2（FOC roll，直接映射），包络含负横屏保持态。 */
+    s_stand.axes[2].axis_id = 2;
+    s_stand.axes[2].motor_id = 1;
+    s_stand.axes[2].is_brushed = false;
+    s_stand.axes[2].axis_sign = +1;
+    s_stand.axes[2].min_cdeg = -10000;
+    s_stand.axes[2].max_cdeg = 9000;
     s_stand.lock = xSemaphoreCreateMutex();
     if (s_stand.lock == NULL) {
         return ESP_ERR_NO_MEM;
@@ -598,49 +698,51 @@ void stand_motion_tick(const stand_tick_input_t* input) {
         return;
     }
     xSemaphoreTake(s_stand.lock, portMAX_DELAY);
-    for (uint8_t i = 0; i < 2; ++i) {
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
         stand_axis_t* axis = &s_stand.axes[i];
-        foc_telemetry_t telemetry;
-        foc_motor_get_telemetry(axis->motor_id, &telemetry);
-        prv_capture_zero(axis, &telemetry);
-        if (telemetry.state == FOC_STATE_FAULT) {
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(axis, &snapshot);
+        prv_capture_zero(axis, &snapshot);
+        if (snapshot.fault) {
             if (axis->output_enabled || axis->traj_active) {
-                APP_LOGW(TAG, "axis fault detected, hold state cleared, axis=%d",
-                         axis->motor_id == 0 ? 0 : 1);
+                APP_LOGW(TAG, "axis fault detected, hold state cleared, axis=%u",
+                         (unsigned)axis->axis_id);
             }
-            prv_disable_output(axis, &telemetry);
+            prv_disable_output(axis, &snapshot);
             continue;
         }
         if (axis->output_enabled) {
-            if (telemetry.state == FOC_STATE_RUNNING) {
-                /* FOC 运行中 1.5 s 无心跳即停机；stand 任务作为本地控制器每拍续期。 */
-                foc_motor_heartbeat(axis->motor_id);
-            } else if ((telemetry.state == FOC_STATE_IDLE) &&
+            if (snapshot.running) {
+                /* 电机运行中 1.5 s 无心跳即停机；stand 任务作为本地控制器每拍续期。 */
+                prv_axis_heartbeat(axis);
+            } else if (snapshot.idle &&
                        ((input->now_us - axis->enable_request_us) > STAND_OUTPUT_REENABLE_GRACE_US)) {
-                /* FOC 侧已停机（如外部 STOP）：清除标记，使后续运动命令可重新使能。 */
-                APP_LOGW(TAG, "axis output stopped by foc, re-arm, axis=%d", axis->motor_id == 0 ? 0 : 1);
+                /* 电机侧已停机（如外部 STOP）：清除标记，使后续运动命令可重新使能。 */
+                APP_LOGW(TAG, "axis output stopped by motor, re-arm, axis=%u", (unsigned)axis->axis_id);
                 axis->output_enabled = false;
             }
         }
         if (axis->traj_active) {
-            /* 轨迹执行需要闭环输出：零点就绪后自动使能。 */
-            prv_enable_output(axis, &telemetry);
+            /* 轨迹执行需要输出：零点就绪后自动使能。 */
+            prv_enable_output(axis, &snapshot);
         }
-        prv_tick_trajectory(axis, &telemetry, input->now_us);
-        /* A6 伺服：会话生效、无在途轨迹、对应轴租约位置位时驱动。 */
+        prv_tick_trajectory(axis, &snapshot, input->now_us);
+        /* A6 伺服：会话生效、无在途轨迹、对应轴租约位置位时驱动。
+         * 协议仅提供 offsetX/offsetY：axis0(yaw) 消费 offsetX、axis1(pitch) 消费 offsetY；
+         * axis2(roll) 无偏移字段，仅由 0xA0 轨迹驱动。 */
         const bool servo_allowed =
             s_stand.enabled_latch && s_stand.session_active && !axis->traj_active && axis->zero_valid;
-        if (servo_allowed && s_stand.offset_valid) {
+        if (servo_allowed && s_stand.offset_valid && (i <= 1)) {
             const stand_servo_input_t servo_input = {
                 .offset_cdeg = (i == 0) ? s_stand.offset_x_cdeg : s_stand.offset_y_cdeg,
                 .lease_active = (s_stand.offset_lease & ((i == 0) ? STAND_LEASE_YAW : STAND_LEASE_PITCH)) != 0,
                 .dt_s = input->dt_s,
             };
             prv_tick_servo(axis, &servo_input);
-            prv_enable_output(axis, &telemetry);
+            prv_enable_output(axis, &snapshot);
             if (axis->output_enabled) {
                 axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, axis->servo_target_cdeg);
-                (void)foc_motor_set_target(axis->motor_id, axis->hold_target_rad);
+                (void)prv_axis_update_target(axis, axis->hold_target_rad);
             }
         }
     }
@@ -651,10 +753,10 @@ void stand_motion_tick(const stand_tick_input_t* input) {
         s_stand.offset_valid = false;
         s_stand.offset_x_cdeg = 0;
         s_stand.offset_y_cdeg = 0;
-        for (uint8_t i = 0; i < 2; ++i) {
-            foc_telemetry_t telemetry;
-            foc_motor_get_telemetry(s_stand.axes[i].motor_id, &telemetry);
-            prv_hold_position(&s_stand.axes[i], &telemetry);
+        for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+            stand_axis_snapshot_t snapshot;
+            prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+            prv_hold_position(&s_stand.axes[i], &snapshot);
         }
         APP_LOGI(TAG, "tracking session timeout, hold position");
     }
@@ -707,12 +809,12 @@ size_t stand_motion_build_feedback(uint8_t* out, int64_t now_us) {
     memset(&feedback, 0, sizeof(feedback));
     uint16_t queue_remaining_ms = 0;
     bool moving = false;
-    for (uint8_t i = 0; i < 2; ++i) {
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
         const stand_axis_t* axis = &s_stand.axes[i];
         if (axis->zero_valid) {
-            foc_telemetry_t telemetry;
-            foc_motor_get_telemetry(axis->motor_id, &telemetry);
-            double position_cdeg = prv_motor_rad_to_axis_cdeg(axis, telemetry.angle_rad);
+            stand_axis_snapshot_t snapshot;
+            prv_axis_snapshot(axis, &snapshot);
+            double position_cdeg = prv_motor_rad_to_axis_cdeg(axis, snapshot.angle_rad);
             if (position_cdeg > 32767.0) {
                 position_cdeg = 32767.0;
             } else if (position_cdeg < -32768.0) {
@@ -753,10 +855,10 @@ void stand_motion_set_link(bool connected) {
         s_stand.offset_valid = false;
         s_stand.offset_x_cdeg = 0;
         s_stand.offset_y_cdeg = 0;
-        for (uint8_t i = 0; i < 2; ++i) {
-            foc_telemetry_t telemetry;
-            foc_motor_get_telemetry(s_stand.axes[i].motor_id, &telemetry);
-            prv_hold_position(&s_stand.axes[i], &telemetry);
+        for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+            stand_axis_snapshot_t snapshot;
+            prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+            prv_hold_position(&s_stand.axes[i], &snapshot);
         }
         APP_LOGI(TAG, "link down, motion stopped and position held");
     }
@@ -765,11 +867,11 @@ void stand_motion_set_link(bool connected) {
 }
 
 bool stand_motion_is_ready(void) {
-    for (uint8_t i = 0; i < 2; ++i) {
-        foc_telemetry_t telemetry;
-        foc_motor_get_telemetry(s_stand.axes[i].motor_id, &telemetry);
-        if (telemetry.state == FOC_STATE_FAULT || telemetry.state == FOC_STATE_ALIGNING ||
-            !telemetry.aligned || !telemetry.feedback_valid) {
+    /* 两路 FOC 电机需对齐且反馈有效；有刷电机 3 需驱动就绪且无故障。 */
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+        if (snapshot.fault || snapshot.aligning || !snapshot.zero_ready) {
             return false;
         }
     }

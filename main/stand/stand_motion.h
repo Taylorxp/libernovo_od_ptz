@@ -6,8 +6,9 @@
  * @brief 支架运控层：协议轴映射、0xA6 伺服外环、0xA0 关键帧轨迹执行、
  *        会话看门狗与 0x85 反馈组装。
  *
- * 轴映射：axis0/yaw -> M1(pan)，符号取反；axis1/pitch -> M2(tilt)，直接映射；
- * axis2/roll 无电机，协议帧中相关内容忽略并在反馈中上报 0。
+ * 轴映射（三电机）：axis0/yaw -> M1(FOC pan)，符号取反；axis1/pitch ->
+ * M3(YF-80 有刷 tilt，开环+航位推算估计反馈)，直接映射；axis2/roll ->
+ * M2(FOC roll)，直接映射。
  * 本层不创建任务：handle_frame 由 BLE 写回调调用，tick 与反馈组装由
  * stand_ble 的周期任务调用，内部用互斥锁保护共享状态。
  * 行为与参数见 docs/PTZ_STAND_BLE_2AXIS.md。
@@ -98,7 +99,9 @@ size_t stand_motion_build_feedback(uint8_t* out, int64_t now_us);
 void stand_motion_set_link(bool connected);
 
 /**
- * @brief 查询两路电机是否均已对齐且反馈有效（0x86 ready 语义）。
+ * @brief 查询三路电机是否均已就绪（0x86 ready 语义）。
+ *
+ * 两路 FOC 电机已对齐且反馈有效，且有刷电机驱动已初始化且无故障。
  *
  * @return true 表示 ready。
  */
