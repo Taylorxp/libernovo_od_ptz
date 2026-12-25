@@ -1,12 +1,16 @@
 /**
  * @file serial_console.c
- * @brief 串口调试控制台实现：双电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
+ * @brief 串口调试控制台实现：三电机 USB Serial/JTAG 文本命令解析、参数下发与遥测输出。
  *
  * 行协议：遥测行包含 vlim（当前速度限幅 RPM），供上位机对齐目标设置范围。
- * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1` 或 `M2` 开头：
+ * - 上位机发送以换行结尾的 ASCII 命令，运动/参数命令必须以电机前缀 `M1`/`M2`/`M3` 开头：
  *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
- *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；第二路将前缀替换为 `M2`。
+ *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；M2 同 M1。
+ *   M3（YF-80 有刷，TILT，带编码器）：`M3 MODE VELOCITY <rpm>|POSITION <rad>`、`M3 TARGET <v>`、
+ *   `M3 FWD <duty>`、`M3 REV <duty>`、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、
+ *   `M3 ENC`（编码器计数/实测位置速度/极性）、`M3 ENCINV`（翻转编码器极性，运行时）、`M3 GET`；
+ *   `M3 SPEED` 已退役并返回提示；FOC 专属命令对 M3 返回错误。位置/速度反馈为编码器实测。
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  *   `VER` 返回 `OK VER fw=<固件标识> prot=<0|1> build=<YYYY-MM-DDTHH:MM:SS> commit=<短提交号>`。
@@ -34,6 +38,8 @@
 #include "esp_timer.h"
 
 #include "app_log.h"
+#include "brushed_encoder.h"
+#include "brushed_motor.h"
 #include "firmware_version.h"
 #include "foc_config.h"
 #include "foc_motor.h"
@@ -47,6 +53,8 @@ enum {
     SERIAL_CONSOLE_STATS_PERIOD_MS = 5000,
     SERIAL_CONSOLE_MAX_ARGS = 8,
     SERIAL_CONSOLE_FORMAT_BUFFER_BYTES = 320,
+    /* 控制台电机前缀数量：M1/M2（FOC）+ M3（有刷）。 */
+    SERIAL_CONSOLE_MOTOR_COUNT = 3,
 };
 
 /* 行缓冲与命令解析状态。 */
@@ -139,14 +147,14 @@ static void prv_reply(const char* format, ...) {
     prv_write_line(s_format_buffer);
 }
 
-/* 将外部传入的 M1/M2 前缀解析为内部电机编号（0/1）；格式非法或编号超出当前电机数量时返回 false。 */
+/* 将外部传入的 M1/M2/M3 前缀解析为内部电机编号（0/1/2）；格式非法或编号超出当前电机数量时返回 false。 */
 static bool prv_parse_motor_prefix(const char* text, uint8_t* motor_id) {
     if ((text == NULL) || (motor_id == NULL) || (text[0] != 'M') || (text[1] == '\0') ||
         (text[2] != '\0')) {
         return false;
     }
 
-    if ((text[1] < '1') || (text[1] > (char)('0' + FOC_MOTOR_COUNT))) {
+    if ((text[1] < '1') || (text[1] > (char)('0' + SERIAL_CONSOLE_MOTOR_COUNT))) {
         return false;
     }
 
@@ -214,6 +222,20 @@ static void prv_reply_params(uint8_t motor_id) {
               (double)params.velocity_ramp_v_s, (unsigned)s_telemetry_hz);
 }
 
+/* 输出电机 3（有刷）参数摘要行，供 M3 GET 与连接后初始同步使用。 */
+static void prv_reply_brushed_params(void) {
+    brushed_telemetry_t telemetry;
+    brushed_motor_get_telemetry(&telemetry);
+    prv_reply("OK M3 PARAMS state=%d mode=%d dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
+              "curr_off=%.3f cnt=%d enc_ok=%d enc_inv=%d ovc=%.2f fault=%u stop=%s\r\n",
+              (int)telemetry.state, (int)telemetry.mode, (int)telemetry.direction,
+              (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
+              telemetry.target, (double)telemetry.current_a, (double)telemetry.current_offset_v,
+              (int)telemetry.encoder_count, telemetry.encoder_ok ? 1 : 0,
+              telemetry.encoder_inverted ? 1 : 0, (double)telemetry.current_limit_a,
+              (unsigned)telemetry.fault_stops, telemetry.stop_reason);
+}
+
 /* 输出任务栈高水位与堆统计行。 */
 static void prv_reply_stats(void) {
     const uint32_t control_hwm = foc_motor_get_stack_high_water_mark();
@@ -226,11 +248,13 @@ static void prv_reply_stats(void) {
 
 /* 输出命令帮助说明。 */
 static void prv_reply_help(void) {
-    /* 双电机固件同时接受 M1/M2 前缀与全局 PTZ 命令。 */
-    prv_reply("OK HELP (M1/M2): M<n> MODE VELOCITY/POSITION <v> | TARGET <v> | ENABLE/DISABLE | HEARTBEAT | STOP | "
-              "ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | ACCEL <rpm_s> | RAMP <v_s> | "
-              "MOTOR <pole_pairs> <supply_v> | GET | PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | "
-              "HELP\r\n",
+    /* 三电机固件：M1/M2 走 FOC 命令集，M3 走有刷命令集，另有全局 PTZ 命令。 */
+    prv_reply("OK HELP (M1/M2 foc): M<n> MODE VELOCITY/POSITION <v> | TARGET <v> | ENABLE/DISABLE | "
+              "HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
+              "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET\r\n"
+              "OK HELP (M3 brushed): M3 MODE VELOCITY <rpm>/POSITION <rad> | TARGET <v> | FWD/REV <duty> | "
+              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ENC | ENCINV | GET | "
+              "PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | HELP\r\n",
               FOC_MAX_TELEMETRY_HZ);
 }
 
@@ -406,6 +430,191 @@ static void prv_handle_config_command(uint8_t motor_id, char* const args[], int 
     prv_reply("ERR unknown command, type HELP\r\n");
 }
 
+/* 处理电机 3（有刷 TILT）命令；命令字位于 args[0]。 */
+static void prv_dispatch_brushed_command(char* const args[], int argc) {
+    if (argc < 1) {
+        prv_reply("ERR missing motor command, type HELP\r\n");
+        return;
+    }
+
+    const char* command = args[0];
+
+    /* 任意合法的 M3 命令都视为该路上位机心跳，维持运行中的安全保护。 */
+    brushed_motor_heartbeat();
+
+    /* PTZ 协调流程占用期间只允许查询、心跳与停止，避免破坏双轴同步轨迹。 */
+    if (ptz_motion_is_coordinating()) {
+        if (strcmp(command, "STOP") == 0) {
+            ptz_motion_stop();
+            prv_reply("OK M3 STOP\r\n");
+            return;
+        }
+        if ((strcmp(command, "GET") != 0) && (strcmp(command, "HEARTBEAT") != 0) &&
+            (strcmp(command, "ENC") != 0)) {
+            prv_reply("ERR PTZ motion active, use PTZ STOP first\r\n");
+            return;
+        }
+    }
+
+    if (strcmp(command, "MODE") == 0) {
+        if ((argc < 3) || (args[1] == NULL) || (args[2] == NULL)) {
+            prv_reply("ERR usage: MODE VELOCITY|POSITION <target>\r\n");
+            return;
+        }
+        double target = 0.0;
+        if (!prv_parse_double(args[2], &target)) {
+            prv_reply("ERR invalid target\r\n");
+            return;
+        }
+        esp_err_t err;
+        if (strcmp(args[1], "VELOCITY") == 0) {
+            err = brushed_motor_set_mode(BRUSHED_MODE_VELOCITY, target);
+        } else if (strcmp(args[1], "POSITION") == 0) {
+            err = brushed_motor_set_mode(BRUSHED_MODE_POSITION, target);
+        } else {
+            prv_reply("ERR unknown mode\r\n");
+            return;
+        }
+        if (err == ESP_OK) {
+            prv_reply("OK M3 MODE %s %.4f\r\n", args[1], target);
+        } else {
+            prv_reply("ERR mode rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(command, "TARGET") == 0) {
+        if ((argc < 2) || (args[1] == NULL)) {
+            prv_reply("ERR usage: TARGET <value>\r\n");
+            return;
+        }
+        double target = 0.0;
+        if (!prv_parse_double(args[1], &target)) {
+            prv_reply("ERR invalid target\r\n");
+            return;
+        }
+        const esp_err_t err = brushed_motor_set_target(target);
+        if (err == ESP_OK) {
+            prv_reply("OK M3 TARGET %.4f\r\n", target);
+        } else {
+            prv_reply("ERR target rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if ((strcmp(command, "FWD") == 0) || (strcmp(command, "REV") == 0)) {
+        if ((argc < 2) || (args[1] == NULL)) {
+            prv_reply("ERR usage: FWD|REV <duty_pct 0..97>\r\n");
+            return;
+        }
+        float duty = 0.0f;
+        if (!prv_parse_float(args[1], &duty) || (duty < 0.0f) || (duty > 100.0f)) {
+            prv_reply("ERR invalid duty\r\n");
+            return;
+        }
+        const int8_t direction = (command[0] == 'F') ? 1 : -1;
+        const esp_err_t err = brushed_motor_set_duty(direction, duty);
+        if (err == ESP_OK) {
+            /* 就地复现限幅值回报，避免读到控制任务生效前的旧遥测。 */
+            if (duty > 97.0f) {
+                duty = 97.0f;
+            }
+            prv_reply("OK M3 %s duty=%.2f\r\n", command, (double)duty);
+        } else {
+            prv_reply("ERR duty rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(command, "ENABLE") == 0) {
+        const esp_err_t err = brushed_motor_set_enabled(true);
+        if (err == ESP_OK) {
+            prv_reply("OK M3 ENABLE\r\n");
+        } else {
+            prv_reply("ERR enable rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(command, "DISABLE") == 0) {
+        const esp_err_t err = brushed_motor_set_enabled(false);
+        if (err == ESP_OK) {
+            prv_reply("OK M3 DISABLE\r\n");
+        } else {
+            prv_reply("ERR disable rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(command, "STOP") == 0) {
+        brushed_motor_stop();
+        prv_reply("OK M3 STOP\r\n");
+        return;
+    }
+
+    if (strcmp(command, "BRAKE") == 0) {
+        brushed_motor_brake();
+        prv_reply("OK M3 BRAKE\r\n");
+        return;
+    }
+
+    if (strcmp(command, "HEARTBEAT") == 0) {
+        prv_reply("OK M3 HEARTBEAT\r\n");
+        return;
+    }
+
+    if (strcmp(command, "CAL") == 0) {
+        const esp_err_t err = brushed_motor_calibrate_current();
+        if (err == ESP_OK) {
+            brushed_telemetry_t telemetry;
+            brushed_motor_get_telemetry(&telemetry);
+            prv_reply("OK M3 CAL offset=%.3fV\r\n", (double)telemetry.current_offset_v);
+        } else {
+            prv_reply("ERR cal rejected (idle required), code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
+    if (strcmp(command, "SPEED") == 0) {
+        /* 编码器反馈启用后名义速度标定退役：不改变电机状态，返回明确提示。 */
+        prv_reply("ERR command SPEED retired: encoder feedback enabled, measured speed in use\r\n");
+        return;
+    }
+
+    if (strcmp(command, "ENC") == 0) {
+        brushed_telemetry_t telemetry;
+        brushed_motor_get_telemetry(&telemetry);
+        prv_reply("OK M3 ENC cnt=%d pos=%.4f vel=%.4f inv=%d enc_ok=%d\r\n",
+                  (int)telemetry.encoder_count, telemetry.position_rad,
+                  (double)telemetry.velocity_rad_s, telemetry.encoder_inverted ? 1 : 0,
+                  telemetry.encoder_ok ? 1 : 0);
+        return;
+    }
+
+    if (strcmp(command, "ENCINV") == 0) {
+        /* 一键翻转极性：运行时生效、不持久化（上电恢复默认 ENC_A 超前为正）。 */
+        const bool next = !brushed_encoder_is_inverted();
+        brushed_encoder_set_inverted(next);
+        prv_reply("OK M3 ENCINV inv=%d\r\n", next ? 1 : 0);
+        return;
+    }
+
+    if (strcmp(command, "GET") == 0) {
+        prv_reply_brushed_params();
+        return;
+    }
+
+    /* FOC 专属命令对 M3 返回明确错误，便于发现前缀误用。 */
+    if ((strcmp(command, "PID") == 0) || (strcmp(command, "LIMIT") == 0) || (strcmp(command, "LPF") == 0) ||
+        (strcmp(command, "ACCEL") == 0) || (strcmp(command, "RAMP") == 0) ||
+        (strcmp(command, "MOTOR") == 0) || (strcmp(command, "ALIGN") == 0)) {
+        prv_reply("ERR command %s not supported by M3 (foc only)\r\n", command);
+        return;
+    }
+
+    prv_reply("ERR unknown command, type HELP\r\n");
+}
+
 /* 返回 PTZ 状态名称，用于 PTZ GET 应答。 */
 static const char* prv_ptz_state_name(ptz_motion_state_t state) {
     switch (state) {
@@ -421,11 +630,11 @@ static const char* prv_ptz_state_name(ptz_motion_state_t state) {
     }
 }
 
-/* 处理全局 PTZ 命令：MOVE、VEL、GET、HEARTBEAT、STOP；所有 PTZ 命令刷新两路心跳。 */
+/* 处理全局 PTZ 命令：MOVE、VEL、GET、HEARTBEAT、STOP；所有 PTZ 命令刷新 pan/tilt 心跳。 */
 static void prv_handle_ptz_command(char* const args[], int argc) {
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        foc_motor_heartbeat(axis);
-    }
+    /* PTZ 轴映射：pan=M1（FOC）、tilt=M3（有刷）。 */
+    foc_motor_heartbeat(0U);
+    brushed_motor_heartbeat();
 
     if (argc < 2) {
         prv_reply("ERR usage: PTZ MOVE/VEL/GET/HEARTBEAT/STOP\r\n");
@@ -490,13 +699,14 @@ static void prv_handle_ptz_command(char* const args[], int argc) {
         ptz_motion_status_t status;
         (void)ptz_motion_get_status(&status);
         foc_telemetry_t pan = {0};
-        foc_telemetry_t tilt = {0};
         foc_motor_get_telemetry(0U, &pan);
-        foc_motor_get_telemetry(1U, &tilt);
-        prv_reply("OK PTZ state=%s pan=%.4f tilt=%.4f tpan=%.4f ttilt=%.4f epan=%.4f etilt=%.4f dur=%.3f "
-                  "k1=%.4f k2=%.4f\r\n",
-                  prv_ptz_state_name(status.state), pan.angle_rad, tilt.angle_rad, status.target_rad[0],
-                  status.target_rad[1], (double)pan.tracking_error_rad, (double)tilt.tracking_error_rad,
+        brushed_telemetry_t tilt;
+        brushed_motor_get_telemetry(&tilt);
+        const double tilt_error = tilt.position_rad - status.target_rad[1];
+        prv_reply("OK PTZ state=%s pan=%.4f tilt=%.4f tpan=%.4f ttilt=%.4f epan=%.4f etilt=%.4f "
+                  "dur=%.3f k1=%.4f k2=%.4f\r\n",
+                  prv_ptz_state_name(status.state), pan.angle_rad, tilt.position_rad,
+                  status.target_rad[0], status.target_rad[1], (double)pan.tracking_error_rad, tilt_error,
                   status.duration_s, status.scale[0], status.scale[1]);
         return;
     }
@@ -654,8 +864,18 @@ static void prv_dispatch_line(char* line) {
 
     uint8_t motor_id = 0U;
     if (!prv_parse_motor_prefix(args[0], &motor_id)) {
-        /* 双电机固件只识别 M1/M2 前缀，便于调试时快速发现前缀写错。 */
-        prv_reply("ERR motor prefix M1/M2 required, type HELP\r\n");
+        /* 三电机固件只识别 M1/M2/M3 前缀，便于调试时快速发现前缀写错。 */
+        prv_reply("ERR motor prefix M1/M2/M3 required, type HELP\r\n");
+        return;
+    }
+
+    if (motor_id == 2U) {
+        /* M3（有刷 TILT）命令视图：args[0] 为前缀，命令字位于 args[1]。 */
+        if (argc < 2) {
+            prv_reply("ERR missing motor command, type HELP\r\n");
+            return;
+        }
+        prv_dispatch_brushed_command(&args[1], argc - 1);
         return;
     }
 
@@ -728,6 +948,54 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
               (FOC_MOTION_PROTECTIONS != 0) ? 1 : 0, (unsigned)params.velocity_limit_rpm, stop_token);
 }
 
+/* 输出电机 3（有刷）的一行遥测数据，供网页端解析并绘制曲线。 */
+static void prv_publish_brushed_telemetry_line(void) {
+    brushed_telemetry_t telemetry;
+    brushed_motor_get_telemetry(&telemetry);
+    const char* mode_name = "d";
+    switch (telemetry.mode) {
+        case BRUSHED_MODE_VELOCITY:
+            mode_name = "v";
+            break;
+        case BRUSHED_MODE_POSITION:
+            mode_name = "p";
+            break;
+        case BRUSHED_MODE_DUTY:
+        default:
+            mode_name = "d";
+            break;
+    }
+    const char* state_name = "idle";
+    switch (telemetry.state) {
+        case BRUSHED_STATE_RUNNING:
+            state_name = "run";
+            break;
+        case BRUSHED_STATE_FAULT:
+            state_name = "fault";
+            break;
+        case BRUSHED_STATE_IDLE:
+        default:
+            state_name = "idle";
+            break;
+    }
+
+    /* 将停止原因中的空格替换为下划线，保证 key=value 字段可被逐词解析。 */
+    char stop_token[BRUSHED_STOP_REASON_MAX_BYTES] = {0};
+    for (size_t index = 0; (index < (sizeof(stop_token) - 1U)) &&
+         (telemetry.stop_reason[index] != '\0'); ++index) {
+        stop_token[index] = (telemetry.stop_reason[index] == ' ') ? '_' : telemetry.stop_reason[index];
+    }
+
+    prv_reply("TELE id=3 t=%u mode=%s state=%s dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
+              "cnt=%d enc=%d inv=%d en=%d drv=%d fault=%u stop=%s\r\n",
+              (unsigned)telemetry.timestamp_ms, mode_name, state_name, (int)telemetry.direction,
+              (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
+              telemetry.target, (double)telemetry.current_a, (int)telemetry.encoder_count,
+              telemetry.encoder_ok ? 1 : 0, telemetry.encoder_inverted ? 1 : 0,
+              telemetry.is_enabled ? 1 : 0, telemetry.driver_ok ? 1 : 0,
+              (unsigned)telemetry.fault_stops, stop_token);
+}
+
 /* 串口控制台任务主循环：收命令、按节奏输出电机遥测与周期资源统计。 */
 static void prv_console_task(void* argument) {
     (void)argument;
@@ -739,6 +1007,7 @@ static void prv_console_task(void* argument) {
     for (uint8_t motor_id = 0U; motor_id < (uint8_t)FOC_MOTOR_COUNT; ++motor_id) {
         prv_reply_params(motor_id);
     }
+    prv_reply_brushed_params();
 
     while (true) {
         const int bytes_read = usb_serial_jtag_read_bytes(rx_buffer, sizeof(rx_buffer),
@@ -763,6 +1032,7 @@ static void prv_console_task(void* argument) {
             for (uint8_t motor_id = 0U; motor_id < (uint8_t)FOC_MOTOR_COUNT; ++motor_id) {
                 prv_publish_telemetry_line(motor_id);
             }
+            prv_publish_brushed_telemetry_line();
         }
 
         if (stats_accum_ms >= (uint32_t)SERIAL_CONSOLE_STATS_PERIOD_MS) {

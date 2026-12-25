@@ -4,8 +4,11 @@
  *
  * 设计要点：
  * - 不创建任务/队列/动态内存，所有调用均发生在串口控制台任务上下文。
+ * - 轴映射：pan=M1（motor_id=0，FOC 位置闭环）；tilt=M3（YF-80 有刷，
+ *   编码器实测反馈 + 位置闭环）。
  * - 双轴协调运动通过位置轨迹时间缩放实现：公共总时长取两轴最短时间较大值，
  *   每轴缩放系数 k = T_i / T_common，使两轴同时启动、同时到达。
+ *   M3 时长按满速规格常量估算，到位判定用编码器实测位置。
  * - 任一路故障或反馈失效时停止另一路，置 FAULT；PTZ STOP 统一复位。
  */
 
@@ -19,6 +22,7 @@
 #include "esp_timer.h"
 
 #include "app_log.h"
+#include "brushed_motor.h"
 #include "foc_config.h"
 #include "foc_motion.h"
 #include "foc_motor.h"
@@ -35,8 +39,10 @@ enum {
 /* 判定轨迹到达目标的容差，单位 rad。 */
 static const double s_finish_tolerance_rad = 1.0e-6;
 
-/* 逻辑轴到电机编号的映射：pan=M1(motor_id=0)，tilt=M2(motor_id=1)。 */
-static const uint8_t s_axis_motor_ids[PTZ_AXIS_COUNT] = {0U, 1U};
+/* pan 轴固定映射到 FOC 电机 M1（motor_id=0）；tilt 轴由 M3 有刷电机执行。 */
+enum {
+    PTZ_PAN_MOTOR_ID = 0,
+};
 
 /* 每轴有效运动限幅（内部单位 rad/s 与 rad/s²）。 */
 typedef struct {
@@ -118,57 +124,74 @@ static ptz_axis_limits_t prv_compute_limits(const foc_params_t* params, float ve
 
 /* 停止两路电机，供失败回滚与统一停止使用。 */
 static void prv_stop_all_axes(void) {
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        foc_motor_stop(s_axis_motor_ids[axis]);
-    }
+    foc_motor_stop((uint8_t)PTZ_PAN_MOTOR_ID);
+    brushed_motor_stop();
 }
 
-/* 读取两路遥测与参数快照，返回是否两路都满足启动前置条件。 */
-static bool prv_both_axes_ready(foc_telemetry_t telemetry[PTZ_AXIS_COUNT],
-                                foc_params_t params[PTZ_AXIS_COUNT]) {
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        foc_motor_get_telemetry(s_axis_motor_ids[axis], &telemetry[axis]);
-        foc_motor_get_params(s_axis_motor_ids[axis], &params[axis]);
-        if (!prv_axis_ready(&telemetry[axis])) {
-            APP_LOGW(TAG, "axis=%u not ready state=%d aligned=%d feedback=%d", (unsigned)axis,
-                     (int)telemetry[axis].state, telemetry[axis].aligned ? 1 : 0,
-                     telemetry[axis].feedback_valid ? 1 : 0);
-            return false;
-        }
+/* tilt 轴（M3 有刷）快照：就绪条件与编码器实测位置。 */
+static bool prv_tilt_ready(double* position_rad) {
+    brushed_telemetry_t telemetry;
+    brushed_motor_get_telemetry(&telemetry);
+    if (!telemetry.driver_ok || (telemetry.state == BRUSHED_STATE_FAULT) ||
+        (telemetry.state == BRUSHED_STATE_RUNNING)) {
+        APP_LOGW(TAG, "tilt not ready, state=%d driver=%d", (int)telemetry.state,
+                 telemetry.driver_ok ? 1 : 0);
+        return false;
+    }
+    if (position_rad != NULL) {
+        *position_rad = telemetry.position_rad;
     }
     return true;
 }
 
-/* 下发协调位置运动：两轴配置位置模式、时间缩放并使能，任一步失败回滚停止两路。 */
+/* 读取 pan 遥测与参数快照，返回是否满足启动前置条件。 */
+static bool prv_pan_ready(foc_telemetry_t* telemetry, foc_params_t* params) {
+    foc_motor_get_telemetry((uint8_t)PTZ_PAN_MOTOR_ID, telemetry);
+    foc_motor_get_params((uint8_t)PTZ_PAN_MOTOR_ID, params);
+    if (!prv_axis_ready(telemetry)) {
+        APP_LOGW(TAG, "pan not ready state=%d aligned=%d feedback=%d", (int)telemetry->state,
+                 telemetry->aligned ? 1 : 0, telemetry->feedback_valid ? 1 : 0);
+        return false;
+    }
+    return true;
+}
+
+/* 下发协调位置运动：pan 走 FOC（模式/缩放/使能），tilt 走 M3 编码器位置闭环。 */
 static esp_err_t prv_start_sync_move(const ptz_sync_plan_t* plan) {
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const uint8_t motor_id = s_axis_motor_ids[axis];
-        const esp_err_t err = foc_motor_set_mode(motor_id, FOC_MODE_POSITION, plan->target_rad[axis]);
-        if (err != ESP_OK) {
-            APP_LOGE(TAG, "axis=%u set mode failed err=%d", (unsigned)axis, (int)err);
-            prv_stop_all_axes();
-            return err;
-        }
+    /* pan（M1）：位置模式 + 时间缩放 + 使能。 */
+    esp_err_t err = foc_motor_set_mode((uint8_t)PTZ_PAN_MOTOR_ID, FOC_MODE_POSITION,
+                                       plan->target_rad[PTZ_AXIS_PAN]);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pan set mode failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
+    }
+    err = foc_motor_set_position_time_scale((uint8_t)PTZ_PAN_MOTOR_ID,
+                                            (float)plan->scale[PTZ_AXIS_PAN]);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pan set time scale failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
+    }
+    err = foc_motor_set_enabled((uint8_t)PTZ_PAN_MOTOR_ID, true);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pan enable failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
     }
 
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const uint8_t motor_id = s_axis_motor_ids[axis];
-        const esp_err_t err = foc_motor_set_position_time_scale(motor_id, (float)plan->scale[axis]);
-        if (err != ESP_OK) {
-            APP_LOGE(TAG, "axis=%u set time scale failed err=%d", (unsigned)axis, (int)err);
-            prv_stop_all_axes();
-            return err;
-        }
+    /* tilt（M3）：编码器位置闭环 + 使能（无时间缩放概念，按满速估算近似到达）。 */
+    err = brushed_motor_set_mode(BRUSHED_MODE_POSITION, plan->target_rad[PTZ_AXIS_TILT]);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "tilt set mode failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
     }
-
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const uint8_t motor_id = s_axis_motor_ids[axis];
-        const esp_err_t err = foc_motor_set_enabled(motor_id, true);
-        if (err != ESP_OK) {
-            APP_LOGE(TAG, "axis=%u enable failed err=%d", (unsigned)axis, (int)err);
-            prv_stop_all_axes();
-            return err;
-        }
+    err = brushed_motor_set_enabled(true);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "tilt enable failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
     }
     return ESP_OK;
 }
@@ -181,7 +204,7 @@ esp_err_t ptz_motion_init(void) {
         s_ptz.scale[axis] = FOC_MOTION_TIME_SCALE_MAX;
     }
     prv_set_reason("ready");
-    APP_LOGI(TAG, "ptz motion initialized, pan=M1 tilt=M2");
+    APP_LOGI(TAG, "ptz motion initialized, pan=M1(foc) tilt=M3(brushed)");
     return ESP_OK;
 }
 
@@ -198,25 +221,36 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    foc_telemetry_t telemetry[PTZ_AXIS_COUNT] = {0};
-    foc_params_t params[PTZ_AXIS_COUNT] = {0};
-    if (!prv_both_axes_ready(telemetry, params)) {
+    foc_telemetry_t pan_telemetry = {0};
+    foc_params_t pan_params = {0};
+    if (!prv_pan_ready(&pan_telemetry, &pan_params)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    double tilt_position_rad = 0.0;
+    if (!prv_tilt_ready(&tilt_position_rad)) {
         return ESP_ERR_INVALID_STATE;
     }
 
+    /* pan：FOC 限幅与轨迹时长估算；tilt：按满速规格常量估算时长。 */
     ptz_sync_plan_t plan = {0};
     double move_times[PTZ_AXIS_COUNT] = {0.0};
     double common_time_s = 0.0;
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const double target = (axis == (uint8_t)PTZ_AXIS_PAN) ? command->pan_rad : command->tilt_rad;
-        const ptz_axis_limits_t limits = prv_compute_limits(&params[axis], command->velocity_rpm,
+
+    plan.target_rad[PTZ_AXIS_PAN] = command->pan_rad;
+    const ptz_axis_limits_t pan_limits = prv_compute_limits(&pan_params, command->velocity_rpm,
                                                             command->acceleration_rpm_s);
-        plan.target_rad[axis] = target;
-        move_times[axis] = foc_motion_estimate_duration(target - telemetry[axis].angle_rad,
-                                                        limits.velocity_rad_s, limits.acceleration_rad_s2);
-        if (move_times[axis] > common_time_s) {
-            common_time_s = move_times[axis];
-        }
+    move_times[PTZ_AXIS_PAN] = foc_motion_estimate_duration(
+        command->pan_rad - pan_telemetry.angle_rad, pan_limits.velocity_rad_s,
+        pan_limits.acceleration_rad_s2);
+    if (move_times[PTZ_AXIS_PAN] > common_time_s) {
+        common_time_s = move_times[PTZ_AXIS_PAN];
+    }
+
+    plan.target_rad[PTZ_AXIS_TILT] = command->tilt_rad;
+    move_times[PTZ_AXIS_TILT] =
+        fabs(command->tilt_rad - tilt_position_rad) / (double)BRUSHED_FULL_SPEED_RAD_S;
+    if (move_times[PTZ_AXIS_TILT] > common_time_s) {
+        common_time_s = move_times[PTZ_AXIS_TILT];
     }
 
     for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
@@ -258,30 +292,40 @@ esp_err_t ptz_motion_set_velocity(const ptz_velocity_command_t* command) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    foc_telemetry_t telemetry[PTZ_AXIS_COUNT] = {0};
-    foc_params_t params[PTZ_AXIS_COUNT] = {0};
-    if (!prv_both_axes_ready(telemetry, params)) {
+    foc_telemetry_t pan_telemetry = {0};
+    foc_params_t pan_params = {0};
+    if (!prv_pan_ready(&pan_telemetry, &pan_params)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!prv_tilt_ready(NULL)) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    const double targets[PTZ_AXIS_COUNT] = {(double)command->pan_rpm, (double)command->tilt_rpm};
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const uint8_t motor_id = s_axis_motor_ids[axis];
-        const esp_err_t err = foc_motor_set_mode(motor_id, FOC_MODE_VELOCITY, targets[axis]);
-        if (err != ESP_OK) {
-            APP_LOGE(TAG, "axis=%u set velocity mode failed err=%d", (unsigned)axis, (int)err);
-            prv_stop_all_axes();
-            return err;
-        }
+    esp_err_t err = foc_motor_set_mode((uint8_t)PTZ_PAN_MOTOR_ID, FOC_MODE_VELOCITY,
+                                       (double)command->pan_rpm);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pan set velocity mode failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
     }
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        const uint8_t motor_id = s_axis_motor_ids[axis];
-        const esp_err_t err = foc_motor_set_enabled(motor_id, true);
-        if (err != ESP_OK) {
-            APP_LOGE(TAG, "axis=%u enable failed err=%d", (unsigned)axis, (int)err);
-            prv_stop_all_axes();
-            return err;
-        }
+    err = foc_motor_set_enabled((uint8_t)PTZ_PAN_MOTOR_ID, true);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pan enable failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
+    }
+
+    err = brushed_motor_set_mode(BRUSHED_MODE_VELOCITY, (double)command->tilt_rpm);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "tilt set velocity mode failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
+    }
+    err = brushed_motor_set_enabled(true);
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "tilt enable failed err=%d", (int)err);
+        prv_stop_all_axes();
+        return err;
     }
 
     prv_set_reason("velocity");
@@ -301,7 +345,25 @@ esp_err_t ptz_motion_move_axis(ptz_axis_t axis, double target_rad, float velocit
         return ESP_ERR_INVALID_STATE;
     }
 
-    const uint8_t motor_id = s_axis_motor_ids[axis];
+    if (axis == PTZ_AXIS_TILT) {
+        /* tilt（M3）：编码器位置闭环，速度上限由满速规格间接决定，忽略缩放参数。 */
+        if (!prv_tilt_ready(NULL)) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        esp_err_t err = brushed_motor_set_mode(BRUSHED_MODE_POSITION, target_rad);
+        if (err != ESP_OK) {
+            return err;
+        }
+        err = brushed_motor_set_enabled(true);
+        if (err != ESP_OK) {
+            brushed_motor_stop();
+            return err;
+        }
+        APP_LOGI(TAG, "tilt move target=%.4f (encoder closed-loop)", target_rad);
+        return ESP_OK;
+    }
+
+    const uint8_t motor_id = (uint8_t)PTZ_PAN_MOTOR_ID;
     foc_telemetry_t telemetry = {0};
     foc_params_t params = {0};
     foc_motor_get_telemetry(motor_id, &telemetry);
@@ -378,16 +440,16 @@ void ptz_motion_tick(void) {
         return;
     }
 
-    foc_telemetry_t telemetry[PTZ_AXIS_COUNT] = {0};
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        foc_motor_get_telemetry(s_axis_motor_ids[axis], &telemetry[axis]);
-    }
+    foc_telemetry_t pan_telemetry = {0};
+    foc_motor_get_telemetry((uint8_t)PTZ_PAN_MOTOR_ID, &pan_telemetry);
+    brushed_telemetry_t tilt_telemetry;
+    brushed_motor_get_telemetry(&tilt_telemetry);
 
     if (s_ptz.state == PTZ_MOTION_MOVING) {
-        const bool both_running = (telemetry[0].state == FOC_STATE_RUNNING) &&
-                                  (telemetry[1].state == FOC_STATE_RUNNING);
+        const bool both_running = (pan_telemetry.state == FOC_STATE_RUNNING) &&
+                                  (tilt_telemetry.state == BRUSHED_STATE_RUNNING);
         if (!both_running && (esp_timer_get_time() < s_ptz.start_deadline_us)) {
-            /* 命令槽需由 1 kHz 控制任务消费，启动阶段在宽限时间内继续等待。 */
+            /* 命令槽需由控制任务消费，启动阶段在宽限时间内继续等待。 */
             return;
         }
         if (both_running) {
@@ -395,47 +457,36 @@ void ptz_motion_tick(void) {
         }
     }
 
-    bool abnormal[PTZ_AXIS_COUNT] = {false, false};
-    bool any_abnormal = false;
-    for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-        abnormal[axis] = (telemetry[axis].state != FOC_STATE_RUNNING) || !telemetry[axis].feedback_valid ||
-                         !telemetry[axis].aligned;
-        if (abnormal[axis]) {
-            any_abnormal = true;
-        }
-    }
+    const bool pan_abnormal = (pan_telemetry.state != FOC_STATE_RUNNING) ||
+                              !pan_telemetry.feedback_valid || !pan_telemetry.aligned;
+    const bool tilt_abnormal = (tilt_telemetry.state != BRUSHED_STATE_RUNNING);
 
-    if (any_abnormal) {
-        uint8_t fault_axis = 0U;
-        for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-            if (abnormal[axis]) {
-                fault_axis = axis;
-                break;
-            }
+    if (pan_abnormal || tilt_abnormal) {
+        if (!pan_abnormal) {
+            foc_motor_stop((uint8_t)PTZ_PAN_MOTOR_ID);
         }
-        for (uint8_t axis = 0U; axis < (uint8_t)PTZ_AXIS_COUNT; ++axis) {
-            if (!abnormal[axis]) {
-                foc_motor_stop(s_axis_motor_ids[axis]);
-            }
+        if (!tilt_abnormal) {
+            brushed_motor_stop();
         }
         s_ptz.state = PTZ_MOTION_FAULT;
         s_ptz.start_deadline_us = 0;
-        const char* reason = (telemetry[fault_axis].stop_reason[0] != '\0') ?
-            telemetry[fault_axis].stop_reason : "fault";
-        prv_set_reason(reason);
-        APP_LOGE(TAG, "coordinated move abort axis=%u reason=%s, stop companion axis", (unsigned)fault_axis,
-                 reason);
+        const char* reason = tilt_abnormal ? tilt_telemetry.stop_reason : pan_telemetry.stop_reason;
+        prv_set_reason((reason[0] != '\0') ? reason : "fault");
+        APP_LOGE(TAG, "coordinated move abort pan_abn=%d tilt_abn=%d reason=%s, stop companion axis",
+                 pan_abnormal ? 1 : 0, tilt_abnormal ? 1 : 0, s_ptz.reason);
         return;
     }
 
     if (s_ptz.state == PTZ_MOTION_MOVING) {
-        const bool pan_done = fabs(telemetry[0].trajectory_rad - s_ptz.target_rad[0]) <= s_finish_tolerance_rad;
-        const bool tilt_done = fabs(telemetry[1].trajectory_rad - s_ptz.target_rad[1]) <= s_finish_tolerance_rad;
+        const bool pan_done = fabs(pan_telemetry.trajectory_rad - s_ptz.target_rad[PTZ_AXIS_PAN]) <=
+                              s_finish_tolerance_rad;
+        const bool tilt_done = fabs(tilt_telemetry.position_rad - s_ptz.target_rad[PTZ_AXIS_TILT]) <=
+                               (double)BRUSHED_POSITION_DEADBAND_RAD;
         if (pan_done && tilt_done) {
             s_ptz.state = PTZ_MOTION_HOLDING;
             prv_set_reason("holding");
             APP_LOGI(TAG, "coordinated move reached target, holding pan=%.4f tilt=%.4f",
-                     telemetry[0].angle_rad, telemetry[1].angle_rad);
+                     pan_telemetry.angle_rad, tilt_telemetry.position_rad);
         }
     }
 }
