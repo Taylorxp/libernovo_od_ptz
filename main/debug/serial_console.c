@@ -62,8 +62,8 @@ static uint32_t s_telemetry_hz = FOC_DEFAULT_TELEMETRY_HZ;
 static char s_format_buffer[SERIAL_CONSOLE_FORMAT_BUFFER_BYTES];
 /* 日志与命令回复共用的发送互斥锁，保证整行输出不交错。 */
 static SemaphoreHandle_t s_tx_mutex;
-/* 日志钩子使用的静态格式化缓冲区，仅持锁期间使用。 */
-static char s_log_buffer[SERIAL_CONSOLE_FORMAT_BUFFER_BYTES];
+/* 日志钩子使用的静态格式化缓冲区，仅持锁期间使用；容量为格式化上限的 2 倍，用于原地展开 CRLF。 */
+static char s_log_buffer[SERIAL_CONSOLE_FORMAT_BUFFER_BYTES * 2U];
 
 /* 通过 USB Serial/JTAG 驱动发送一行文本，持锁保证整行原子输出。 */
 static void prv_write_line(const char* text) {
@@ -84,6 +84,7 @@ static void prv_write_line(const char* text) {
 
 /* 日志输出钩子：将 ESP_LOG 格式化后的整行内容走同一发送通道，避免与遥测行交错。
  * 日志为非关键输出：互斥与发送缓冲均非阻塞，忙或无主机读取时直接丢弃。
+ * 直接写驱动绕过 VFS 的 LF→CRLF 转换，因此这里把 '\n' 原地展开为 "\r\n" 后再发送。
  * 控制任务等实时任务不能被 USB 输出阻塞，否则编码器采样间隔超过 10 ms
  * 保护阈值会误触发 encoder_measurement_gap。 */
 static int prv_log_vprintf(const char* format, va_list args) {
@@ -94,11 +95,31 @@ static int prv_log_vprintf(const char* format, va_list args) {
     if (xSemaphoreTake(s_tx_mutex, 0) != pdTRUE) {
         return 0;
     }
-    const int written = vsnprintf(s_log_buffer, sizeof(s_log_buffer), format, args);
+    /* 最多格式化 320 字节，展开后不超过 638 字节，可原地放入 640 字节静态缓冲区。 */
+    const int written = vsnprintf(s_log_buffer, SERIAL_CONSOLE_FORMAT_BUFFER_BYTES, format, args);
     if (written > 0) {
-        const size_t length = ((size_t)written < sizeof(s_log_buffer)) ? (size_t)written
-                                                                       : (sizeof(s_log_buffer) - 1U);
-        (void)usb_serial_jtag_write_bytes(s_log_buffer, length, 0);
+        const size_t raw_length = ((size_t)written < SERIAL_CONSOLE_FORMAT_BUFFER_BYTES)
+                                      ? (size_t)written
+                                      : (SERIAL_CONSOLE_FORMAT_BUFFER_BYTES - 1U);
+        size_t newline_count = 0;
+        for (size_t i = 0; i < raw_length; ++i) {
+            if (s_log_buffer[i] == '\n') {
+                ++newline_count;
+            }
+        }
+        /* 从后向前展开，保证写入位置不覆盖尚未读取的原始字符。 */
+        const size_t out_length = raw_length + newline_count;
+        size_t write_index = out_length;
+        for (size_t i = raw_length; i > 0; --i) {
+            const char ch = s_log_buffer[i - 1U];
+            if (ch == '\n') {
+                s_log_buffer[--write_index] = '\n';
+                s_log_buffer[--write_index] = '\r';
+            } else {
+                s_log_buffer[--write_index] = ch;
+            }
+        }
+        (void)usb_serial_jtag_write_bytes(s_log_buffer, out_length, 0);
     }
     xSemaphoreGive(s_tx_mutex);
     return written;
