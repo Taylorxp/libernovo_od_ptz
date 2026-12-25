@@ -3,12 +3,12 @@
 
 /**
  * @file brushed_motor.h
- * @brief 有刷电机 3（TILT/PITCH）控制层：开环执行 + 航位推算 + 电流保护。
+ * @brief 有刷电机 3（TILT/PITCH）控制层：编码器实测反馈 + 位置闭环 + 保护。
  *
- * YF-80 无编码器：位置/速度无法闭环。位置与速度目标换算为方向 + 占空比
- * 开环执行；位置/速度反馈为基于满占空名义速度的航位推算估计值，仅供
- * 0x85 上报、串口遥测与位置执行器误差计算，不声称真实闭环精度。
- * CURR 电流反馈用于遥测与过流保护（超阈值持续触发故障停机）。
+ * YF-80 带 180B AB 相增量编码器（ENC_A=GPIO1、ENC_B=GPIO2，PCNT 四倍频，
+ * 输出轴 4488 counts/转）：位置与速度遥测全部来自编码器实测；POSITION
+ * 模式以实测位置做 P 控制闭环；VELOCITY/DUTY 模式保持占空比开环执行。
+ * CURR 电流反馈用于遥测与过流保护；编码器位移同时用于堵转检测。
  */
 
 #include <stdbool.h>
@@ -27,8 +27,8 @@ extern const brushed_hw_config_t g_brushed_hw_config;
 /** 有刷电机控制模式。 */
 typedef enum {
     BRUSHED_MODE_DUTY = 0,     /*!< 直接方向 + 占空比（FWD/REV 命令）。 */
-    BRUSHED_MODE_VELOCITY = 1, /*!< 速度开环：目标为 RPM，按名义速度折算占空比。 */
-    BRUSHED_MODE_POSITION = 2, /*!< 位置开环：目标为 rad，按估计位置误差折算占空比。 */
+    BRUSHED_MODE_VELOCITY = 1, /*!< 速度开环：目标为 RPM，按满速规格折算占空比。 */
+    BRUSHED_MODE_POSITION = 2, /*!< 位置闭环：目标为 rad，编码器实测位置 P 控制。 */
 } brushed_mode_t;
 
 /** 电机控制状态。 */
@@ -49,12 +49,14 @@ typedef struct {
     bool is_enabled;              /*!< 输出是否使能。 */
     int8_t direction;             /*!< 当前方向：-1 反转、0 停止、+1 正转。 */
     float duty_pct;               /*!< 当前占空比，0~97。 */
-    double position_rad;          /*!< 航位推算估计位置，单位 rad（每次进入执行时以当前姿态清零）。 */
-    float velocity_rad_s;         /*!< 估计速度，单位 rad/s。 */
+    double position_rad;          /*!< 编码器实测位置，单位 rad（每次进入执行时清零重建零参考）。 */
+    float velocity_rad_s;         /*!< 编码器实测速度（差分+低通），单位 rad/s。 */
     double target;                /*!< 当前目标：速度模式为 RPM，位置模式为 rad，占空比模式为占空比%。 */
     float current_a;              /*!< CURR 换算电流，单位 A。 */
     float current_offset_v;       /*!< CURR 零偏电压，单位 V。 */
-    float nominal_speed_rad_s;    /*!< 满占空名义速度，单位 rad/s。 */
+    int32_t encoder_count;        /*!< 编码器累计计数（含极性符号）。 */
+    bool encoder_ok;              /*!< 编码器是否初始化成功。 */
+    bool encoder_inverted;        /*!< 编码器极性是否处于翻转状态。 */
     float current_limit_a;        /*!< 过流保护阈值，单位 A。 */
     bool driver_ok;               /*!< 底层驱动是否初始化成功。 */
     uint32_t fault_stops;         /*!< 触发保护停机的累计次数。 */
@@ -134,14 +136,6 @@ void brushed_motor_brake(void);
 esp_err_t brushed_motor_calibrate_current(void);
 
 /**
- * @brief 设置满占空名义速度（航位推算与速度折算基准）。
- *
- * @param[in] speed_rad_s 满占空速度，单位 rad/s，范围 0.01~100。
- * @return 成功返回 `ESP_OK`，参数非法返回 `ESP_ERR_INVALID_ARG`。
- */
-esp_err_t brushed_motor_set_nominal_speed(float speed_rad_s);
-
-/**
  * @brief 读取当前遥测快照。
  *
  * @param[out] telemetry 遥测输出地址，非空。
@@ -155,6 +149,10 @@ uint32_t brushed_motor_get_stack_high_water_mark(void);
 
 /* 位置执行器参数（可按实机调整的编译期常量，见 brushed_motor.c）。 */
 #define BRUSHED_POSITION_DEADBAND_RAD 0.005f
+
+/* 满速规格常量（YF-80 12V 21RPM 输出轴）：VELOCITY 开环占空比折算与
+ * PTZ tilt 时长估算基准；编码器反馈后无需实机标定。 */
+#define BRUSHED_FULL_SPEED_RAD_S 2.1991f
 
 #ifdef __cplusplus
 }

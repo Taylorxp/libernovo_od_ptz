@@ -7,9 +7,10 @@
  *   `M1 MODE VELOCITY <rpm>`、`M1 MODE POSITION <rad>`、`M1 TARGET <rpm|rad>`、`M1 STOP`、`M1 ALIGN`、
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；M2 同 M1。
- *   M3（YF-80 有刷，TILT）：`M3 MODE VELOCITY <rpm>|POSITION <rad>`、`M3 TARGET <v>`、
+ *   M3（YF-80 有刷，TILT，带编码器）：`M3 MODE VELOCITY <rpm>|POSITION <rad>`、`M3 TARGET <v>`、
  *   `M3 FWD <duty>`、`M3 REV <duty>`、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、
- *   `M3 SPEED <cdeg_s>`（满占空名义速度）、`M3 GET`；FOC 专属命令对 M3 返回错误。
+ *   `M3 ENC`（编码器计数/实测位置速度/极性）、`M3 ENCINV`（翻转编码器极性，运行时）、`M3 GET`；
+ *   `M3 SPEED` 已退役并返回提示；FOC 专属命令对 M3 返回错误。位置/速度反馈为编码器实测。
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  *   `VER` 返回 `OK VER fw=<固件标识> prot=<0|1> build=<YYYY-MM-DDTHH:MM:SS> commit=<短提交号>`。
@@ -37,6 +38,7 @@
 #include "esp_timer.h"
 
 #include "app_log.h"
+#include "brushed_encoder.h"
 #include "brushed_motor.h"
 #include "firmware_version.h"
 #include "foc_config.h"
@@ -53,8 +55,6 @@ enum {
     SERIAL_CONSOLE_FORMAT_BUFFER_BYTES = 320,
     /* 控制台电机前缀数量：M1/M2（FOC）+ M3（有刷）。 */
     SERIAL_CONSOLE_MOTOR_COUNT = 3,
-    /* M3 满占空名义速度命令单位 cdeg/s 与 rad/s 的换算。 */
-    SERIAL_CDEG_PER_RAD = 18000,
 };
 
 /* 行缓冲与命令解析状态。 */
@@ -205,14 +205,14 @@ static void prv_reply_params(uint8_t motor_id) {
 static void prv_reply_brushed_params(void) {
     brushed_telemetry_t telemetry;
     brushed_motor_get_telemetry(&telemetry);
-    prv_reply("OK M3 PARAMS state=%d mode=%d dir=%d duty=%.2f pos=%.4f est_vel=%.4f tgt=%.4f curr=%.3f "
-              "curr_off=%.3f nom_cdeg_s=%.1f ovc=%.2f fault=%u stop=%s\r\n",
+    prv_reply("OK M3 PARAMS state=%d mode=%d dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
+              "curr_off=%.3f cnt=%d enc_ok=%d enc_inv=%d ovc=%.2f fault=%u stop=%s\r\n",
               (int)telemetry.state, (int)telemetry.mode, (int)telemetry.direction,
               (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
               telemetry.target, (double)telemetry.current_a, (double)telemetry.current_offset_v,
-              (double)(telemetry.nominal_speed_rad_s * (float)SERIAL_CDEG_PER_RAD),
-              (double)telemetry.current_limit_a, (unsigned)telemetry.fault_stops,
-              telemetry.stop_reason);
+              (int)telemetry.encoder_count, telemetry.encoder_ok ? 1 : 0,
+              telemetry.encoder_inverted ? 1 : 0, (double)telemetry.current_limit_a,
+              (unsigned)telemetry.fault_stops, telemetry.stop_reason);
 }
 
 /* 输出任务栈高水位与堆统计行。 */
@@ -232,7 +232,7 @@ static void prv_reply_help(void) {
               "HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
               "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET\r\n"
               "OK HELP (M3 brushed): M3 MODE VELOCITY <rpm>/POSITION <rad> | TARGET <v> | FWD/REV <duty> | "
-              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | SPEED <cdeg_s> | GET | "
+              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ENC | ENCINV | GET | "
               "PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | HELP\r\n",
               FOC_MAX_TELEMETRY_HZ);
 }
@@ -428,7 +428,8 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
             prv_reply("OK M3 STOP\r\n");
             return;
         }
-        if ((strcmp(command, "GET") != 0) && (strcmp(command, "HEARTBEAT") != 0)) {
+        if ((strcmp(command, "GET") != 0) && (strcmp(command, "HEARTBEAT") != 0) &&
+            (strcmp(command, "ENC") != 0)) {
             prv_reply("ERR PTZ motion active, use PTZ STOP first\r\n");
             return;
         }
@@ -554,22 +555,26 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
     }
 
     if (strcmp(command, "SPEED") == 0) {
-        if ((argc < 2) || (args[1] == NULL)) {
-            prv_reply("ERR usage: SPEED <cdeg_s>\r\n");
-            return;
-        }
-        float cdeg_s = 0.0f;
-        if (!prv_parse_float(args[1], &cdeg_s)) {
-            prv_reply("ERR invalid speed\r\n");
-            return;
-        }
-        const float rad_s = cdeg_s * (float)M_PI / (float)SERIAL_CDEG_PER_RAD;
-        const esp_err_t err = brushed_motor_set_nominal_speed(rad_s);
-        if (err == ESP_OK) {
-            prv_reply("OK M3 SPEED %.1f cdeg_s (%.4f rad/s)\r\n", (double)cdeg_s, (double)rad_s);
-        } else {
-            prv_reply("ERR speed rejected, code=%d\r\n", (int)err);
-        }
+        /* 编码器反馈启用后名义速度标定退役：不改变电机状态，返回明确提示。 */
+        prv_reply("ERR command SPEED retired: encoder feedback enabled, measured speed in use\r\n");
+        return;
+    }
+
+    if (strcmp(command, "ENC") == 0) {
+        brushed_telemetry_t telemetry;
+        brushed_motor_get_telemetry(&telemetry);
+        prv_reply("OK M3 ENC cnt=%d pos=%.4f vel=%.4f inv=%d enc_ok=%d\r\n",
+                  (int)telemetry.encoder_count, telemetry.position_rad,
+                  (double)telemetry.velocity_rad_s, telemetry.encoder_inverted ? 1 : 0,
+                  telemetry.encoder_ok ? 1 : 0);
+        return;
+    }
+
+    if (strcmp(command, "ENCINV") == 0) {
+        /* 一键翻转极性：运行时生效、不持久化（上电恢复默认 ENC_A 超前为正）。 */
+        const bool next = !brushed_encoder_is_inverted();
+        brushed_encoder_set_inverted(next);
+        prv_reply("OK M3 ENCINV inv=%d\r\n", next ? 1 : 0);
         return;
     }
 
@@ -677,7 +682,7 @@ static void prv_handle_ptz_command(char* const args[], int argc) {
         brushed_telemetry_t tilt;
         brushed_motor_get_telemetry(&tilt);
         const double tilt_error = tilt.position_rad - status.target_rad[1];
-        prv_reply("OK PTZ state=%s pan=%.4f tilt=%.4f(est) tpan=%.4f ttilt=%.4f epan=%.4f etilt=%.4f "
+        prv_reply("OK PTZ state=%s pan=%.4f tilt=%.4f tpan=%.4f ttilt=%.4f epan=%.4f etilt=%.4f "
                   "dur=%.3f k1=%.4f k2=%.4f\r\n",
                   prv_ptz_state_name(status.state), pan.angle_rad, tilt.position_rad,
                   status.target_rad[0], status.target_rad[1], (double)pan.tracking_error_rad, tilt_error,
@@ -961,12 +966,13 @@ static void prv_publish_brushed_telemetry_line(void) {
     }
 
     prv_reply("TELE id=3 t=%u mode=%s state=%s dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
-              "en=%d drv=%d fault=%u nom=%.4f stop=%s\r\n",
+              "cnt=%d enc=%d inv=%d en=%d drv=%d fault=%u stop=%s\r\n",
               (unsigned)telemetry.timestamp_ms, mode_name, state_name, (int)telemetry.direction,
               (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
-              telemetry.target, (double)telemetry.current_a, telemetry.is_enabled ? 1 : 0,
-              telemetry.driver_ok ? 1 : 0, (unsigned)telemetry.fault_stops,
-              (double)telemetry.nominal_speed_rad_s, stop_token);
+              telemetry.target, (double)telemetry.current_a, (int)telemetry.encoder_count,
+              telemetry.encoder_ok ? 1 : 0, telemetry.encoder_inverted ? 1 : 0,
+              telemetry.is_enabled ? 1 : 0, telemetry.driver_ok ? 1 : 0,
+              (unsigned)telemetry.fault_stops, stop_token);
 }
 
 /* 串口控制台任务主循环：收命令、按节奏输出电机遥测与周期资源统计。 */

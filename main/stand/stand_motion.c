@@ -135,7 +135,7 @@ static void prv_axis_snapshot(const stand_axis_t* axis, stand_axis_snapshot_t* o
     }
 }
 
-/* 配置轴后端位置模式与初始目标（FOC 位置闭环 / 有刷开环位置执行器）。 */
+/* 配置轴后端位置模式与初始目标（FOC 位置闭环 / 有刷编码器位置闭环）。 */
 static esp_err_t prv_axis_configure_position(const stand_axis_t* axis, double target_rad) {
     if (axis->is_brushed) {
         return brushed_motor_set_mode(BRUSHED_MODE_POSITION, target_rad);
