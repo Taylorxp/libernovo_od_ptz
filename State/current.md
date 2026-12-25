@@ -19,6 +19,26 @@
 - 依据：`main/foc_config.c/.h`、`main/brushed/*`、`main/drivers/*`、`main/debug/serial_console.c`、`main/ble/stand_ble.c`、`main/stand/stand_motion.c`、`sdkconfig`。
 - 说明：仓库 `AGENTS.md` 中 OD2 新板（JCB35N/M0603B223/GN1650/TOF）约束在当前 `main` 固件无对应实现，未纳入该文档引脚表。仅文档变更，未改代码。
 
+## 2026-12-25 有刷电机 M3 按有载 16 RPM 标定速度基准并修复绝对位置零参考（COM3 编译烧录并实机验证）
+
+- 需求背景：有刷电机尚未实机联调；已知空载最大 21 RPM、有载最大 16 RPM，按有载 16 RPM 对应 97% 满占空比标定，使 VELOCITY/POSITION 与 PTZ/BLE tilt 在负载下能可靠起转。
+- `main/brushed/brushed_motor.h`：新增 `BRUSHED_MAX_SPEED_RPM=16`、`BRUSHED_LOADED_FULL_SPEED_RAD_S=1.6755`、`BRUSHED_NO_LOAD_MAX_SPEED_RAD_S=2.1991`、`BRUSHED_DUTY_LIMIT_PCT=97`；移除空载基准 `BRUSHED_FULL_SPEED_RAD_S`；新增 `brushed_motor_zero_position()` 声明。
+- `main/brushed/brushed_motor.c`：VELOCITY 目标入口钳制 ±16 RPM，占空比按 `|rpm|/16×97%` 折算；POSITION 误差按 `Kp=8 /s` 换算目标速度（限幅 16 RPM）再折算占空比，死区外最小启动占空比 25%；新增 `prv_clamp_velocity_target()` 与 `brushed_motor_zero_position()`（仅空闲态允许）；`MODE`/使能/占空比命令不再清零编码器，保留上电后的绝对位置；修复 `brushed_motor_set_duty()` 方向 0 误映射为正转；新增初始化基准与模式配置日志。
+- `main/brushed/brushed_encoder.c/.h`：COM3 实测当前接线 `M3 FWD` 使原始正交计数减小，编码器初始化默认 `inverted=true`（`enc_inv=1`），使 FWD 对应位置/速度正向并保证位置环负反馈稳定；`M3 ENCINV` 仍可运行时切换（不持久化）。
+- `main/debug/serial_console.c`：新增 `M3 ZERO`（空闲态显式清零编码器零参考），HELP 与文件头注释同步。
+- `main/ptz/ptz_motion.c`：tilt 轴时长估算与注释改用有载 16 RPM 基准。
+- `main/stand/stand_motion.c/.h`：仅同步有刷轴为编码器位置闭环的描述注释。
+- `docs/PTZ_STAND_BLE_2AXIS.md`：同步 16/21 RPM 基准、位置环参数、编码器默认极性/零位语义、`M3 ZERO` 与标定步骤。
+- 资源影响：无新增任务、队列或动态内存分配，RAM 基本不变。
+- 验证情况：ESP-IDF v6.0.3 编译成功（`build/od_ptz.bin` 0x8c870 = 575,600 字节，应用分区剩余 85%），`idf.py -p COM3 flash` 写入并哈希校验通过。COM3 实机验证：
+  - 启动日志：`brushed motor ready, pwm=8000Hz encoder=1(4488 counts/rev)`、`speed baseline=16.0RPM at 97% duty (no_load=21.0RPM), pos_kp=8.0/s min_duty=25%`、axis1 零位 0.0000 rad；`M3 CAL` 日志校准 `curr offset=0.170~0.181V`，`M3 GET` 显示 `enc_ok=1 enc_inv=1`。
+  - 方向与极性：`M3 FWD 30` 0.2 s 遥测 9 帧 duty=30.00%、dir=1、cnt 0→+81、pos→+0.1134 rad、vel 约 +0.565 rad/s；`M3 REV 30` cnt→-79、pos→-0.1106 rad、vel 约 -0.581 rad/s。`M3 ZERO` 仅空闲态成功清零，运行中返回 `ERR zero rejected (idle required), code=259`。
+  - 速度模式：`M3 MODE VELOCITY 8` + ENABLE + 100 ms 心跳 0.5 s，duty=48.50%（8/16×97）、实测 vel 0.651~1.003 rad/s（约 9.1 RPM 末值，当前负载/开环折算范围合理）；`M3 MODE VELOCITY 25/-25` 日志告警并 `tgt=16.0000/-16.0000` 钳制生效（未使能）。
+  - 位置模式：`M3 MODE POSITION 0.05` + ENABLE，duty 0~25%、pos 收敛 0.0518 rad（死区 0.005 rad 内，过程最大 0.0560）；运行中切 `M3 MODE POSITION 0.02` 后 pos 从 0.0518 回到 0.0182 rad（绝对目标，验证不再随 MODE 清零零参考），`M3 STOP` 后 pos 保持、再 `M3 ZERO` 清零。
+  - PTZ 协调：`PTZ MOVE 0 0.03`（pan 当前为 0）返回 `dur=0.018`，tilt 到位 `pos=0.0294`、`PTZ state=holding`，`PTZ GET` 误差 `etilt=-0.0006`，`PTZ STOP` 后两轴 idle。
+  - 保护与资源：位置运动后不再心跳等待 2 s，`M3 GET` 显示 `state=0 stop=heartbeat timeout`；两次 `STATS` 为 `foc_hwm=2528 console_hwm=1932~2140 heap=8610139 heap_min=8573772`。
+  - 遗留观察：`M3 CAL` 应答在控制任务消费请求前读取遥测，立即返回 `offset=0.000V`，后续日志与 `M3 GET` 显示真实值（0.170~0.181V），为既有异步应答竞争，未改动；BLE 实机联调本轮未执行。
+
 ## 2026-12-25 修复串口日志换行错乱与 NimBLE Notify INFO 刷屏（已编译烧录并串口验证）
 
 - 现象：`ESP_LOG` 日志（含 NimBLE 日志）在串口终端逐行递增缩进，像没有回车换行；BLE 连接后约 66 Hz 持续输出 `I (...) NimBLE: GATT procedure initiated: notify; att_handle=18`。
