@@ -1,5 +1,25 @@
 # 当前状态
 
+## 2026-12-25 BLE 网页实机联调：修复旧固件 NUS UUID 93F3 变体与已连接占用
+
+- 现象：Windows 蓝牙存在 OD-PTZ 绑定记录（地址 AC:A7:04:26:69:92），设备被残留连接占用后不再广播，表现为「已连过不能再连」；Chrome 设备选择器看不到 OD-PTZ。通过切换 Windows 蓝牙无线电开关断开占用后，设备恢复广播并可被扫描/连接；断开网页连接后设备会重新广播，「重连上次设备」可成功重连。
+- 根因：`main/ble/stand_ble.c` 中 `BLE_UUID128_INIT` 按小端字节序传入，B5A3-F393 应写 `0x93,0xf3`，原实现误写 `0xf3,0x93`，设备实际暴露的 NUS UUID 为 `6e400001/2/3-b5a3-93f3-e0a9-e50e24dcca9e`；网页按标准 F393 查找服务失败并进入仅 GATT 降级连接，协议功能不可用、收不到设备应答。
+- 修改：固件 NUS Service/Write/Notify 三个 UUID 字节序改为 `0x93,0xf3`（标准 B5A3-F393），补充中文注释与启动日志；网页新增 `UUID_LEGACY`（93F3）兼容变体，`optionalServices`、NUS 服务过滤与连接特征解析同时支持标准/旧固件 UUID，检测到旧变体时记录 SYS 日志；`PAGE_VERSION` 升至 `1.2.0`。
+- 验证（旧固件）：ESP-IDF 6.0.3 `idf.py build` 成功（`build/od_ptz.bin` 549,264 字节，二进制内为标准 F393 字节序）；真实 Chrome 159 通过 Web Bluetooth 设备选择器连接 OD-PTZ（网页 1.2.0 走 93F3 兼容分支），0x86 应答 `A5 86 02 01 00 BA`（ready=1）、0x9A 后 0x85 反馈约 73 Hz、0x81 AC 目标收到 0x9B 回显 `A5 9B 0B 41 43 00 00 00 00 FE CB 06 D0 00 4E`；协议自检 29/29。
+- 验证（修复后固件烧录 COM3）：`idf.py -p COM3 flash` 成功，写入 `od_ptz.bin` 549,264 字节并完成哈希校验，COM3 串口启动日志确认运行 od_ptz 固件；BLE 广播扫描到 OD-PTZ 的扫描响应携带标准 NUS UUID `6e400001-b5a3-f393-e0a9-e50e24dcca9e`。真实 Chrome 159 重新连接 OD-PTZ，页面不再出现 93F3 兼容日志（走标准 F393 路径），0x86 应答 ready=1（约 180~210 ms）、0x9A 后 0x85 反馈约 70 Hz、0x81 会话/AC 目标收到 0x9B 回显、断开后重连成功并再次收到 0x86 应答；协议自检 29/29。
+- 电机操作验证（网页 T10 往返轨迹 axis0 seq=0x30，0→+500→0 cdeg / 2 s，修复后固件）：使能后网页发送 0xA0，收到 0xA1 确认（seq=0x30 durMs=2900）与 0xA7 完成（seq=0x30 axisOrMask=0x01）；0x85 反馈显示 axis0 实测峰值 474 cdeg（约 5°）、目标随轨迹跟随、queueRemainingMs 由 1765 ms 递减至 0、status=0x01 运动中，结束后回到实测 0 cdeg / target 0 cdeg / status=0x11 静止就绪，axis1 保持约 8 cdeg 未动。
+- 多模式电机控制验证（网页 BLE，修复后固件，全部结束后双轴回到 0 cdeg / 0x11 静止就绪）：
+  - 速度控制（0xA6 外环速度指令，需 0x81 会话保持）：offsetX=+800（速度指令 -2,000 cdps，即 20°/s）运行约 0.85 s，axis0 实测约 -17°/s；offsetX=+1600（-3,800 cdps 速度帽，38°/s）运行约 0.9 s，axis0 实测约 -30~-34°/s，两种速度斜率明显不同；回零后位置轨迹确认复位。
+  - 位置控制（0xA0 Hermite 轨迹，同一 seq=0x31 三关键帧 0→+1500→0 cdeg）：0→+1500 cdeg（15°）用时 3,000 ms（平均 5°/s，实测峰值 1,485 cdeg），回程 +1500→0 用时 600 ms（平均 25°/s），收到 0xA1 durMs=4500 与 0xA7 完成，结束实测 8 cdeg。
+  - 双电机联动（0xA0 单帧双轴块 seq=0x32，0→+1000→0 cdeg 与 axis1 0→+400→0 cdeg 同时 2 s）：收到两条 0xA1（首条 durMs=2900、次条 durMs=0）与两条 0xA7（axis0/axis1 时间差约 1 ms）；axis0 实测峰值 931 cdeg、axis1 实测峰值 386 cdeg，同步运动并回到 0。另测 0xA6 双轴租约（0x000A，offsetX/Y=+800 约 0.2 s）：axis0 实测 -474 cdeg、axis1 +474 cdeg 同时运动，随后以双轴 0xA0 轨迹回零。
+- 大范围动作验证（网页 BLE，修复后固件，全部结束后双轴 0 cdeg / 0x11 静止就绪）：
+  - axis0 正向大行程 seq=0x30（0→+8500→0 cdeg，3 s + 3 s）：实测峰值 8,402 cdeg（约 84°）、目标峰值 8,486 cdeg，0xA1 durMs=6900、0xA7 完成，结束回到 0。
+  - axis1 全行程 seq=0x31（0→+600→-1200→0 cdeg，2 s/2 s/2 s）：实测 +580 / -1,177 cdeg，目标触及 +596 / -1,197 cdeg（贴近 ±包络），0xA1 durMs=6900、0xA7 完成，结束回到 0。
+  - axis0 反向大行程 seq=0x32（0→-8000→0 cdeg，3 s + 3 s）：实测 -7,962 cdeg（约 -80°）、目标 -7,926 cdeg，0xA1 durMs=6900、0xA7 完成，结束回到 0。
+  - 双轴大范围联动 seq=0x32 单帧双轴块：axis0 0→+8000→0（6 s，实测峰值 7,901 cdeg）与 axis1 0→-1200→+600→0（4 关键帧/6 s，实测 -1,186…+580 cdeg）同时执行；收到两条 0xA1（6900 / 0）与两条 0xA7（axis0/axis1 完成时间差约 5 ms），结束双轴回到 0。
+  - 期间偶发：Chrome 断开后 Windows 绑定连接残留导致设备不广播，切换蓝牙无线电后恢复广播；另一次连接时选择器列表刷新曾误选其它设备，已断开并改为选择后校验设备名再配对。
+- 遗留：Windows 绑定键 `HKLM\SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters\Devices\aca704266992` 需管理员权限才能删除，残留连接占用时通过切换蓝牙无线电断开；网页断开后立刻点击「重连上次设备」曾偶发进入仅 GATT 连接（约 4 s 后自动断开），等待数秒或再次重连即恢复标准 NUS 连接。
+
 ## 2026-12-25 BLE 网页默认显示全部设备并支持非 NUS 设备降级连接（Comet change: ble-web-scan-all-devices）
 
 - `tools/ble_debug.html`：扫描过滤默认选中「显示全部设备」（`acceptAllDevices: true`），OD-PTZ 名称 / 0xFEF5 服务 / NUS UUID 三个过滤选项保留且行为不变；`optionalServices` 在 NUS + 0xFEF5 基础上补充 `battery_service`、`device_information`、`generic_access` 常见标准服务。
