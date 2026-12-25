@@ -459,6 +459,12 @@
     WRITE: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
     NOTIFY: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
   });
+  /* 兼容旧固件：UUID 第 3 段 F393 被写成 93F3（小端字节序笔误），网页同时接受该变体。 */
+  var UUID_LEGACY = Object.freeze({
+    SERVICE: '6e400001-b5a3-93f3-e0a9-e50e24dcca9e',
+    WRITE: '6e400002-b5a3-93f3-e0a9-e50e24dcca9e',
+    NOTIFY: '6e400003-b5a3-93f3-e0a9-e50e24dcca9e'
+  });
   var ADV_SERVICE_UUID16 = 0xFEF5;
   var DEVICE_NAME = 'OD-PTZ';
   var MAX_PAYLOAD_BYTES = 255;
@@ -1089,6 +1095,7 @@
     SYNC: SYNC,
     CMD: CMD,
     UUID: UUID,
+    UUID_LEGACY: UUID_LEGACY,
     ADV_SERVICE_UUID16: ADV_SERVICE_UUID16,
     DEVICE_NAME: DEVICE_NAME,
     ENVELOPE: ENVELOPE,
@@ -1138,8 +1145,8 @@
   'use strict';
 
   var P = window.BleDebugProtocol;
-  /* 网页自身版本号：随页面行为变更递增（1.1.0：默认显示全部设备 + 非 NUS 设备仅 GATT 连接）。 */
-  var PAGE_VERSION = '1.1.0';
+  /* 网页自身版本号：随页面行为变更递增（1.2.0：兼容旧固件 NUS UUID 93F3 变体）。 */
+  var PAGE_VERSION = '1.2.0';
   var MAX_LOG_LINES = 500;
   var MAX_RAW_BYTES = 260;
   var MAX_TRAJ_ACKS = 30;
@@ -1385,13 +1392,15 @@
     els.connMessage.className = isError ? 'error-text' : 'hint';
   }
   function requestDeviceByFilter() {
-    var optionalServices = [P.UUID.SERVICE, P.ADV_SERVICE_UUID16, 'battery_service', 'device_information', 'generic_access'];
+    /* 旧固件 UUID 变体加入可访问服务，否则浏览器不会暴露该服务。 */
+    var optionalServices = [P.UUID.SERVICE, P.UUID_LEGACY.SERVICE, P.ADV_SERVICE_UUID16, 'battery_service', 'device_information', 'generic_access'];
     var mode = els.scanMode.value;
     if (mode === 'service-fef5') {
       return navigator.bluetooth.requestDevice({ filters: [{ services: [P.ADV_SERVICE_UUID16] }], optionalServices: optionalServices });
     }
     if (mode === 'service-nus') {
-      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.UUID.SERVICE] }], optionalServices: optionalServices });
+      /* 两个过滤器取并集，兼容标准 NUS UUID 与旧固件 93F3 变体。 */
+      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.UUID.SERVICE] }, { services: [P.UUID_LEGACY.SERVICE] }], optionalServices: optionalServices });
     }
     if (mode === 'all') {
       return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: optionalServices });
@@ -1452,22 +1461,30 @@
       if (!device.gatt) throw new Error('设备不支持 GATT');
       var server = await device.gatt.connect();
       var service;
+      var uuidSet = P.UUID;
+      var legacyUuid = false;
       try {
         service = await server.getPrimaryService(P.UUID.SERVICE);
       } catch (err) {
-        /* 非 NUS 设备：保持 GATT 连接并进入降级状态，协议功能不可用。 */
-        await enterGattOnlyMode(server, device);
-        return;
+        try {
+          service = await server.getPrimaryService(P.UUID_LEGACY.SERVICE);
+          uuidSet = P.UUID_LEGACY;
+          legacyUuid = true;
+        } catch (legacyErr) {
+          /* 非 NUS 设备：保持 GATT 连接并进入降级状态，协议功能不可用。 */
+          await enterGattOnlyMode(server, device);
+          return;
+        }
       }
       var writeChar;
       try {
-        writeChar = await service.getCharacteristic(P.UUID.WRITE);
+        writeChar = await service.getCharacteristic(uuidSet.WRITE);
       } catch (err) {
         throw new Error('未找到 NUS Write 特征（…0002）');
       }
       var notifyChar;
       try {
-        notifyChar = await service.getCharacteristic(P.UUID.NOTIFY);
+        notifyChar = await service.getCharacteristic(uuidSet.NOTIFY);
       } catch (err) {
         throw new Error('未找到 NUS Notify 特征（…0003）');
       }
@@ -1488,6 +1505,7 @@
       updateSessionUi();
       updateOffsetUi();
       log('SYS', null, '已连接设备：' + (device.name || '(未命名)') + '，NUS Service/Write/Notify 就绪，已订阅通知');
+      if (legacyUuid) log('SYS', null, '检测到旧固件 NUS UUID 变体（…93F3）：已按兼容特征继续使用协议功能');
     } catch (err) {
       state.connected = false;
       state.writeChar = null;
