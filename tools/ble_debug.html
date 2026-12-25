@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PTZ 两轴支架 BLE 调试台</title>
+<title>PTZ 三轴支架 BLE 调试台</title>
 <style>
   :root {
     color-scheme: light;
@@ -204,14 +204,22 @@
   .raw-input { width: 100%; font-family: Consolas, "Cascadia Mono", monospace; }
   .sep { height: 1px; background: var(--border); margin: 12px 0; }
   .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  /* 三电机快捷调试区：三张电机卡片并排，窄屏自动堆叠。 */
+  .quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  .quick-axis { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface-alt); display: flex; flex-direction: column; gap: 8px; }
+  .quick-axis h3 { margin: 0; font-size: 13px; }
+  .quick-axis .kv { margin: 0; }
+  .quick-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .quick-buttons button { padding: 4px 8px; font-size: 12px; }
+  @media (max-width: 900px) { .quick-grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 
 <header class="topbar">
   <div>
-    <h1>PTZ 两轴支架 BLE 调试台</h1>
-    <p class="subtitle">OD-PTZ · NUS 二进制线协议 · 桌面 Chrome / Edge + Web Bluetooth</p>
+    <h1>PTZ 三轴支架 BLE 调试台</h1>
+    <p class="subtitle">OD-PTZ · 三电机 M1/M2/M3 · NUS 二进制线协议 · 桌面 Chrome / Edge + Web Bluetooth</p>
   </div>
   <div class="top-right">
     <span id="connBadge" class="badge badge-off">未连接</span>
@@ -276,17 +284,17 @@
       </thead>
       <tbody>
         <tr>
-          <td>axis0（yaw / pan）</td>
+          <td>axis0（yaw / pan，M1）</td>
           <td class="num" id="fbM0">—</td><td class="num" id="fbM0deg">—</td>
           <td class="num" id="fbT0">—</td><td class="num" id="fbT0deg">—</td>
         </tr>
         <tr>
-          <td>axis1（pitch / tilt）</td>
+          <td>axis1（pitch / tilt，M3 有刷）</td>
           <td class="num" id="fbM1">—</td><td class="num" id="fbM1deg">—</td>
           <td class="num" id="fbT1">—</td><td class="num" id="fbT1deg">—</td>
         </tr>
         <tr>
-          <td>axis2（roll，无电机）</td>
+          <td>axis2（roll，M2）</td>
           <td class="num" id="fbM2">—</td><td class="num" id="fbM2deg">—</td>
           <td class="num" id="fbT2">—</td><td class="num" id="fbT2deg">—</td>
         </tr>
@@ -300,7 +308,60 @@
       <div class="item"><div class="k">0x85 帧计数</div><div class="v" id="fbCount">0</div></div>
       <div class="item"><div class="k">静止就绪判据</div><div class="v small" id="fbReadiness">—</div></div>
     </div>
-    <div class="hint">axis0=yaw/pan、axis1=pitch/tilt、axis2=roll（无电机恒 0）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、实测/目标容差内连续 20 帧。</div>
+    <div class="hint">axis0=yaw/pan（M1）、axis1=pitch/tilt（M3 有刷）、axis2=roll（M2）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、三轴目标在包络内且实测/目标容差内连续 20 帧。</div>
+  </section>
+
+  <section class="panel wide" id="panel-quick">
+    <h2>三电机快捷调试 <span class="tag">0xA0 短轨迹</span></h2>
+    <div class="row">
+      <label for="quickStep">步进</label>
+      <select id="quickStep">
+        <option value="100" selected>1°（100 cdeg）</option>
+        <option value="500">5°（500 cdeg）</option>
+      </select>
+      <button id="btnQuickStop" class="danger" type="button" disabled>全部停止（0xA0 停止帧）</button>
+      <span id="quickHint" class="hint">尚未连接</span>
+    </div>
+    <div class="quick-grid">
+      <div class="quick-axis" id="quickCard0">
+        <h3>M1 · axis0 yaw / pan</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx0M">—</span> cdeg / <span id="qAx0Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx0T">—</span> cdeg / <span id="qAx0Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="0" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="0" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="0" disabled>回零</button>
+        </div>
+      </div>
+      <div class="quick-axis" id="quickCard1">
+        <h3>M3 · axis1 pitch / tilt（有刷）</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx1M">—</span> cdeg / <span id="qAx1Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx1T">—</span> cdeg / <span id="qAx1Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="1" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="1" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="1" disabled>回零</button>
+        </div>
+      </div>
+      <div class="quick-axis" id="quickCard2">
+        <h3>M2 · axis2 roll</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx2M">—</span> cdeg / <span id="qAx2Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx2T">—</span> cdeg / <span id="qAx2Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="2" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="2" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="2" disabled>回零</button>
+        </div>
+      </div>
+    </div>
+    <div id="quickError" class="error-text"></div>
+    <div class="hint">快捷运动以最近 0x85 实测位置为起点，经 0xA0 两关键帧短轨迹（500 ms）移动到目标；需先发送 0x9A 使能且心跳 ready=1。目标按各轴安全包络限幅；全部停止会清空三轴在途轨迹并保持当前姿态。</div>
   </section>
 
   <section class="panel" id="panel-session">
@@ -329,7 +390,7 @@
       <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
       <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
       <label><input id="leasePitch" type="checkbox"> pitch bit3=0x08</label>
-      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（无电机，忽略）</label>
+      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（仅 axis2 轨迹，不参与 0xA6）</label>
     </div>
     <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
     <div class="row">
@@ -354,7 +415,7 @@
     </div>
     <div class="status-line">周期发送：<strong id="offsetStreamState">未运行</strong></div>
     <div id="offsetError" class="error-text"></div>
-    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −1,200…+600 cdeg；固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
+    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −1,200…+600 cdeg，axis2 包络 −10,000…+9,000 cdeg；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
   </section>
 
   <section class="panel wide" id="panel-trajectory">
@@ -362,14 +423,15 @@
     <div class="row">
       <label for="trajAxis">轴</label>
       <select id="trajAxis">
-        <option value="0" selected>axis0 / yaw（pan，符号取反）</option>
-        <option value="1">axis1 / pitch（tilt，直接映射）</option>
+        <option value="0" selected>axis0 / yaw（M1 pan，符号取反）</option>
+        <option value="1">axis1 / pitch（M3 tilt，直接映射）</option>
+        <option value="2">axis2 / roll（M2 roll，直接映射）</option>
       </select>
       <label>seq <input id="trajSeq" type="number" min="0" max="255" step="1" value="48"></label>
       <span class="muted" id="trajSeqHex">0x30</span>
       <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
     </div>
-    <div class="hint">axis2 / roll 无电机：固件忽略 axis2 轴块，工具不提供 axis2 轨迹。每帧每轴最多 9 个关键帧，超过时自动分块为首帧 + continuation 续传帧；每发送一帧（含分块与停止帧）seq 自动 +1。</div>
+    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每帧每轴最多 9 个关键帧，超过时自动分块为首帧 + continuation 续传帧；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
     <div class="preset-row">
       <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
       <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
@@ -470,10 +532,11 @@
   var MAX_PAYLOAD_BYTES = 255;
   var MAX_FRAME_BYTES = 259;
   var MAX_KEYFRAMES_PER_BLOCK = 9;
-  /* 软件安全包络（cdeg）：axis0 水平 ±90°，axis1 俯仰 −12°…+6°。 */
+  /* 软件安全包络（cdeg）：axis0=M1 水平 ±90°，axis1=M3 俯仰 −12°…+6°，axis2=M2 横滚 −100°…+90°。 */
   var ENVELOPE = Object.freeze({
     axis0: Object.freeze({ min: -9000, max: 9000 }),
-    axis1: Object.freeze({ min: -1200, max: 600 })
+    axis1: Object.freeze({ min: -1200, max: 600 }),
+    axis2: Object.freeze({ min: -10000, max: 9000 })
   });
   /* 静止就绪判据参数：与参考 App StandFeedbackReadiness 的容差/20 帧/50 cdeg 波动一致。 */
   var READINESS = Object.freeze({
@@ -828,7 +891,8 @@
         var fb = parseFeedback(p);
         if (!fb) return '0x85 反馈长度异常（' + p.length + ' B）';
         return '0x85 反馈 axis0 实测=' + fb.measured[0] + ' 目标=' + fb.target[0]
-          + ' axis1 实测=' + fb.measured[1] + ' 目标=' + fb.target[1] + ' axis2=0'
+          + ' axis1 实测=' + fb.measured[1] + ' 目标=' + fb.target[1]
+          + ' axis2 实测=' + fb.measured[2] + ' 目标=' + fb.target[2]
           + ' queue=' + fb.queueRemainingMs + 'ms status=' + hexByte(fb.statusByte) + ' clock=' + fb.mcuClock;
       }
       default:
@@ -872,27 +936,33 @@
     this.lastTime = nowMs;
     var statusOk = sample.statusFlags[0] === 17 || sample.statusFlags[0] === 33;
     this.idleNow = sample.queueRemainingMs === 0 && statusOk;
-    var target = sample.target.slice(0, 2);
-    var measured = sample.measured.slice(0, 2);
-    var inEnvelope = target[0] >= ENVELOPE.axis0.min && target[0] <= ENVELOPE.axis0.max
-      && target[1] >= ENVELOPE.axis1.min && target[1] <= ENVELOPE.axis1.max;
-    var withinTolerance = Math.abs(target[0] - measured[0]) <= READINESS.holdToleranceCdeg
-      && Math.abs(target[1] - measured[1]) <= READINESS.holdToleranceCdeg;
-    if (!this.idleNow || !inEnvelope || !withinTolerance || sample.measured[2] !== 0 || sample.target[2] !== 0) {
+    var target = sample.target.slice(0, 3);
+    var measured = sample.measured.slice(0, 3);
+    var envelopeNames = ['axis0', 'axis1', 'axis2'];
+    var inEnvelope = envelopeNames.every(function (name) {
+      var index = Number(name.slice(4));
+      var env = ENVELOPE[name];
+      return target[index] >= env.min && target[index] <= env.max;
+    });
+    var withinTolerance = [0, 1, 2].every(function (axis) {
+      return Math.abs(target[axis] - measured[axis]) <= READINESS.holdToleranceCdeg;
+    });
+    if (!this.idleNow || !inEnvelope || !withinTolerance) {
       this.samples = [];
       this.commanded = null;
       this.consecutive = 0;
       this.settled = false;
       return this.snapshot();
     }
-    if (!this.commanded || this.commanded[0] !== target[0] || this.commanded[1] !== target[1]) {
+    if (!this.commanded || this.commanded[0] !== target[0] || this.commanded[1] !== target[1] ||
+        this.commanded[2] !== target[2]) {
       this.samples = [];
       this.commanded = target.slice();
     }
     this.samples.push(measured.slice());
     if (this.samples.length > READINESS.settleFrames) this.samples.shift();
     this.consecutive = this.samples.length;
-    var rangeOk = [0, 1].every(function (axis) {
+    var rangeOk = [0, 1, 2].every(function (axis) {
       var values = this.samples.map(function (s) { return s[axis]; });
       return Math.max.apply(null, values) - Math.min.apply(null, values) <= READINESS.settleRangeCdeg;
     }, this);
@@ -1072,6 +1142,26 @@
       if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差后应清零');
       return '20 帧稳定判定通过';
     });
+    add('解析 0x85 三轴非零反馈', function () {
+      var payload = [0x9C, 0xFF, 0xC8, 0x00, 0x88, 0x13, 0x00, 0x00, 0x2C, 0x01, 0x88, 0x13,
+        0x00, 0x00, 0x11, 0x00, 0x08, 0x34, 0x05, 0x00, 0x00];
+      var fb = parseFeedback(payload);
+      if (!fb) throw new Error('解析返回 null');
+      if (fb.measured[2] !== 5000 || fb.target[2] !== 5000) throw new Error('axis2 字段错误');
+      return 'axis2 实测/目标 5000 cdeg 解析正确';
+    });
+    add('三轴静止就绪判据与 axis2 包络', function () {
+      var readiness = new FeedbackReadiness();
+      function makeSample(m0, t0, m2, t2) {
+        return { measured: [m0, 100, m2], target: [t0, 100, t2], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
+      }
+      var snap = null;
+      for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0, 5000 + (i % 2), 5000), i * 15);
+      if (!snap.settled) throw new Error('axis2 非零稳定样本应判定静止就绪');
+      snap = readiness.observe(makeSample(0, 0, 9500, 9500), 21 * 15);
+      if (snap.settled || snap.consecutive !== 0) throw new Error('axis2 超出包络应清零');
+      return 'axis2 非零稳定判据与越界拒绝通过';
+    });
     add('关键帧超过 9 个自动分块续传', function () {
       var kfs = [];
       for (var i = 0; i < 11; i++) kfs.push({ dtMs: i * 100, posCdeg: i * 10, tanIn: 0, tanOut: 0 });
@@ -1146,7 +1236,8 @@
 
   var P = window.BleDebugProtocol;
   /* 网页自身版本号：随页面行为变更递增（1.2.0：兼容旧固件 NUS UUID 93F3 变体）。 */
-  var PAGE_VERSION = '1.2.0';
+  var PAGE_VERSION = '1.3.0';
+  /* 网页自身版本号：1.3.0 适配三轴映射（axis2=M2 roll）并新增三电机快捷调试卡片。 */
   var MAX_LOG_LINES = 500;
   var MAX_RAW_BYTES = 260;
   var MAX_TRAJ_ACKS = 30;
@@ -1223,7 +1314,15 @@
     selfTestList: byId('selfTestList'),
     logAutoScroll: byId('logAutoScroll'),
     btnLogClear: byId('btnLogClear'),
-    logBody: byId('logBody')
+    logBody: byId('logBody'),
+    quickStep: byId('quickStep'),
+    btnQuickStop: byId('btnQuickStop'),
+    quickHint: byId('quickHint'),
+    quickError: byId('quickError'),
+    qAx0M: byId('qAx0M'), qAx0Mdeg: byId('qAx0Mdeg'), qAx0T: byId('qAx0T'), qAx0Tdeg: byId('qAx0Tdeg'),
+    qAx1M: byId('qAx1M'), qAx1Mdeg: byId('qAx1Mdeg'), qAx1T: byId('qAx1T'), qAx1Tdeg: byId('qAx1Tdeg'),
+    qAx2M: byId('qAx2M'), qAx2Mdeg: byId('qAx2Mdeg'), qAx2T: byId('qAx2T'), qAx2Tdeg: byId('qAx2Tdeg'),
+    quickMoveButtons: Array.prototype.slice.call(document.querySelectorAll('[data-quick-axis], [data-quick-home]'))
   };
 
   var state = {
@@ -1741,6 +1840,7 @@
       els.fbCount.textContent = String(state.feedback.count);
       els.fbReadiness.textContent = '—';
       els.fbReadiness.className = 'v small';
+      renderQuickUi();
       return;
     }
     for (var axis = 0; axis < 3; axis++) {
@@ -1771,6 +1871,7 @@
       els.fbReadiness.textContent = '运动中 / 未满足静止条件';
       els.fbReadiness.className = 'v small';
     }
+    renderQuickUi();
   }
   function updateBasicUi() {
     if (state.heartbeat.ready === null) {
@@ -1788,6 +1889,7 @@
     els.enableState.textContent = state.enabled ? '已发送使能（0x9A）' : '未使能';
     els.enableState.className = state.enabled ? 'ok-text' : '';
     els.chkHeartbeatAuto.checked = state.heartbeat.auto;
+    renderQuickUi();
   }
   function updateSessionUi() {
     var proto = protocolReady();
@@ -1854,6 +1956,143 @@
     els.btnTrajSend.disabled = !proto;
     els.btnTrajStop.disabled = !proto;
     els.btnRawSend.disabled = !proto;
+    renderQuickUi();
+  }
+
+  /* ---------------- 三电机快捷调试 ---------------- */
+  /* 快捷运动门控原因：返回空串表示允许发送 0xA0 快捷轨迹。 */
+  function quickGateReason() {
+    if (!state.connected) return '未连接设备';
+    if (state.gattOnly || !state.writeChar) return '仅 GATT 连接，协议不可用';
+    if (!state.enabled) return '未发送 0x9A 使能';
+    if (state.heartbeat.ready !== 1) return '心跳未就绪（0x86 ready≠1）';
+    if (!state.feedback.last) return '尚未收到 0x85 反馈';
+    return '';
+  }
+  /* 按当前连接/使能/就绪/反馈状态刷新快捷区文本、禁用态与卡片数值。 */
+  function renderQuickUi() {
+    if (!els.quickStep) return;
+    var fb = state.feedback.last;
+    for (var axis = 0; axis < 3; axis++) {
+      var prefix = 'qAx' + axis;
+      if (fb) {
+        els[prefix + 'M'].textContent = String(fb.measured[axis]);
+        els[prefix + 'Mdeg'].textContent = degText(fb.measured[axis]);
+        els[prefix + 'T'].textContent = String(fb.target[axis]);
+        els[prefix + 'Tdeg'].textContent = degText(fb.target[axis]);
+      } else {
+        els[prefix + 'M'].textContent = '—';
+        els[prefix + 'Mdeg'].textContent = '—';
+        els[prefix + 'T'].textContent = '—';
+        els[prefix + 'Tdeg'].textContent = '—';
+      }
+    }
+    var reason = quickGateReason();
+    els.quickMoveButtons.forEach(function (btn) { btn.disabled = reason !== ''; });
+    els.btnQuickStop.disabled = !protocolReady();
+    if (reason) {
+      els.quickHint.textContent = '快捷运动不可用：' + reason;
+      els.quickHint.className = 'hint warn-text';
+    } else {
+      els.quickHint.textContent = '快捷运动可用：以最近 0x85 实测位置为起点发送 0xA0 短轨迹';
+      els.quickHint.className = 'hint ok-text';
+    }
+  }
+  /* 快捷区域显示错误信息（空串清空）。 */
+  function setQuickError(message) {
+    els.quickError.textContent = message || '';
+  }
+  /* 取轨迹面板当前 seq，作为快捷动作与轨迹面板共享序号。 */
+  function readSharedSeq() {
+    return readInt(els.trajSeq.value, 'seq', 0, 255);
+  }
+  /* 发送单轴 0xA0 两关键帧短轨迹：从最近实测位置移动到目标位置，500 ms。 */
+  async function sendQuickMove(axis, targetCdeg) {
+    var reason = quickGateReason();
+    if (reason) {
+      setQuickError('无法发送快捷运动：' + reason);
+      return;
+    }
+    var fb = state.feedback.last;
+    if (!fb) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    var env = P.ENVELOPE['axis' + axis];
+    if (!env) {
+      setQuickError('未知轴：' + axis);
+      return;
+    }
+    var seq;
+    try {
+      seq = readSharedSeq();
+    } catch (err) {
+      setQuickError(err.message);
+      return;
+    }
+    var start = fb.measured[axis];
+    var target = Math.max(env.min, Math.min(env.max, targetCdeg));
+    var clamped = target !== targetCdeg;
+    if (target === start) {
+      setQuickError('目标与当前实测位置相同，未发送轨迹');
+      return;
+    }
+    var keyframes = [
+      { dtMs: 0, posCdeg: start, tanIn: 0, tanOut: 0 },
+      { dtMs: 500, posCdeg: target, tanIn: 0, tanOut: 0 }
+    ];
+    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: false, keyframes: keyframes });
+    setQuickError('');
+    try {
+      await sendBytes(chunks[0].bytes, '0xA0 快捷轨迹 seq=' + hex2(chunks[0].seq) + ' axis' + axis
+        + ' ' + start + '→' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
+      setSeq(seq + 1);
+      log('SYS', null, '快捷调试 axis' + axis + ' 目标 ' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
+    } catch (err) {
+      setQuickError('快捷轨迹发送失败：' + (err && err.message ? err.message : String(err)));
+    }
+  }
+  /* 快捷步进：以最近实测位置为起点增加/减少一个步长（cdeg）。 */
+  function handleQuickStep(axis, direction) {
+    if (!state.feedback.last) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    var step = Number(els.quickStep.value);
+    if (!Number.isFinite(step) || step <= 0) {
+      setQuickError('步进值非法');
+      return;
+    }
+    sendQuickMove(axis, state.feedback.last.measured[axis] + direction * step);
+  }
+  /* 快捷回零：以最近实测位置为起点移动到 0 cdeg。 */
+  function handleQuickHome(axis) {
+    if (!state.feedback.last) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    sendQuickMove(axis, 0);
+  }
+  /* 全部停止：发送 4 字节 0xA0 停止帧，清空三轴在途轨迹并保持姿态。 */
+  async function handleQuickStop() {
+    if (!protocolReady()) {
+      setQuickError('无法停止：未连接或协议未就绪');
+      return;
+    }
+    var seq;
+    try {
+      seq = readSharedSeq();
+    } catch (err) {
+      setQuickError(err.message);
+      return;
+    }
+    setQuickError('');
+    try {
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 快捷全部停止/清空轨迹 seq=' + hex2(seq));
+      setSeq(seq + 1);
+    } catch (err) {
+      setQuickError('停止帧发送失败：' + (err && err.message ? err.message : String(err)));
+    }
   }
 
   /* ---------------- 心跳 / 使能 ---------------- */
@@ -1874,6 +2113,7 @@
       state.enabled = true;
     } catch (err) { /* 失败已记入日志 */ }
     updateBasicUi();
+    renderQuickUi();
   }
 
   /* ---------------- 0x81 会话与 AC ---------------- */
@@ -2224,6 +2464,17 @@
     els.btnRawSend.addEventListener('click', sendRawHex);
     els.btnSelfTest.addEventListener('click', runProtocolSelfTest);
     els.btnLogClear.addEventListener('click', function () { els.logBody.innerHTML = ''; });
+    els.btnQuickStop.addEventListener('click', handleQuickStop);
+    els.quickMoveButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.dataset.quickAxis !== undefined) {
+          handleQuickStep(Number(btn.dataset.quickAxis), Number(btn.dataset.quickDir));
+        } else {
+          handleQuickHome(Number(btn.dataset.quickHome));
+        }
+      });
+    });
+    els.quickStep.addEventListener('change', function () { setQuickError(''); });
   }
 
   function init() {
@@ -2240,6 +2491,7 @@
     updateBasicUi();
     updateSessionUi();
     updateOffsetUi();
+    renderQuickUi();
   }
 
   init();

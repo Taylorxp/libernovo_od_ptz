@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-25 两份网页调试适配三电机并新增三电机快捷调试（Comet change: web-debug-three-motor-quick）
+
+- `tools/foc_debug.html`（PAGE_VERSION 1.1.0）：角色修正为 M1 水平 pan、M2 横滚 roll、M3 俯仰 tilt；PTZ tilt 改用 M3 遥测与 `取当前角度`；新增 M3 数值遥测（`TELE id=3` 与 `OK M3 PARAMS`）与完整控制卡（MODE/TARGET/FWD/REV/ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT/CAL/ENC/ENCINV/GET）；新增独立「三电机快捷调试」区域（M1/M2 速度±10/0 与位置 0°/90°/180°、M3 位置 0/±0.1 rad、速度±10/0、正转/反转 30%、停止；未使能先 MODE、就绪后补 ENABLE，运行中同模式仅 TARGET）；连接后自动发 `M3 GET`；自动心跳与 `STOP ALL` 覆盖 M3；保留 M1/M2 原有控制与双轴曲线，M3 不加入曲线。
+- `tools/ble_debug.html`（PAGE_VERSION 1.3.0）：三轴映射与文案修正为 axis0=M1 yaw、axis1=M3 pitch、axis2=M2 roll；包络补充 axis2（−10,000…+9,000 cdeg）；`0x85` 反馈/静止判据/协议自检覆盖三轴（不再要求 axis2=0）；`0xA0` 轨迹轴新增 axis2；`0xA6` roll 说明修正；新增独立「三电机快捷调试」区域（M1/M3/M2 三卡，步进 1°/5° 默认 1°，±步进/回零/全部停止，基于 `0xA0` 两关键帧 500 ms 短轨迹、共享 seq、按包络限幅，门控要求连接+协议就绪+已发 `0x9A` 使能+`0x86` ready=1+`0x85` 反馈）；协议自检由 29 项增至 31 项（新增三轴非零反馈解析与三轴静止判据/axis2 包络用例）。
+- `doc/FOC_DEBUG_GUIDE.md`：同步三电机角色、M3 命令/遥测、快捷调试、PTZ tilt=M3 与保护说明，已清除“M2 俯仰 tilt”旧描述。
+- 未修改 `main/` 固件、串口/BLE 协议与文档协议定义。
+- 验证情况：`node --check` 两个 HTML 内联脚本全部通过；`ble_debug.html` 协议核心 Node `runSelfTest()` 31/31 通过；无头 Chrome（CDP + mock Web Serial / Web Bluetooth）端到端验证通过：foc 页连接自动发含 M3 GET、M3 遥测/PTZ tilt 刷新、M3 完整控制命令、M1/M3 快捷 MODE→ENABLE 与运行中 TARGET、占空比 FWD、STOP、STOP ALL 三电机、M3 自动心跳与断开禁用；BLE 页连接/使能/ready/反馈门控、axis0 步进 seq 48→49 帧字节对拍、axis2 回零 seq 49→50、axis1 包络限幅到 600 cdeg、同目标不发送、全部停止帧 seq 51→52、断开禁用与页面自检 31/31；DOM id 无重复且静态引用 id 均存在；`git diff --check` 通过。未执行烧录与实机联调，待用户连接真实设备验证三电机动作方向、M3 位置/速度预设与 BLE 快捷卡片。
+
 ## 2026-12-25 修复串口日志换行错乱与 NimBLE Notify INFO 刷屏（已编译烧录并串口验证）
 
 - 现象：`ESP_LOG` 日志（含 NimBLE 日志）在串口终端逐行递增缩进，像没有回车换行；BLE 连接后约 66 Hz 持续输出 `I (...) NimBLE: GATT procedure initiated: notify; att_handle=18`。
