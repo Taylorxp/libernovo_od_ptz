@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-12-25 新增 iPhone 可用的 BLE 网页调试台（Bluefy / WebBLE）
+
+- 新增 `tools/ble_debug_ios.html`（PAGE_VERSION 1.0.0）：复用桌面版三轴协议核心与全部调试面板（连接、0x86/0x9A、0x85 三轴反馈、三电机快捷调试、0x81/0xA6/0xA0、原始帧与 31 项协议自检），增加 iPhone 移动端布局（单列、safe-area、44px 触控按钮、16px 输入框防聚焦放大、表格横向滚动）与「iPhone 使用说明」面板。
+- iPhone/iPad 自带 Safari（及 iOS Chrome/Edge）不支持 Web Bluetooth；页面在 iOS 无 `navigator.bluetooth` 时给出 Bluefy / WebBLE 安装与 HTTPS 访问引导，并保留离线协议自检。连接需在 Bluefy / WebBLE 中通过 HTTPS 地址打开本页。
+- 验证情况：内联脚本 `node --check` 通过；协议自检 31/31；DOM id 无重复且静态引用完整；无头 Chrome 模拟 iPhone UA + 390×844 视口：无蓝牙时显示 Bluefy/WebBLE 引导且连接按钮禁用、页面无横向溢出、连接按钮高度 ≥44px；mock Web Bluetooth（Bluefy 等价路径）下连接、使能、0x86/0x85、三电机快捷卡片可用且 +1° 步进帧字节对拍通过。尚未在真实 iPhone 的 Bluefy/WebBLE 中连接实机验证。
+
 ## 2026-12-25 两份网页调试适配三电机并新增三电机快捷调试（Comet change: web-debug-three-motor-quick）
 
 - `tools/foc_debug.html`（PAGE_VERSION 1.1.0）：角色修正为 M1 水平 pan、M2 横滚 roll、M3 俯仰 tilt；PTZ tilt 改用 M3 遥测与 `取当前角度`；新增 M3 数值遥测（`TELE id=3` 与 `OK M3 PARAMS`）与完整控制卡（MODE/TARGET/FWD/REV/ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT/CAL/ENC/ENCINV/GET）；新增独立「三电机快捷调试」区域（M1/M2 速度±10/0 与位置 0°/90°/180°、M3 位置 0/±0.1 rad、速度±10/0、正转/反转 30%、停止；未使能先 MODE、就绪后补 ENABLE，运行中同模式仅 TARGET）；连接后自动发 `M3 GET`；自动心跳与 `STOP ALL` 覆盖 M3；保留 M1/M2 原有控制与双轴曲线，M3 不加入曲线。

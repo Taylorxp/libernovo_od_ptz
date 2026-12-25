@@ -1,0 +1,2554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>OD-PTZ iPhone BLE 调试台（Bluefy / WebBLE）</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f4f5f7;
+    --surface: #ffffff;
+    --surface-alt: #f8f9fb;
+    --ink-primary: #1a1d21;
+    --ink-secondary: #5f6773;
+    --ink-muted: #8a929e;
+    --border: rgba(15, 23, 42, 0.12);
+    --accent: #257de0;
+    --accent-ink: #ffffff;
+    --good: #0a8f2a;
+    --good-bg: rgba(10, 143, 42, 0.10);
+    --warn: #a86400;
+    --warn-bg: rgba(251, 179, 21, 0.16);
+    --bad: #c93536;
+    --bad-bg: rgba(220, 60, 61, 0.10);
+    --tx: #1d5fc4;
+    --rx: #1c7c3a;
+    --sys: #6b7280;
+    --field-bg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0f1115;
+      --surface: #191c22;
+      --surface-alt: #1f232b;
+      --ink-primary: #eef1f5;
+      --ink-secondary: #a7b0bc;
+      --ink-muted: #7f8895;
+      --border: rgba(255, 255, 255, 0.12);
+      --accent: #4b9bf0;
+      --accent-ink: #0b1220;
+      --good: #5fd17e;
+      --good-bg: rgba(95, 209, 126, 0.12);
+      --warn: #f0b34a;
+      --warn-bg: rgba(240, 179, 74, 0.14);
+      --bad: #ff6b6b;
+      --bad-bg: rgba(255, 107, 107, 0.12);
+      --tx: #7fb4ff;
+      --rx: #74dc93;
+      --sys: #9aa3af;
+      --field-bg: #14171c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink-primary);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  code, .mono { font-family: Consolas, "Cascadia Mono", "Courier New", monospace; }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 16px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+  .topbar h1 { margin: 0; font-size: 19px; }
+  .subtitle { margin: 2px 0 0; color: var(--ink-secondary); font-size: 12px; }
+  .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+  }
+  .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); }
+  .badge-on { color: var(--good); background: var(--good-bg); }
+  .badge-on::before { background: var(--good); }
+  .badge-pending { color: var(--warn); background: var(--warn-bg); }
+  .badge-pending::before { background: var(--warn); }
+  .badge-off { color: var(--ink-secondary); }
+  .muted { color: var(--ink-muted); font-size: 12px; }
+  .banner {
+    margin: 14px 20px 0;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--warn-bg);
+    color: var(--ink-primary);
+    font-size: 13px;
+  }
+  .banner[hidden] { display: none; }
+  .banner strong { color: var(--warn); }
+  .banner code { background: var(--surface); padding: 1px 5px; border-radius: 4px; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+    gap: 14px;
+    padding: 14px 20px 28px;
+  }
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    min-width: 0;
+  }
+  .panel.wide { grid-column: 1 / -1; }
+  .panel h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .panel h3 { margin: 14px 0 6px; font-size: 13px; color: var(--ink-secondary); font-weight: 600; }
+  .panel h2 .tag {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 1px 8px;
+  }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .row label { color: var(--ink-secondary); font-size: 13px; }
+  button {
+    font: inherit;
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--ink-primary);
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+  button.danger { color: var(--bad); }
+  button.small { padding: 3px 8px; font-size: 12px; }
+  input, select {
+    font: inherit;
+    font-size: 13px;
+    padding: 4px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--field-bg);
+    color: var(--ink-primary);
+    min-width: 0;
+  }
+  input[type="number"] { width: 88px; }
+  input:disabled, select:disabled { opacity: 0.6; }
+  input[type="checkbox"] { width: auto; padding: 0; }
+  .status-line { font-size: 13px; color: var(--ink-secondary); margin: 6px 0; }
+  .status-line strong { color: var(--ink-primary); }
+  .ok-text { color: var(--good); }
+  .warn-text { color: var(--warn); }
+  .bad-text { color: var(--bad); }
+  .error-text { color: var(--bad); font-size: 12px; min-height: 16px; margin-top: 4px; }
+  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+  .kv .item {
+    background: var(--surface-alt);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 7px 9px;
+  }
+  .kv .k { font-size: 11px; color: var(--ink-secondary); }
+  .kv .v { font-size: 14px; font-weight: 600; font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
+  .kv .v.small { font-size: 12px; font-weight: 500; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border: 1px solid var(--border); padding: 5px 7px; text-align: left; vertical-align: middle; }
+  th { background: var(--surface-alt); font-weight: 600; color: var(--ink-secondary); }
+  td.num, th.num { text-align: right; font-family: Consolas, "Cascadia Mono", monospace; }
+  .feed-table input { width: 100%; }
+  .kf-table input[type="number"] { width: 100%; min-width: 70px; }
+  .hint { font-size: 12px; color: var(--ink-muted); margin: 4px 0; }
+  .acks { margin-top: 8px; max-height: 110px; overflow: auto; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: Consolas, "Cascadia Mono", monospace; }
+  .ack-item { padding: 1px 0; }
+  .log-box { height: 220px; overflow: auto; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
+  .log-line { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; padding: 1px 0; }
+  .log-time { color: var(--ink-muted); flex: none; }
+  .log-dir { font-weight: 700; flex: none; width: 30px; }
+  .log-tx .log-dir { color: var(--tx); }
+  .log-rx .log-dir { color: var(--rx); }
+  .log-err .log-dir { color: var(--bad); }
+  .log-sys .log-dir { color: var(--sys); }
+  .log-hex { color: var(--ink-primary); flex: none; }
+  .log-summary { color: var(--ink-secondary); }
+  .selftest-list { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; max-height: 220px; overflow: auto; }
+  .selftest-list li { padding: 2px 0; font-family: Consolas, "Cascadia Mono", monospace; }
+  .selftest-list .pass { color: var(--good); }
+  .selftest-list .fail { color: var(--bad); }
+  .raw-input { width: 100%; font-family: Consolas, "Cascadia Mono", monospace; }
+  .sep { height: 1px; background: var(--border); margin: 12px 0; }
+  .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  /* 三电机快捷调试区：三张电机卡片并排，窄屏自动堆叠。 */
+  .quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+  .quick-axis { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface-alt); display: flex; flex-direction: column; gap: 8px; }
+  .quick-axis h3 { margin: 0; font-size: 13px; }
+  .quick-axis .kv { margin: 0; }
+  .quick-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+  .quick-buttons button { padding: 4px 8px; font-size: 12px; }
+  @media (max-width: 900px) { .quick-grid { grid-template-columns: 1fr; } }
+  /* iPhone 移动端适配：单列布局、44px 触控目标、16px 输入框防止聚焦自动放大。 */
+  @media (max-width: 720px) {
+    body { -webkit-text-size-adjust: 100%; }
+    .topbar { position: static; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; gap: 8px; }
+    .topbar h1 { font-size: 17px; }
+    .subtitle { font-size: 11px; }
+    .grid { grid-template-columns: minmax(0, 1fr); padding: 10px 10px calc(24px + env(safe-area-inset-bottom)); gap: 10px; }
+    .panel { padding: 12px; border-radius: 8px; }
+    .panel h2 { font-size: 14px; flex-wrap: wrap; }
+    .row { gap: 6px; margin: 6px 0; }
+    .row label { font-size: 13px; }
+    button { min-height: 44px; padding: 8px 12px; font-size: 14px; }
+    button.small { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+    input, select { min-height: 40px; font-size: 16px; padding: 6px 8px; }
+    input[type="number"] { width: 96px; }
+    .quick-axis { padding: 12px; }
+    .quick-buttons { gap: 8px; }
+    .quick-buttons button { flex: 1 1 calc(50% - 8px); min-height: 44px; font-size: 14px; }
+    .feed-table { display: block; overflow-x: auto; white-space: nowrap; }
+    .kf-table { display: block; overflow-x: auto; }
+    .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .log-box { height: 240px; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div>
+    <h1>OD-PTZ iPhone BLE 调试台</h1>
+    <p class="subtitle">iPhone · Bluefy / WebBLE + Web Bluetooth · 三电机 M1/M2/M3 · NUS 二进制线协议</p>
+  </div>
+  <div class="top-right">
+    <span id="connBadge" class="badge badge-off">未连接</span>
+    <span id="pageVersion" class="muted"></span>
+  </div>
+</header>
+
+<div id="envWarning" class="banner" hidden></div>
+
+<main class="grid">
+
+  <section class="panel wide" id="panel-ios-guide">
+    <h2>iPhone 使用说明 <span class="tag">Bluefy / WebBLE · HTTPS</span></h2>
+    <ol style="margin:6px 0 4px; padding-left:20px; font-size:13px; line-height:1.7;">
+      <li>iPhone/iPad 自带 Safari（以及 iOS 上的 Chrome / Edge）<strong>不支持 Web Bluetooth</strong>，请先在 App Store 安装 <strong>Bluefy</strong> 或 <strong>WebBLE</strong> 浏览器。</li>
+      <li>把本页部署到 <strong>HTTPS</strong> 可访问的地址（如公司内网 HTTPS 服务或 GitHub Pages），再在 Bluefy / WebBLE 中打开；<code>http://</code> 或 <code>file://</code> 通常无法启用蓝牙。</li>
+      <li>打开 iPhone 蓝牙，确认 <code>OD-PTZ</code> 没有被系统「设置 → 蓝牙」或其他 App 占用；调试期间保持本页在前台（iOS 切后台会挂起 BLE）。</li>
+      <li>连接设备并订阅 Notify → 发送 <code>0x9A</code> 使能 → 使用「三电机快捷调试」或 <code>0xA0</code> 轨迹；断连后需重新发送 <code>0x9A</code>。</li>
+      <li>无蓝牙环境仍可点击页面底部「运行协议自检」离线校验协议核心（31 项）。</li>
+    </ol>
+  </section>
+
+  <section class="panel" id="panel-connect">
+    <h2>连接设备 <span class="tag">Web Bluetooth</span></h2>
+    <div class="row">
+      <label for="scanMode">扫描过滤</label>
+      <select id="scanMode">
+        <option value="all" selected>显示全部设备</option>
+        <option value="name">OD-PTZ 名称（namePrefix）</option>
+        <option value="service-fef5">0xFEF5 服务</option>
+        <option value="service-nus">NUS Service UUID</option>
+      </select>
+    </div>
+    <div class="row">
+      <button id="btnConnect" class="primary" type="button">扫描并连接</button>
+      <button id="btnReconnect" type="button" disabled>重连上次设备</button>
+      <button id="btnDisconnect" type="button" disabled>断开</button>
+    </div>
+    <div class="status-line">设备：<strong id="connDevice">—</strong></div>
+    <div class="status-line">Notify：<strong id="connNotify">未订阅</strong></div>
+    <div id="connMessage" class="error-text"></div>
+    <div class="hint">iPhone 请在 Bluefy / WebBLE 中打开本页的 HTTPS 地址；桌面 Chrome / Edge 支持 HTTPS 或 localhost。设备选择器即设备列表，可在其中自由选择任意设备连接。连接 OD-PTZ 后自动获取 NUS Service、Write 特征并订阅 Notify；连接其它设备时保持 GATT 连接并列出可访问服务（浏览器仅显示 optionalServices 声明的服务），协议功能保持禁用。</div>
+  </section>
+
+  <section class="panel" id="panel-basic">
+    <h2>心跳与使能 <span class="tag">0x86 / 0x9A</span></h2>
+    <div class="row">
+      <button id="btnHeartbeat" type="button" disabled>查询心跳（0x86）</button>
+      <label><input id="chkHeartbeatAuto" type="checkbox" disabled> 自动心跳（约 1 Hz）</label>
+    </div>
+    <div class="kv">
+      <div class="item"><div class="k">心跳应答 ready</div><div class="v" id="hbReady">—</div></div>
+      <div class="item"><div class="k">应答延迟</div><div class="v" id="hbLatency">—</div></div>
+    </div>
+    <div class="row">
+      <button id="btnEnable" type="button" disabled>发送使能（0x9A）</button>
+      <span class="status-line">使能状态：<strong id="enableState">未使能</strong></span>
+    </div>
+    <div class="hint">使能帧 payload = [0x01]（A5 9A 01 01 F0），无应答；断连后固件清使能锁存，需重新发送。</div>
+  </section>
+
+  <section class="panel" id="panel-feedback">
+    <h2>0x85 实时反馈 <span class="tag">21 B · ~66 Hz</span></h2>
+    <table class="feed-table">
+      <thead>
+        <tr>
+          <th>轴</th>
+          <th class="num">实测 cdeg</th>
+          <th class="num">实测 °</th>
+          <th class="num">目标 cdeg</th>
+          <th class="num">目标 °</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>axis0（yaw / pan，M1）</td>
+          <td class="num" id="fbM0">—</td><td class="num" id="fbM0deg">—</td>
+          <td class="num" id="fbT0">—</td><td class="num" id="fbT0deg">—</td>
+        </tr>
+        <tr>
+          <td>axis1（pitch / tilt，M3 有刷）</td>
+          <td class="num" id="fbM1">—</td><td class="num" id="fbM1deg">—</td>
+          <td class="num" id="fbT1">—</td><td class="num" id="fbT1deg">—</td>
+        </tr>
+        <tr>
+          <td>axis2（roll，M2）</td>
+          <td class="num" id="fbM2">—</td><td class="num" id="fbM2deg">—</td>
+          <td class="num" id="fbT2">—</td><td class="num" id="fbT2deg">—</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="kv">
+      <div class="item"><div class="k">queueRemainingMs</div><div class="v" id="fbQueue">—</div></div>
+      <div class="item"><div class="k">statusFlags（p[14]/p[15]）</div><div class="v small" id="fbStatus">—</div></div>
+      <div class="item"><div class="k">mcuClock（ticks / ms）</div><div class="v small" id="fbClock">—</div></div>
+      <div class="item"><div class="k">上报频率</div><div class="v" id="fbRate">—</div></div>
+      <div class="item"><div class="k">0x85 帧计数</div><div class="v" id="fbCount">0</div></div>
+      <div class="item"><div class="k">静止就绪判据</div><div class="v small" id="fbReadiness">—</div></div>
+    </div>
+    <div class="hint">axis0=yaw/pan（M1）、axis1=pitch/tilt（M3 有刷）、axis2=roll（M2）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、三轴目标在包络内且实测/目标容差内连续 20 帧。</div>
+  </section>
+
+  <section class="panel wide" id="panel-quick">
+    <h2>三电机快捷调试 <span class="tag">0xA0 短轨迹</span></h2>
+    <div class="row">
+      <label for="quickStep">步进</label>
+      <select id="quickStep">
+        <option value="100" selected>1°（100 cdeg）</option>
+        <option value="500">5°（500 cdeg）</option>
+      </select>
+      <button id="btnQuickStop" class="danger" type="button" disabled>全部停止（0xA0 停止帧）</button>
+      <span id="quickHint" class="hint">尚未连接</span>
+    </div>
+    <div class="quick-grid">
+      <div class="quick-axis" id="quickCard0">
+        <h3>M1 · axis0 yaw / pan</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx0M">—</span> cdeg / <span id="qAx0Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx0T">—</span> cdeg / <span id="qAx0Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="0" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="0" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="0" disabled>回零</button>
+        </div>
+      </div>
+      <div class="quick-axis" id="quickCard1">
+        <h3>M3 · axis1 pitch / tilt（有刷）</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx1M">—</span> cdeg / <span id="qAx1Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx1T">—</span> cdeg / <span id="qAx1Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="1" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="1" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="1" disabled>回零</button>
+        </div>
+      </div>
+      <div class="quick-axis" id="quickCard2">
+        <h3>M2 · axis2 roll</h3>
+        <div class="kv">
+          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx2M">—</span> cdeg / <span id="qAx2Mdeg">—</span></div></div>
+          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx2T">—</span> cdeg / <span id="qAx2Tdeg">—</span></div></div>
+        </div>
+        <div class="quick-buttons">
+          <button type="button" data-quick-axis="2" data-quick-dir="-1" disabled>−步进</button>
+          <button type="button" data-quick-axis="2" data-quick-dir="1" disabled>+步进</button>
+          <button type="button" data-quick-home="2" disabled>回零</button>
+        </div>
+      </div>
+    </div>
+    <div id="quickError" class="error-text"></div>
+    <div class="hint">快捷运动以最近 0x85 实测位置为起点，经 0xA0 两关键帧短轨迹（500 ms）移动到目标；需先发送 0x9A 使能且心跳 ready=1。目标按各轴安全包络限幅；全部停止会清空三轴在途轨迹并保持当前姿态。</div>
+  </section>
+
+  <section class="panel" id="panel-session">
+    <h2>0x81 跟踪会话与 AC 目标 <span class="tag">enable / keepalive</span></h2>
+    <div class="row">
+      <button id="btnSessionOn" type="button" disabled>会话开（enable=1）</button>
+      <button id="btnSessionOff" type="button" disabled>会话关（enable=0）</button>
+      <label><input id="chkKeepalive" type="checkbox" checked> 自动 keepalive（700 ms）</label>
+    </div>
+    <div class="status-line">会话状态：<strong id="sessionState">未开启</strong></div>
+    <div class="hint">keepalive 每 700 ms 重发会话开帧；固件 1,000 ms 超时后停止伺服并保持姿态。关闭会话或断开时自动停止偏移流。</div>
+    <div class="sep"></div>
+    <h3>AC 目标命令（0x81 10 B payload）</h3>
+    <div class="row">
+      <label><input id="acIsSwitch" type="checkbox"> isSwitch</label>
+      <label>fieldA <input id="acFieldA" type="number" min="-32768" max="32767" value="-13314"></label>
+      <label>fieldB <input id="acFieldB" type="number" min="-32768" max="32767" value="-12282"></label>
+      <button id="btnAcSend" type="button" disabled>发送 AC 目标</button>
+    </div>
+    <div class="status-line">0x9B 回显：<strong id="acEcho">等待回显</strong></div>
+  </section>
+
+  <section class="panel" id="panel-offset">
+    <h2>0xA6 跟踪偏移流 <span class="tag">7 B payload</span></h2>
+    <div class="row">
+      <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
+      <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
+      <label><input id="leasePitch" type="checkbox"> pitch bit3=0x08</label>
+      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（仅 axis2 轨迹，不参与 0xA6）</label>
+    </div>
+    <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
+    <div class="row">
+      <label>offsetX（cdeg）<input id="offsetX" type="number" min="-32768" max="32767" value="800"></label>
+      <label>offsetY（cdeg）<input id="offsetY" type="number" min="-32768" max="32767" value="0"></label>
+      <label>observation <input id="offsetObs" type="number" min="0" max="255" value="0" readonly></label>
+      <label><input id="chkObsAuto" type="checkbox" checked> 自动递增</label>
+    </div>
+    <div class="row">
+      <button id="btnOffsetSend" type="button" disabled>发送一帧</button>
+    </div>
+    <div class="row">
+      <label for="offsetRate">周期发送</label>
+      <select id="offsetRate">
+        <option value="15" selected>15 Hz（追赶，约 67 ms）</option>
+        <option value="2">2 Hz（保持，500 ms）</option>
+        <option value="custom">自定义频率</option>
+      </select>
+      <label id="customRateWrap" hidden>频率 <input id="offsetHz" type="number" min="0.1" max="100" step="0.1" value="10"> Hz</label>
+      <button id="btnOffsetStart" type="button" disabled>开始周期发送</button>
+      <button id="btnOffsetStop" type="button" disabled>停止</button>
+    </div>
+    <div class="status-line">周期发送：<strong id="offsetStreamState">未运行</strong></div>
+    <div id="offsetError" class="error-text"></div>
+    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −1,200…+600 cdeg，axis2 包络 −10,000…+9,000 cdeg；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
+  </section>
+
+  <section class="panel wide" id="panel-trajectory">
+    <h2>0xA0 关键帧轨迹与停止帧 <span class="tag">Hermite 关键帧</span></h2>
+    <div class="row">
+      <label for="trajAxis">轴</label>
+      <select id="trajAxis">
+        <option value="0" selected>axis0 / yaw（M1 pan，符号取反）</option>
+        <option value="1">axis1 / pitch（M3 tilt，直接映射）</option>
+        <option value="2">axis2 / roll（M2 roll，直接映射）</option>
+      </select>
+      <label>seq <input id="trajSeq" type="number" min="0" max="255" step="1" value="48"></label>
+      <span class="muted" id="trajSeqHex">0x30</span>
+      <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
+    </div>
+    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每帧每轴最多 9 个关键帧，超过时自动分块为首帧 + continuation 续传帧；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
+    <div class="preset-row">
+      <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
+      <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
+      <button type="button" class="small" data-preset="t9pos">T9 axis1 0→+400（1 s）</button>
+      <button type="button" class="small" data-preset="t10rt">T10 axis0 往返 0→+500→0（2 s）</button>
+      <button type="button" class="small" data-preset="t10cont">T10 续传 axis0 +1000→+2000</button>
+    </div>
+    <table class="kf-table">
+      <thead>
+        <tr>
+          <th class="num">dtMs (u16)</th>
+          <th class="num">posCdeg (i16)</th>
+          <th class="num">tanIn (i16, cdps)</th>
+          <th class="num">tanOut (i16, cdps)</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody id="kfBody"></tbody>
+    </table>
+    <div class="row">
+      <button id="btnKfAdd" type="button" class="small">添加关键帧</button>
+      <button id="btnTrajSend" type="button" class="primary" disabled>发送轨迹（0xA0）</button>
+      <button id="btnTrajStop" type="button" class="danger" disabled>停止/清空轨迹（4 B）</button>
+    </div>
+    <div id="trajError" class="error-text"></div>
+    <div class="hint">切线单位 cdps，固件饱和 ±6,000 cdps；首尾切线为 0 形成 S 曲线。停止帧为 A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq 并清空在途轨迹。</div>
+    <h3>0xA1 / 0xA7 应答</h3>
+    <div id="trajAckList" class="acks">暂无应答</div>
+  </section>
+
+  <section class="panel" id="panel-raw">
+    <h2>原始帧收发 <span class="tag">HEX</span></h2>
+    <div class="row">
+      <input id="rawHex" class="raw-input" type="text" placeholder="例如 A5 86 00 46（空格可省略，大小写不限）">
+    </div>
+    <div class="row">
+      <button id="btnRawSend" type="button" disabled>发送原始帧</button>
+    </div>
+    <div id="rawError" class="error-text"></div>
+    <div class="hint">输入任意 HEX 字节直接写入 Write 特征；上限 260 字节。完整合法帧会在日志中附带命令名与解码摘要。</div>
+  </section>
+
+  <section class="panel" id="panel-selftest">
+    <h2>协议自检 <span class="tag">离线可用</span></h2>
+    <div class="row">
+      <button id="btnSelfTest" type="button" class="primary">运行协议自检</button>
+      <span class="status-line" id="selfTestSummary">尚未运行</span>
+    </div>
+    <ul id="selfTestList" class="selftest-list"></ul>
+    <div class="hint">校验 CRC-8/MAXIM、§4 速查表全部组包向量、0x85/0x86/0x9B/0xA1/0xA7 解析以及分片/噪声/坏帧重同步。</div>
+  </section>
+
+  <section class="panel wide" id="panel-log">
+    <h2>收发日志</h2>
+    <div class="row">
+      <label><input id="logAutoScroll" type="checkbox" checked> 自动滚动</label>
+      <button id="btnLogClear" type="button" class="small">清空日志</button>
+      <span class="muted">最多保留 500 行</span>
+    </div>
+    <div id="logBody" class="log-box"></div>
+  </section>
+
+</main>
+
+<script id="protocol-core">
+/**
+ * BLE NUS 二进制线协议核心：纯函数实现组包、增量解帧与解析（不依赖 DOM，浏览器与 Node 均可复用）。
+ * 帧格式：[0xA5][cmd:u8][len:u8][payload:len][crc8:u8]，CRC-8/MAXIM（反射多项式 0x8C、初值 0、无最终异或）。
+ */
+(function (root) {
+  'use strict';
+
+  var SYNC = 0xA5;
+  var CMD = Object.freeze({
+    TRAJECTORY: 0xA0,
+    TRAJ_ACK: 0xA1,
+    TRACK_OFFSET: 0xA6,
+    TRAJ_DONE: 0xA7,
+    SESSION: 0x81,
+    FEEDBACK: 0x85,
+    HEARTBEAT: 0x86,
+    ENABLE: 0x9A,
+    AC_ECHO: 0x9B
+  });
+  var UUID = Object.freeze({
+    SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+    WRITE: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+    NOTIFY: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
+  });
+  /* 兼容旧固件：UUID 第 3 段 F393 被写成 93F3（小端字节序笔误），网页同时接受该变体。 */
+  var UUID_LEGACY = Object.freeze({
+    SERVICE: '6e400001-b5a3-93f3-e0a9-e50e24dcca9e',
+    WRITE: '6e400002-b5a3-93f3-e0a9-e50e24dcca9e',
+    NOTIFY: '6e400003-b5a3-93f3-e0a9-e50e24dcca9e'
+  });
+  var ADV_SERVICE_UUID16 = 0xFEF5;
+  var DEVICE_NAME = 'OD-PTZ';
+  var MAX_PAYLOAD_BYTES = 255;
+  var MAX_FRAME_BYTES = 259;
+  var MAX_KEYFRAMES_PER_BLOCK = 9;
+  /* 软件安全包络（cdeg）：axis0=M1 水平 ±90°，axis1=M3 俯仰 −12°…+6°，axis2=M2 横滚 −100°…+90°。 */
+  var ENVELOPE = Object.freeze({
+    axis0: Object.freeze({ min: -9000, max: 9000 }),
+    axis1: Object.freeze({ min: -1200, max: 600 }),
+    axis2: Object.freeze({ min: -10000, max: 9000 })
+  });
+  /* 静止就绪判据参数：与参考 App StandFeedbackReadiness 的容差/20 帧/50 cdeg 波动一致。 */
+  var READINESS = Object.freeze({
+    holdToleranceCdeg: 500,
+    settleRangeCdeg: 50,
+    settleFrames: 20,
+    maxFrameGapMs: 100
+  });
+
+  /** 小端 u16 编码（i16 传入时按补码截断）。 */
+  function le16u(value) {
+    var v = value & 0xffff;
+    return [v & 0xff, (v >>> 8) & 0xff];
+  }
+  function le16s(value) {
+    return le16u(value & 0xffff);
+  }
+  function u16At(bytes, offset) {
+    return (bytes[offset] | (bytes[offset + 1] << 8)) & 0xffff;
+  }
+  function i16At(bytes, offset) {
+    var v = u16At(bytes, offset);
+    return v >= 0x8000 ? v - 0x10000 : v;
+  }
+  function u32At(bytes, offset) {
+    return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+  }
+  function hexByte(value) {
+    return '0x' + (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
+  }
+  function hexWord(value) {
+    return '0x' + (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
+  }
+  function bytesToHex(bytes) {
+    return Array.from(bytes, function (b) {
+      return (b & 0xff).toString(16).toUpperCase().padStart(2, '0');
+    }).join(' ');
+  }
+  /** 把用户输入的 HEX 文本（空格/大小写容错）解析为字节数组。 */
+  function hexToBytes(text) {
+    var cleaned = String(text == null ? '' : text).replace(/\s+/g, '');
+    if (!cleaned) throw new Error('请输入十六进制字节');
+    if (!/^[0-9a-fA-F]+$/.test(cleaned)) throw new Error('包含非法字符（仅允许 0-9、A-F 与空白）');
+    if (cleaned.length % 2 !== 0) throw new Error('十六进制字符数必须为偶数');
+    var out = new Uint8Array(cleaned.length / 2);
+    for (var i = 0; i < out.length; i++) out[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+
+  /** CRC-8/MAXIM：反射多项式 0x8C、初值 0、无最终异或；覆盖除末尾 CRC 外的全部帧字节。 */
+  function crc8Maxim(bytes) {
+    var crc = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      crc ^= bytes[i] & 0xff;
+      for (var bit = 0; bit < 8; bit++) {
+        crc = (crc & 1) ? ((crc >>> 1) ^ 0x8C) : (crc >>> 1);
+      }
+    }
+    return crc & 0xff;
+  }
+
+  /** 组包：[0xA5][cmd][len][payload][crc8]。 */
+  function buildFrame(cmd, payload) {
+    var data = Array.from(payload || [], function (b) { return b & 0xff; });
+    if (data.length > MAX_PAYLOAD_BYTES) throw new RangeError('payload 超过 255 字节');
+    var frame = [SYNC, cmd & 0xff, data.length].concat(data);
+    frame.push(crc8Maxim(frame));
+    return Uint8Array.from(frame);
+  }
+
+  /** 0x86 心跳查询（无 payload）。 */
+  function heartbeatFrame() { return buildFrame(CMD.HEARTBEAT, []); }
+  /** 0x9A 使能（payload=[0x01]，无应答）。 */
+  function enableFrame() { return buildFrame(CMD.ENABLE, [0x01]); }
+  /** 0x81 4 B 跟踪会话开关：[mode:u16=1][enable:u16]。 */
+  function sessionFrame(enable) {
+    return buildFrame(CMD.SESSION, [0x01, 0x00, enable ? 0x01 : 0x00, 0x00]);
+  }
+  /** 0x81 10 B AC 目标命令：[mode=1][isSwitch:u16]['AC'][fieldA:i16][fieldB:i16]。 */
+  function acTargetFrame(isSwitch, fieldA, fieldB) {
+    return buildFrame(CMD.SESSION, [0x01, 0x00, isSwitch ? 0x01 : 0x00, 0x00, 0x41, 0x43]
+      .concat(le16s(fieldA), le16s(fieldB)));
+  }
+  /** 0xA6 7 B 跟踪偏移流：[flags:u16][offsetX:i16][offsetY:i16][observation:u8]。 */
+  function trackOffsetFrame(flags, offsetX, offsetY, observation) {
+    return buildFrame(CMD.TRACK_OFFSET, le16u(flags)
+      .concat(le16s(offsetX), le16s(offsetY), [observation & 0xff]));
+  }
+  /** 按轴 ID 集合生成完成位掩码（bit i ↔ 轴 i）。 */
+  function completionAxisMask(axes) {
+    return axes.reduce(function (mask, axis) {
+      return mask | (axis >= 0 && axis < 8 ? (1 << axis) : 0);
+    }, 0) & 0xff;
+  }
+  /** 0xA0 关键帧轨迹帧（单轴块）：[01][seq][completionAxisMask][continuation][axisId][count] + keyframes。 */
+  function trajectoryFrame(options) {
+    var seq = options.seq & 0xff;
+    var mask = options.completionAxisMask !== undefined
+      ? (options.completionAxisMask & 0xff)
+      : completionAxisMask([options.axis]);
+    var payload = [0x01, seq, mask, options.continuation ? 0x01 : 0x00, options.axis & 0xff, options.keyframes.length & 0xff];
+    for (var i = 0; i < options.keyframes.length; i++) {
+      var kf = options.keyframes[i];
+      payload = payload.concat(le16u(kf.dtMs), le16s(kf.posCdeg), le16s(kf.tanIn), le16s(kf.tanOut));
+    }
+    return buildFrame(CMD.TRAJECTORY, payload);
+  }
+  /**
+   * 0xA0 发送分块：首帧携带前 9 个关键帧并使用调用方 continuation；
+   * 剩余关键帧按每块 ≤9 个生成 continuation=1 的续传帧，每帧 seq 递增 1。
+   */
+  function trajectoryChunks(seqStart, options) {
+    var keyframes = options.keyframes || [];
+    var axis = options.axis & 0xff;
+    var maxPerBlock = options.maxKeyframesPerBlock || MAX_KEYFRAMES_PER_BLOCK;
+    var mask = options.completionAxisMask !== undefined
+      ? (options.completionAxisMask & 0xff)
+      : completionAxisMask([axis]);
+    var frames = [];
+    if (keyframes.length === 0) return frames;
+    var seq = seqStart & 0xff;
+    var head = keyframes.slice(0, maxPerBlock);
+    frames.push({
+      seq: seq,
+      continuation: !!options.continuation,
+      keyframeCount: head.length,
+      bytes: trajectoryFrame({ seq: seq, completionAxisMask: mask, continuation: !!options.continuation, axis: axis, keyframes: head })
+    });
+    seq = (seq + 1) & 0xff;
+    for (var start = maxPerBlock; start < keyframes.length; start += maxPerBlock) {
+      var chunk = keyframes.slice(start, start + maxPerBlock);
+      frames.push({
+        seq: seq,
+        continuation: true,
+        keyframeCount: chunk.length,
+        bytes: trajectoryFrame({ seq: seq, completionAxisMask: mask, continuation: true, axis: axis, keyframes: chunk })
+      });
+      seq = (seq + 1) & 0xff;
+    }
+    return frames;
+  }
+  /** 0xA0 4 B 停止/清空帧：A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq。 */
+  function trajectoryStopFrame(seq) {
+    return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
+  }
+
+  /**
+   * 增量解帧器：任意分片重组、丢弃噪声、坏 CRC/长度滑动到下一个 0xA5 重新同步；
+   * 等待缓冲以单帧长度（≤259 B）为界，敌对噪声不会使其无限增长。
+   */
+  function FrameDecoder() {
+    this.buffer = [];
+    this.discardedBytes = 0;
+  }
+  FrameDecoder.prototype.reset = function () {
+    this.buffer = [];
+    this.discardedBytes = 0;
+  };
+  /* 丢弃 pending 中首个同步头之前的噪声字节。 */
+  FrameDecoder.prototype._slideToSync = function () {
+    var start = 0;
+    while (start < this.buffer.length && this.buffer[start] !== SYNC) start++;
+    if (start > 0) {
+      this.buffer.splice(0, start);
+      this.discardedBytes += start;
+    }
+  };
+  FrameDecoder.prototype.push = function (bytes) {
+    var frames = [];
+    if (!bytes) return frames;
+    for (var i = 0; i < bytes.length; i++) {
+      /* 缓冲以单帧长度为界，敌对噪声下不增长。 */
+      if (this.buffer.length >= MAX_FRAME_BYTES) {
+        this._slideToSync();
+        if (this.buffer.length >= MAX_FRAME_BYTES) {
+          this.discardedBytes += this.buffer.length;
+          this.buffer = [];
+        }
+      }
+      this.buffer.push(bytes[i] & 0xff);
+      for (;;) {
+        this._slideToSync();
+        if (this.buffer.length < 3) break;
+        var payloadLen = this.buffer[2];
+        var total = payloadLen + 4;
+        if (this.buffer.length < total) break;
+        if (this.buffer[total - 1] === crc8Maxim(this.buffer.slice(0, total - 1))) {
+          frames.push({
+            cmd: this.buffer[1],
+            payload: this.buffer.slice(3, 3 + payloadLen),
+            raw: Uint8Array.from(this.buffer.slice(0, total))
+          });
+          this.buffer.splice(0, total);
+        } else {
+          /* 坏帧：只丢弃同步头一字节，滑动到下一个 0xA5 重新同步。 */
+          this.buffer.shift();
+          this.discardedBytes++;
+        }
+      }
+    }
+    return frames;
+  };
+
+  /** 解析 0x86 应答 payload：[ready_lo][ready_hi]。 */
+  function parseHeartbeatReply(payload) {
+    if (!payload || payload.length < 2) return null;
+    return { ready: u16At(payload, 0) };
+  }
+  /** 解析 0x9B 回显 payload：41 43 [isSwitch:u16] 00 00 [fieldA:i16] [fieldB:i16] 00。 */
+  function parseAcEcho(payload) {
+    if (!payload || payload.length < 11) return null;
+    return {
+      tag: payload[0] === 0x41 && payload[1] === 0x43 ? 'AC' : bytesToHex(payload.slice(0, 2)),
+      isSwitch: u16At(payload, 2),
+      reserved: u16At(payload, 4),
+      fieldA: i16At(payload, 6),
+      fieldB: i16At(payload, 8),
+      trailer: payload[10]
+    };
+  }
+  /** 解析 0x85 21 B 反馈 payload（三轴实测/目标、queueRemainingMs、statusFlags、mcuClock、reserved）。 */
+  function parseFeedback(payload) {
+    if (!payload || payload.length !== 21) return null;
+    var measured = [i16At(payload, 0), i16At(payload, 2), i16At(payload, 4)];
+    var target = [i16At(payload, 6), i16At(payload, 8), i16At(payload, 10)];
+    var queueRemainingMs = u16At(payload, 12);
+    var statusFlags = [payload[14], payload[15]];
+    var mcuClock = u32At(payload, 16);
+    var reserved = payload[20];
+    var idleFlags = statusFlags[0] === 17 || statusFlags[0] === 33;
+    return {
+      measured: measured,
+      target: target,
+      queueRemainingMs: queueRemainingMs,
+      statusFlags: statusFlags,
+      statusByte: statusFlags[0],
+      statusSecond: statusFlags[1],
+      mcuClock: mcuClock,
+      reserved: reserved,
+      idleFlags: idleFlags,
+      idle: queueRemainingMs === 0 && idleFlags
+    };
+  }
+  /** 解析 0xA1 确认 payload：[seq] 00 00 [durMs:u16] 00 00。 */
+  function parseTrajAck(payload) {
+    if (!payload || payload.length < 7) return null;
+    return { seq: payload[0], durMs: u16At(payload, 3) };
+  }
+  /** 解析 0xA7 完成 payload：[seq] 00 00 [axisOrMask] 00。 */
+  function parseTrajDone(payload) {
+    if (!payload || payload.length < 5) return null;
+    return { seq: payload[0], axisOrMask: payload[3] };
+  }
+  /** 解析 0xA0 payload（停止帧或轨迹帧的帧头 + 轴块 + 关键帧）。 */
+  function parseTrajectoryPayload(payload) {
+    if (!payload || payload.length < 4) return null;
+    if (payload[0] === 0x00) return { type: 'stop', seq: payload[1] };
+    if (payload[0] !== 0x01) return { type: 'unknown', header: payload[0] };
+    var result = {
+      type: 'trajectory',
+      seq: payload[1],
+      completionAxisMask: payload[2],
+      continuation: payload[3] === 0x01,
+      blocks: []
+    };
+    var offset = 4;
+    while (offset + 2 <= payload.length) {
+      var axis = payload[offset];
+      var count = payload[offset + 1];
+      offset += 2;
+      if (offset + count * 8 > payload.length) {
+        result.truncated = true;
+        break;
+      }
+      var keyframes = [];
+      for (var i = 0; i < count; i++) {
+        keyframes.push({
+          dtMs: u16At(payload, offset),
+          posCdeg: i16At(payload, offset + 2),
+          tanIn: i16At(payload, offset + 4),
+          tanOut: i16At(payload, offset + 6)
+        });
+        offset += 8;
+      }
+      result.blocks.push({ axis: axis, keyframes: keyframes });
+    }
+    return result;
+  }
+  function statusLabel(statusByte) {
+    if (statusByte === 0x11) return '0x11 静止就绪';
+    if (statusByte === 0x01) return '0x01 运动中';
+    return hexByte(statusByte);
+  }
+  function axisMaskLabel(mask) {
+    var names = [];
+    for (var axis = 0; axis < 3; axis++) {
+      if (mask & (1 << axis)) names.push('axis' + axis);
+    }
+    return names.length ? names.join('+') : '无';
+  }
+  /** 生成日志/界面使用的中文解码摘要。 */
+  function summarizeFrame(cmd, payload) {
+    var p = payload || [];
+    switch (cmd) {
+      case CMD.HEARTBEAT: {
+        if (p.length === 0) return '0x86 心跳查询';
+        var reply = parseHeartbeatReply(p);
+        return reply ? ('0x86 心跳应答 ready=' + reply.ready) : ('0x86 心跳长度异常（' + p.length + ' B）');
+      }
+      case CMD.ENABLE:
+        return '0x9A 使能' + (p[0] === 0x01 ? '（payload=0x01）' : ' payload=' + bytesToHex(p));
+      case CMD.SESSION: {
+        if (p.length === 4) return '0x81 跟踪会话 ' + (u16At(p, 2) ? '开（enable=1）' : '关（enable=0）');
+        if (p.length === 10 && p[4] === 0x41 && p[5] === 0x43) {
+          return '0x81 AC 目标 isSwitch=' + u16At(p, 2) + ' fieldA=' + i16At(p, 6) + ' fieldB=' + i16At(p, 8);
+        }
+        return '0x81 未知会话帧（' + p.length + ' B）';
+      }
+      case CMD.AC_ECHO: {
+        var echo = parseAcEcho(p);
+        return echo
+          ? ('0x9B AC 回显 tag=' + echo.tag + ' isSwitch=' + echo.isSwitch + ' fieldA=' + echo.fieldA + ' fieldB=' + echo.fieldB)
+          : ('0x9B 长度异常（' + p.length + ' B）');
+      }
+      case CMD.TRACK_OFFSET: {
+        if (p.length !== 7) return '0xA6 偏移长度异常（' + p.length + ' B）';
+        return '0xA6 跟踪偏移 flags=' + hexWord(u16At(p, 0)) + ' offsetX=' + i16At(p, 2)
+          + ' offsetY=' + i16At(p, 4) + ' obs=' + p[6];
+      }
+      case CMD.TRAJECTORY: {
+        var parsed = parseTrajectoryPayload(p);
+        if (!parsed) return '0xA0 轨迹长度异常（' + p.length + ' B）';
+        if (parsed.type === 'stop') return '0xA0 轨迹停止/清空 seq=' + hexByte(parsed.seq);
+        if (parsed.type === 'trajectory') {
+          var blocks = parsed.blocks.map(function (b) { return 'axis' + b.axis + '×' + b.keyframes.length; }).join('+') || '无轴块';
+          return '0xA0 轨迹 seq=' + hexByte(parsed.seq) + ' mask=' + hexByte(parsed.completionAxisMask)
+            + ' cont=' + (parsed.continuation ? 1 : 0) + ' ' + blocks;
+        }
+        return '0xA0 未知轨迹帧 header=' + hexByte(parsed.header);
+      }
+      case CMD.TRAJ_ACK: {
+        var ack = parseTrajAck(p);
+        return ack ? ('0xA1 轨迹确认 seq=' + hexByte(ack.seq) + ' durMs=' + ack.durMs) : ('0xA1 长度异常（' + p.length + ' B）');
+      }
+      case CMD.TRAJ_DONE: {
+        var done = parseTrajDone(p);
+        return done
+          ? ('0xA7 轨迹完成 seq=' + hexByte(done.seq) + ' axisOrMask=' + hexByte(done.axisOrMask) + '（' + axisMaskLabel(done.axisOrMask) + '）')
+          : ('0xA7 长度异常（' + p.length + ' B）');
+      }
+      case CMD.FEEDBACK: {
+        var fb = parseFeedback(p);
+        if (!fb) return '0x85 反馈长度异常（' + p.length + ' B）';
+        return '0x85 反馈 axis0 实测=' + fb.measured[0] + ' 目标=' + fb.target[0]
+          + ' axis1 实测=' + fb.measured[1] + ' 目标=' + fb.target[1]
+          + ' axis2 实测=' + fb.measured[2] + ' 目标=' + fb.target[2]
+          + ' queue=' + fb.queueRemainingMs + 'ms status=' + hexByte(fb.statusByte) + ' clock=' + fb.mcuClock;
+      }
+      default:
+        return '0x' + (cmd & 0xff).toString(16).toUpperCase().padStart(2, '0') + ' 未知命令（' + p.length + ' B）';
+    }
+  }
+  /** 校验单帧字节（同步头/长度/CRC）并返回 {cmd, payload, summary}；不合法返回 null。 */
+  function describeFrameBytes(bytes) {
+    var arr = Uint8Array.from(bytes || []);
+    if (arr.length < 4 || arr[0] !== SYNC) return null;
+    var len = arr[2];
+    if (arr.length !== len + 4) return null;
+    if (crc8Maxim(arr.subarray(0, arr.length - 1)) !== arr[arr.length - 1]) return null;
+    var payload = Array.from(arr.subarray(3, 3 + len));
+    return { cmd: arr[1], payload: payload, summary: summarizeFrame(arr[1], payload) };
+  }
+
+  /**
+   * 静止就绪判据跟踪器：要求 queueRemainingMs=0、p[14]∈{17,33}、目标在包络内、
+   * |target−measured| ≤ 500 cdeg，目标不变且实测波动 ≤ 50 cdeg 连续 20 帧。
+   */
+  function FeedbackReadiness() {
+    this.reset();
+  }
+  FeedbackReadiness.prototype.reset = function () {
+    this.samples = [];
+    this.commanded = null;
+    this.lastTime = null;
+    this.settled = false;
+    this.idleNow = false;
+    this.consecutive = 0;
+  };
+  FeedbackReadiness.prototype.observe = function (sample, nowMs) {
+    if (!sample) {
+      this.reset();
+      return this.snapshot();
+    }
+    if (this.lastTime !== null && (nowMs <= this.lastTime || nowMs - this.lastTime > READINESS.maxFrameGapMs)) {
+      this.reset();
+    }
+    this.lastTime = nowMs;
+    var statusOk = sample.statusFlags[0] === 17 || sample.statusFlags[0] === 33;
+    this.idleNow = sample.queueRemainingMs === 0 && statusOk;
+    var target = sample.target.slice(0, 3);
+    var measured = sample.measured.slice(0, 3);
+    var envelopeNames = ['axis0', 'axis1', 'axis2'];
+    var inEnvelope = envelopeNames.every(function (name) {
+      var index = Number(name.slice(4));
+      var env = ENVELOPE[name];
+      return target[index] >= env.min && target[index] <= env.max;
+    });
+    var withinTolerance = [0, 1, 2].every(function (axis) {
+      return Math.abs(target[axis] - measured[axis]) <= READINESS.holdToleranceCdeg;
+    });
+    if (!this.idleNow || !inEnvelope || !withinTolerance) {
+      this.samples = [];
+      this.commanded = null;
+      this.consecutive = 0;
+      this.settled = false;
+      return this.snapshot();
+    }
+    if (!this.commanded || this.commanded[0] !== target[0] || this.commanded[1] !== target[1] ||
+        this.commanded[2] !== target[2]) {
+      this.samples = [];
+      this.commanded = target.slice();
+    }
+    this.samples.push(measured.slice());
+    if (this.samples.length > READINESS.settleFrames) this.samples.shift();
+    this.consecutive = this.samples.length;
+    var rangeOk = [0, 1, 2].every(function (axis) {
+      var values = this.samples.map(function (s) { return s[axis]; });
+      return Math.max.apply(null, values) - Math.min.apply(null, values) <= READINESS.settleRangeCdeg;
+    }, this);
+    this.settled = this.samples.length === READINESS.settleFrames && rangeOk;
+    return this.snapshot();
+  };
+  FeedbackReadiness.prototype.snapshot = function () {
+    return {
+      settled: this.settled,
+      consecutive: this.consecutive,
+      idleNow: this.idleNow,
+      targetCommanded: this.commanded ? this.commanded.slice() : null
+    };
+  };
+
+  function expectHex(actual, expectedHex) {
+    var actualHex = bytesToHex(actual);
+    if (actualHex !== expectedHex) throw new Error('期望 ' + expectedHex + '，实际 ' + actualHex);
+    return actualHex;
+  }
+  function testCase(name, fn) {
+    try {
+      var detail = fn();
+      return { name: name, ok: true, detail: typeof detail === 'string' ? detail : '' };
+    } catch (err) {
+      return { name: name, ok: false, detail: err && err.message ? err.message : String(err) };
+    }
+  }
+  /** 运行离线协议自检：CRC、速查表全部组包向量、解析与解帧鲁棒性用例。 */
+  function runSelfTest() {
+    var results = [];
+    function add(name, fn) { results.push(testCase(name, fn)); }
+
+    add('CRC-8/MAXIM "123456789" = 0xA1', function () {
+      var value = crc8Maxim(Array.from('123456789', function (ch) { return ch.charCodeAt(0); }));
+      if (value !== 0xA1) throw new Error('实际 ' + hexByte(value));
+      return '0xA1';
+    });
+    add('组包 0x86 心跳', function () { return expectHex(heartbeatFrame(), 'A5 86 00 46'); });
+    add('组包 0x9A 使能', function () { return expectHex(enableFrame(), 'A5 9A 01 01 F0'); });
+    add('组包 0x81 会话开', function () { return expectHex(sessionFrame(true), 'A5 81 04 01 00 01 00 38'); });
+    add('组包 0x81 会话关', function () { return expectHex(sessionFrame(false), 'A5 81 04 01 00 00 00 FC'); });
+    add('组包 0x81 AC 目标', function () {
+      return expectHex(acTargetFrame(false, -13314, -12282), 'A5 81 0A 01 00 00 00 41 43 FE CB 06 D0 D3');
+    });
+    add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 07 02 00 20 03 00 00 00 FE'); });
+    add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 07 02 00 E0 FC 00 00 00 37'); });
+    add('组包 0xA6 yaw +500', function () { return expectHex(trackOffsetFrame(0x02, 500, 0, 0), 'A5 A6 07 02 00 F4 01 00 00 00 B8'); });
+    add('组包 0xA6 pitch +1000', function () { return expectHex(trackOffsetFrame(0x08, 0, 1000, 0), 'A5 A6 07 08 00 00 00 E8 03 00 B2'); });
+    add('组包 0xA6 pitch -1000', function () { return expectHex(trackOffsetFrame(0x08, 0, -1000, 0), 'A5 A6 07 08 00 00 00 18 FC 00 BE'); });
+    add('组包 0xA6 lease=0 +800', function () { return expectHex(trackOffsetFrame(0x00, 800, 0, 0), 'A5 A6 07 00 00 20 03 00 00 00 84'); });
+    add('组包 0xA0 axis0 seq=0x30', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x30, completionAxisMask: 0x01, continuation: false, axis: 0,
+        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 1000, tanIn: 0, tanOut: 0 }]
+      }), 'A5 A0 16 01 30 01 00 00 02 00 00 00 00 00 00 00 00 E8 03 E8 03 00 00 00 00 50');
+    });
+    add('组包 0xA0 axis1 seq=0x31', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x31, completionAxisMask: 0x02, continuation: false, axis: 1,
+        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: -400, tanIn: 0, tanOut: 0 }]
+      }), 'A5 A0 16 01 31 02 00 01 02 00 00 00 00 00 00 00 00 E8 03 70 FE 00 00 00 00 C6');
+    });
+    add('组包 0xA0 axis1 seq=0x34', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x34, completionAxisMask: 0x02, continuation: false, axis: 1,
+        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 400, tanIn: 0, tanOut: 0 }]
+      }), 'A5 A0 16 01 34 02 00 01 02 00 00 00 00 00 00 00 00 E8 03 90 01 00 00 00 00 4F');
+    });
+    add('组包 0xA0 往返 seq=0x33', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x33, completionAxisMask: 0x01, continuation: false, axis: 0,
+        keyframes: [
+          { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 },
+          { dtMs: 1000, posCdeg: 500, tanIn: 0, tanOut: 0 },
+          { dtMs: 2000, posCdeg: 0, tanIn: 0, tanOut: 0 }
+        ]
+      }), 'A5 A0 1E 01 33 01 00 00 03 00 00 00 00 00 00 00 00 E8 03 F4 01 00 00 00 00 D0 07 00 00 00 00 00 00 55');
+    });
+    add('组包 0xA0 续传 seq=0x35', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x35, completionAxisMask: 0x01, continuation: true, axis: 0,
+        keyframes: [{ dtMs: 0, posCdeg: 1000, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 2000, tanIn: 0, tanOut: 0 }]
+      }), 'A5 A0 16 01 35 01 01 00 02 00 00 E8 03 00 00 00 00 E8 03 D0 07 00 00 00 00 FB');
+    });
+    add('组包 0xA0 停止 seq=0x32', function () { return expectHex(trajectoryStopFrame(0x32), 'A5 A0 04 00 32 00 00 63'); });
+    add('解析 0x86 应答 ready=1', function () {
+      var frames = new FrameDecoder().push(hexToBytes('A586020100BA'));
+      if (frames.length !== 1) throw new Error('未解出帧');
+      var r = parseHeartbeatReply(frames[0].payload);
+      if (!r || r.ready !== 1) throw new Error('ready 解析错误');
+      return 'ready=1';
+    });
+    add('解析 0x86 应答 ready=0', function () {
+      var frames = new FrameDecoder().push(hexToBytes('A5860200007E'));
+      var r = frames.length === 1 ? parseHeartbeatReply(frames[0].payload) : null;
+      if (!r || r.ready !== 0) throw new Error('ready 解析错误');
+      return 'ready=0';
+    });
+    add('解析 0x9B AC 回显', function () {
+      var frames = new FrameDecoder().push(hexToBytes('A59B0B414300000000FECB06D0004E'));
+      var r = frames.length === 1 ? parseAcEcho(frames[0].payload) : null;
+      if (!r || r.tag !== 'AC' || r.isSwitch !== 0 || r.fieldA !== -13314 || r.fieldB !== -12282) {
+        throw new Error(JSON.stringify(r));
+      }
+      return 'AC isSwitch=0 fieldA=-13314 fieldB=-12282';
+    });
+    add('解析 0xA1 确认', function () {
+      var frames = new FrameDecoder().push(hexToBytes('A5A1073000006C0700004F'));
+      var ack = frames.length === 1 ? parseTrajAck(frames[0].payload) : null;
+      if (!ack || ack.seq !== 0x30 || ack.durMs !== 1900) throw new Error(JSON.stringify(ack));
+      return 'seq=0x30 durMs=1900';
+    });
+    add('解析 0xA7 完成', function () {
+      var frames = new FrameDecoder().push(hexToBytes('A5A70530000001000C'));
+      var done = frames.length === 1 ? parseTrajDone(frames[0].payload) : null;
+      if (!done || done.seq !== 0x30 || done.axisOrMask !== 1) throw new Error(JSON.stringify(done));
+      return 'seq=0x30 axisOrMask=0x01';
+    });
+    add('解析 0x85 21 B 反馈', function () {
+      var payload = [0x9C, 0xFF, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x11, 0x00, 0x08, 0x34, 0x05, 0x00, 0x00];
+      var fb = parseFeedback(payload);
+      if (!fb) throw new Error('解析返回 null');
+      if (fb.measured[0] !== -100 || fb.measured[1] !== 200 || fb.measured[2] !== 0) throw new Error('measured 错误');
+      if (fb.target[0] !== 0 || fb.target[1] !== 300 || fb.target[2] !== 0) throw new Error('target 错误');
+      if (fb.queueRemainingMs !== 0 || fb.statusByte !== 0x11 || fb.mcuClock !== 341000 || fb.reserved !== 0) {
+        throw new Error('其它字段错误');
+      }
+      if (!fb.idle) throw new Error('idle 应为 true');
+      return '实测/目标/queue/status/clock/idle 正确';
+    });
+    add('分片 + 噪声 + 坏 CRC/坏长度重同步', function () {
+      var good1 = heartbeatFrame();
+      var badCrc = Uint8Array.from(hexToBytes('A5860047'));
+      var badLen = Uint8Array.from(hexToBytes('A586050102030405FF'));
+      var good2 = hexToBytes('A586020100BA');
+      var stream = Uint8Array.from([0x00, 0x11, 0xFF].concat(
+        Array.from(good1), Array.from(badCrc), Array.from(badLen), Array.from(good2)));
+      var decoder = new FrameDecoder();
+      var frames = [];
+      for (var i = 0; i < stream.length; i += 3) {
+        frames = frames.concat(decoder.push(stream.subarray(i, Math.min(i + 3, stream.length))));
+      }
+      if (frames.length !== 2) throw new Error('期望 2 帧，实际 ' + frames.length);
+      if (frames[0].cmd !== 0x86 || frames[1].cmd !== 0x86 || frames[1].payload[0] !== 1) throw new Error('帧内容错误');
+      return '丢弃噪声与坏帧后恢复 2 帧';
+    });
+    add('pending 缓冲不超过单帧长度', function () {
+      var decoder = new FrameDecoder();
+      var maxLen = 0;
+      var noise = [0xA5, 0xFF, 0xFE].concat(new Array(400).fill(0x00));
+      for (var i = 0; i < noise.length; i++) {
+        decoder.push(Uint8Array.from([noise[i]]));
+        if (decoder.buffer.length > maxLen) maxLen = decoder.buffer.length;
+      }
+      if (maxLen > MAX_FRAME_BYTES) throw new Error('缓冲越界：' + maxLen);
+      if (decoder.discardedBytes === 0) throw new Error('噪声未被丢弃');
+      return '敌对噪声下最大 pending=' + maxLen + ' B';
+    });
+    add('噪声后恢复解析', function () {
+      var decoder = new FrameDecoder();
+      decoder.push(new Uint8Array(600).fill(0xFF));
+      var frames = decoder.push(heartbeatFrame());
+      if (frames.length !== 1 || frames[0].cmd !== 0x86) throw new Error('噪声后未能恢复心跳帧');
+      return '600 B 0xFF 噪声后恢复心跳帧';
+    });
+    add('静止就绪判据连续 20 帧', function () {
+      var readiness = new FeedbackReadiness();
+      function makeSample(m0, t0) {
+        return { measured: [m0, 100, 0], target: [t0, 100, 0], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
+      }
+      var snap = null;
+      for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0), i * 15);
+      if (!snap.settled) throw new Error('20 帧后应判定静止就绪');
+      snap = readiness.observe(makeSample(600, 0), 21 * 15);
+      if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差后应清零');
+      return '20 帧稳定判定通过';
+    });
+    add('解析 0x85 三轴非零反馈', function () {
+      var payload = [0x9C, 0xFF, 0xC8, 0x00, 0x88, 0x13, 0x00, 0x00, 0x2C, 0x01, 0x88, 0x13,
+        0x00, 0x00, 0x11, 0x00, 0x08, 0x34, 0x05, 0x00, 0x00];
+      var fb = parseFeedback(payload);
+      if (!fb) throw new Error('解析返回 null');
+      if (fb.measured[2] !== 5000 || fb.target[2] !== 5000) throw new Error('axis2 字段错误');
+      return 'axis2 实测/目标 5000 cdeg 解析正确';
+    });
+    add('三轴静止就绪判据与 axis2 包络', function () {
+      var readiness = new FeedbackReadiness();
+      function makeSample(m0, t0, m2, t2) {
+        return { measured: [m0, 100, m2], target: [t0, 100, t2], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
+      }
+      var snap = null;
+      for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0, 5000 + (i % 2), 5000), i * 15);
+      if (!snap.settled) throw new Error('axis2 非零稳定样本应判定静止就绪');
+      snap = readiness.observe(makeSample(0, 0, 9500, 9500), 21 * 15);
+      if (snap.settled || snap.consecutive !== 0) throw new Error('axis2 超出包络应清零');
+      return 'axis2 非零稳定判据与越界拒绝通过';
+    });
+    add('关键帧超过 9 个自动分块续传', function () {
+      var kfs = [];
+      for (var i = 0; i < 11; i++) kfs.push({ dtMs: i * 100, posCdeg: i * 10, tanIn: 0, tanOut: 0 });
+      var chunks = trajectoryChunks(0x40, { axis: 0, completionAxisMask: 0x01, continuation: false, keyframes: kfs });
+      if (chunks.length !== 2 || chunks[0].keyframeCount !== 9 || chunks[1].keyframeCount !== 2) {
+        throw new Error('分块错误：' + chunks.map(function (c) { return c.keyframeCount; }).join(','));
+      }
+      if (chunks[1].seq !== 0x41 || !chunks[1].continuation) throw new Error('续传帧 seq/continuation 错误');
+      var head = parseTrajectoryPayload(Array.from(chunks[0].bytes.subarray(3, chunks[0].bytes.length - 1)));
+      if (!head || head.blocks[0].keyframes.length !== 9 || head.continuation) throw new Error('首帧解析错误');
+      var tail = parseTrajectoryPayload(Array.from(chunks[1].bytes.subarray(3, chunks[1].bytes.length - 1)));
+      if (!tail || tail.blocks[0].keyframes.length !== 2 || !tail.continuation) throw new Error('续传帧解析错误');
+      return '9 + 2 分块与续传帧解析通过';
+    });
+
+    var passed = results.filter(function (r) { return r.ok; }).length;
+    return { passed: passed, total: results.length, allPassed: passed === results.length, results: results };
+  }
+
+  var api = {
+    SYNC: SYNC,
+    CMD: CMD,
+    UUID: UUID,
+    UUID_LEGACY: UUID_LEGACY,
+    ADV_SERVICE_UUID16: ADV_SERVICE_UUID16,
+    DEVICE_NAME: DEVICE_NAME,
+    ENVELOPE: ENVELOPE,
+    READINESS: READINESS,
+    MAX_FRAME_BYTES: MAX_FRAME_BYTES,
+    MAX_KEYFRAMES_PER_BLOCK: MAX_KEYFRAMES_PER_BLOCK,
+    crc8Maxim: crc8Maxim,
+    buildFrame: buildFrame,
+    bytesToHex: bytesToHex,
+    hexToBytes: hexToBytes,
+    heartbeatFrame: heartbeatFrame,
+    enableFrame: enableFrame,
+    sessionFrame: sessionFrame,
+    acTargetFrame: acTargetFrame,
+    trackOffsetFrame: trackOffsetFrame,
+    trajectoryFrame: trajectoryFrame,
+    trajectoryChunks: trajectoryChunks,
+    trajectoryStopFrame: trajectoryStopFrame,
+    completionAxisMask: completionAxisMask,
+    FrameDecoder: FrameDecoder,
+    parseHeartbeatReply: parseHeartbeatReply,
+    parseAcEcho: parseAcEcho,
+    parseFeedback: parseFeedback,
+    parseTrajAck: parseTrajAck,
+    parseTrajDone: parseTrajDone,
+    parseTrajectoryPayload: parseTrajectoryPayload,
+    summarizeFrame: summarizeFrame,
+    describeFrameBytes: describeFrameBytes,
+    FeedbackReadiness: FeedbackReadiness,
+    statusLabel: statusLabel,
+    axisMaskLabel: axisMaskLabel,
+    hexByte: hexByte,
+    hexWord: hexWord,
+    runSelfTest: runSelfTest
+  };
+  root.BleDebugProtocol = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+</script>
+
+<script id="app">
+/**
+ * 页面交互逻辑：Web Bluetooth 连接管理、命令控制面板、0x85 反馈显示、
+ * 原始帧收发日志与离线协议自检。
+ */
+(function () {
+  'use strict';
+
+  var P = window.BleDebugProtocol;
+  /* iPhone 专用页面版本号：1.0.0，面向 Bluefy / WebBLE 的移动端三电机 BLE 调试台。 */
+  var PAGE_VERSION = '1.0.0';
+  /* 当前环境是否为 iPhone/iPad（用于给出 Bluefy/WebBLE 专用引导）。 */
+  var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  /* 网页自身版本号：1.3.0 适配三轴映射（axis2=M2 roll）并新增三电机快捷调试卡片。 */
+  var MAX_LOG_LINES = 500;
+  var MAX_RAW_BYTES = 260;
+  var MAX_TRAJ_ACKS = 30;
+
+  function byId(id) { return document.getElementById(id); }
+
+  var els = {
+    connBadge: byId('connBadge'),
+    pageVersion: byId('pageVersion'),
+    envWarning: byId('envWarning'),
+    scanMode: byId('scanMode'),
+    btnConnect: byId('btnConnect'),
+    btnReconnect: byId('btnReconnect'),
+    btnDisconnect: byId('btnDisconnect'),
+    connDevice: byId('connDevice'),
+    connNotify: byId('connNotify'),
+    connMessage: byId('connMessage'),
+    btnHeartbeat: byId('btnHeartbeat'),
+    chkHeartbeatAuto: byId('chkHeartbeatAuto'),
+    hbReady: byId('hbReady'),
+    hbLatency: byId('hbLatency'),
+    btnEnable: byId('btnEnable'),
+    enableState: byId('enableState'),
+    fbM0: byId('fbM0'), fbM0deg: byId('fbM0deg'), fbT0: byId('fbT0'), fbT0deg: byId('fbT0deg'),
+    fbM1: byId('fbM1'), fbM1deg: byId('fbM1deg'), fbT1: byId('fbT1'), fbT1deg: byId('fbT1deg'),
+    fbM2: byId('fbM2'), fbM2deg: byId('fbM2deg'), fbT2: byId('fbT2'), fbT2deg: byId('fbT2deg'),
+    fbQueue: byId('fbQueue'),
+    fbStatus: byId('fbStatus'),
+    fbClock: byId('fbClock'),
+    fbRate: byId('fbRate'),
+    fbCount: byId('fbCount'),
+    fbReadiness: byId('fbReadiness'),
+    btnSessionOn: byId('btnSessionOn'),
+    btnSessionOff: byId('btnSessionOff'),
+    chkKeepalive: byId('chkKeepalive'),
+    sessionState: byId('sessionState'),
+    acIsSwitch: byId('acIsSwitch'),
+    acFieldA: byId('acFieldA'),
+    acFieldB: byId('acFieldB'),
+    btnAcSend: byId('btnAcSend'),
+    acEcho: byId('acEcho'),
+    leaseSwitch: byId('leaseSwitch'),
+    leaseYaw: byId('leaseYaw'),
+    leasePitch: byId('leasePitch'),
+    leaseRoll: byId('leaseRoll'),
+    leaseFlags: byId('leaseFlags'),
+    offsetX: byId('offsetX'),
+    offsetY: byId('offsetY'),
+    offsetObs: byId('offsetObs'),
+    chkObsAuto: byId('chkObsAuto'),
+    btnOffsetSend: byId('btnOffsetSend'),
+    offsetRate: byId('offsetRate'),
+    customRateWrap: byId('customRateWrap'),
+    offsetHz: byId('offsetHz'),
+    btnOffsetStart: byId('btnOffsetStart'),
+    btnOffsetStop: byId('btnOffsetStop'),
+    offsetStreamState: byId('offsetStreamState'),
+    offsetError: byId('offsetError'),
+    trajAxis: byId('trajAxis'),
+    trajSeq: byId('trajSeq'),
+    trajSeqHex: byId('trajSeqHex'),
+    trajCont: byId('trajCont'),
+    kfBody: byId('kfBody'),
+    btnKfAdd: byId('btnKfAdd'),
+    btnTrajSend: byId('btnTrajSend'),
+    btnTrajStop: byId('btnTrajStop'),
+    trajError: byId('trajError'),
+    trajAckList: byId('trajAckList'),
+    rawHex: byId('rawHex'),
+    btnRawSend: byId('btnRawSend'),
+    rawError: byId('rawError'),
+    btnSelfTest: byId('btnSelfTest'),
+    selfTestSummary: byId('selfTestSummary'),
+    selfTestList: byId('selfTestList'),
+    logAutoScroll: byId('logAutoScroll'),
+    btnLogClear: byId('btnLogClear'),
+    logBody: byId('logBody'),
+    quickStep: byId('quickStep'),
+    btnQuickStop: byId('btnQuickStop'),
+    quickHint: byId('quickHint'),
+    quickError: byId('quickError'),
+    qAx0M: byId('qAx0M'), qAx0Mdeg: byId('qAx0Mdeg'), qAx0T: byId('qAx0T'), qAx0Tdeg: byId('qAx0Tdeg'),
+    qAx1M: byId('qAx1M'), qAx1Mdeg: byId('qAx1Mdeg'), qAx1T: byId('qAx1T'), qAx1Tdeg: byId('qAx1Tdeg'),
+    qAx2M: byId('qAx2M'), qAx2Mdeg: byId('qAx2Mdeg'), qAx2T: byId('qAx2T'), qAx2Tdeg: byId('qAx2Tdeg'),
+    quickMoveButtons: Array.prototype.slice.call(document.querySelectorAll('[data-quick-axis], [data-quick-home]'))
+  };
+
+  var state = {
+    supported: false,
+    device: null,
+    server: null,
+    writeChar: null,
+    notifyChar: null,
+    connected: false,
+    connecting: false,
+    hasLastDevice: false,
+    gattOnly: false,
+    enabled: false,
+    sessionOpen: false,
+    heartbeat: { auto: false, autoTimer: null, lastSentAt: null, pending: false, ready: null, latencyMs: null },
+    keepaliveTimer: null,
+    offset: { timer: null, running: false, hz: 0, sent: 0 },
+    feedback: { last: null, count: 0, timestamps: [], readiness: new P.FeedbackReadiness(), readinessSnapshot: null, renderTimer: null },
+    tx: { queue: [], busy: false, epoch: 0 },
+    decoder: new P.FrameDecoder(),
+    trajAcks: [],
+    nextSeq: 48
+  };
+
+  function pad(value, width) { return String(value).padStart(width, '0'); }
+  function hex2(value) { return '0x' + (value & 0xff).toString(16).toUpperCase().padStart(2, '0'); }
+  function degText(cdeg) { return (cdeg / 100).toFixed(2) + '°'; }
+  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+  function nowStamp() {
+    var d = new Date();
+    return pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2) + ':' + pad(d.getSeconds(), 2) + '.' + pad(d.getMilliseconds(), 3);
+  }
+  /** 读取并校验整数范围（u8/i16/u16 等字段共用）。 */
+  function readInt(raw, name, min, max) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!/^-?\d+$/.test(text)) throw new Error(name + ' 必须是 ' + min + '..' + max + ' 的整数');
+    var value = Number(text);
+    if (!Number.isInteger(value) || value < min || value > max) {
+      throw new Error(name + ' 超出范围（' + min + '..' + max + '）');
+    }
+    return value;
+  }
+
+  /* ---------------- 日志 ---------------- */
+  function log(direction, bytes, summary) {
+    var line = document.createElement('div');
+    line.className = 'log-line log-' + String(direction).toLowerCase();
+    var time = document.createElement('span');
+    time.className = 'log-time';
+    time.textContent = nowStamp();
+    var dir = document.createElement('span');
+    dir.className = 'log-dir';
+    dir.textContent = direction;
+    line.appendChild(time);
+    line.appendChild(dir);
+    if (bytes) {
+      var hex = document.createElement('span');
+      hex.className = 'log-hex';
+      hex.textContent = P.bytesToHex(bytes);
+      line.appendChild(hex);
+    }
+    if (summary) {
+      var sum = document.createElement('span');
+      sum.className = 'log-summary';
+      sum.textContent = summary;
+      line.appendChild(sum);
+    }
+    els.logBody.appendChild(line);
+    while (els.logBody.childElementCount > MAX_LOG_LINES) els.logBody.removeChild(els.logBody.firstElementChild);
+    if (els.logAutoScroll.checked) els.logBody.scrollTop = els.logBody.scrollHeight;
+  }
+
+  /* ---------------- 环境检测 ---------------- */
+  function initEnvironmentCheck() {
+    var hasBluetooth = !!(navigator.bluetooth);
+    var secure = window.isSecureContext;
+    state.supported = hasBluetooth && secure;
+    if (state.supported) return;
+    var reasons = [];
+    if (!hasBluetooth) {
+      if (IS_IOS) {
+        reasons.push('iPhone/iPad 自带 Safari（及 iOS 上的 Chrome/Edge）不支持 Web Bluetooth（navigator.bluetooth 不可用）');
+      } else {
+        reasons.push('当前浏览器不支持 Web Bluetooth（navigator.bluetooth 不可用）');
+      }
+    }
+    if (!secure) {
+      reasons.push(IS_IOS ? '当前页面不是安全上下文（iPhone 需通过 HTTPS 地址打开）' : '当前页面不是安全上下文（需要 HTTPS 或 localhost）');
+    }
+    els.envWarning.hidden = false;
+    if (IS_IOS) {
+      els.envWarning.innerHTML = '<strong>无法使用蓝牙连接：</strong>' + reasons.join('；')
+        + '。请在 App Store 安装 <strong>Bluefy</strong> 或 <strong>WebBLE</strong>，把本页部署到 HTTPS 地址后在该浏览器中打开（'
+        + '<code>http://</code>/<code>file://</code> 在 iOS 上通常无法启用蓝牙）；协议自检仍可离线使用。';
+    } else {
+      els.envWarning.innerHTML = '<strong>无法使用蓝牙连接：</strong>' + reasons.join('；')
+        + '。请使用桌面版 Chrome / Edge，并在仓库根目录运行 <code>python -m http.server 8000</code> 后访问 '
+        + '<code>http://localhost:8000/tools/ble_debug_ios.html</code>（协议自检仍可离线使用）。';
+    }
+  }
+
+  /* ---------------- Write 串行队列与重试 ---------------- */
+  function summarizeAny(bytes) {
+    var described = P.describeFrameBytes(bytes);
+    return described ? described.summary : '原始字节（非完整/校验未知帧）';
+  }
+  async function writeWithRetry(bytes) {
+    var lastError = null;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      if (!state.connected || !state.writeChar) throw new Error('连接已断开');
+      var char = state.writeChar;
+      var props = char.properties || {};
+      try {
+        if (props.writeWithoutResponse) {
+          try {
+            await char.writeValueWithoutResponse(bytes);
+            return;
+          } catch (err) {
+            lastError = err;
+            if (!props.write) throw err;
+          }
+        }
+        if (props.write) {
+          await char.writeValueWithResponse(bytes);
+          return;
+        }
+        throw new Error('写特征不支持 Write / Write Without Response');
+      } catch (err) {
+        lastError = err;
+        if (!state.connected || !state.writeChar) throw err;
+        await sleep(15 * (attempt + 1));
+      }
+    }
+    throw lastError || new Error('写入失败');
+  }
+  function enqueueWrite(item) {
+    state.tx.queue.push(item);
+    processTxQueue();
+  }
+  function processTxQueue() {
+    if (state.tx.busy) return;
+    state.tx.busy = true;
+    (async function () {
+      try {
+        while (state.tx.queue.length > 0) {
+          var item = state.tx.queue.shift();
+          if (item.epoch !== state.tx.epoch || !state.connected || !state.writeChar) {
+            item.reject(new Error('连接已断开'));
+            continue;
+          }
+          try {
+            await writeWithRetry(item.bytes);
+            log('TX', item.bytes, item.summary || summarizeAny(item.bytes));
+            item.resolve();
+          } catch (err) {
+            log('ERR', item.bytes, '发送失败：' + (err && err.message ? err.message : String(err)));
+            item.reject(err);
+          }
+        }
+      } finally {
+        state.tx.busy = false;
+        if (state.tx.queue.length > 0) processTxQueue();
+      }
+    })();
+  }
+  function sendBytes(bytes, summary) {
+    if (!state.connected || !state.writeChar) return Promise.reject(new Error('未连接设备'));
+    var item = { bytes: Uint8Array.from(bytes), summary: summary || '', epoch: state.tx.epoch, resolve: null, reject: null };
+    var promise = new Promise(function (resolve, reject) {
+      item.resolve = resolve;
+      item.reject = reject;
+    });
+    enqueueWrite(item);
+    return promise;
+  }
+
+  /* ---------------- 连接管理 ---------------- */
+  function showConnMessage(text, isError) {
+    els.connMessage.textContent = text || '';
+    els.connMessage.className = isError ? 'error-text' : 'hint';
+  }
+  function requestDeviceByFilter() {
+    /* 旧固件 UUID 变体加入可访问服务，否则浏览器不会暴露该服务。 */
+    var optionalServices = [P.UUID.SERVICE, P.UUID_LEGACY.SERVICE, P.ADV_SERVICE_UUID16, 'battery_service', 'device_information', 'generic_access'];
+    var mode = els.scanMode.value;
+    if (mode === 'service-fef5') {
+      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.ADV_SERVICE_UUID16] }], optionalServices: optionalServices });
+    }
+    if (mode === 'service-nus') {
+      /* 两个过滤器取并集，兼容标准 NUS UUID 与旧固件 93F3 变体。 */
+      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.UUID.SERVICE] }, { services: [P.UUID_LEGACY.SERVICE] }], optionalServices: optionalServices });
+    }
+    if (mode === 'all') {
+      return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: optionalServices });
+    }
+    return navigator.bluetooth.requestDevice({ filters: [{ namePrefix: P.DEVICE_NAME }], optionalServices: optionalServices });
+  }
+  /* 协议功能就绪：GATT 已连接且拿到 NUS Write/Notify（仅 GATT 降级连接时为 false）。 */
+  function protocolReady() {
+    return state.connected && !state.gattOnly && !!state.writeChar;
+  }
+  function friendlyConnectError(err) {
+    var message = err && err.message ? err.message : String(err);
+    if (err && err.name === 'NotFoundError') return '已取消设备选择';
+    if (/No Services matching/i.test(message)) return '未找到 NUS Service（6E400001-…）：请确认固件 GATT 服务已注册';
+    if (/No Characteristics matching/i.test(message)) return '未找到 NUS Write/Notify 特征（…0002 / …0003）';
+    if (err && err.name === 'SecurityError') return '缺少蓝牙权限或当前上下文不安全：' + message;
+    if (err && err.name === 'NetworkError') return 'GATT 连接失败：' + message;
+    return '连接失败：' + message;
+  }
+  function resetTransientState() {
+    stopAllPeriodic();
+    state.enabled = false;
+    state.sessionOpen = false;
+    state.heartbeat.ready = null;
+    state.heartbeat.latencyMs = null;
+    state.heartbeat.pending = false;
+    state.heartbeat.lastSentAt = null;
+    state.heartbeat.auto = false;
+    state.offset.sent = 0;
+    state.trajAcks = [];
+    state.decoder.reset();
+    state.feedback.last = null;
+    state.feedback.count = 0;
+    state.feedback.timestamps = [];
+    state.feedback.readiness.reset();
+    state.feedback.readinessSnapshot = null;
+    els.acEcho.textContent = '等待回显';
+    els.offsetObs.value = '0';
+    renderFeedback();
+    renderTrajAcks();
+  }
+  async function connectDevice(reuseLast) {
+    if (!state.supported) {
+      showConnMessage(IS_IOS
+        ? '当前环境不支持 Web Bluetooth：iPhone 请在 Bluefy / WebBLE 中通过 HTTPS 地址打开本页（Safari 不支持）；离线协议自检可用。'
+        : '当前环境不支持 Web Bluetooth，请使用桌面 Chrome/Edge 并通过 HTTPS 或 localhost 打开页面。', true);
+      return;
+    }
+    if (state.connecting || state.connected) return;
+    state.connecting = true;
+    state.gattOnly = false;
+    showConnMessage('', false);
+    updateConnectionUi();
+    var device = null;
+    try {
+      device = (reuseLast && state.device) ? state.device : await requestDeviceByFilter();
+      state.device = device;
+      state.hasLastDevice = true;
+      device.addEventListener('gattserverdisconnected', handleServerDisconnected);
+      if (!device.gatt) throw new Error('设备不支持 GATT');
+      var server = await device.gatt.connect();
+      var service;
+      var uuidSet = P.UUID;
+      var legacyUuid = false;
+      try {
+        service = await server.getPrimaryService(P.UUID.SERVICE);
+      } catch (err) {
+        try {
+          service = await server.getPrimaryService(P.UUID_LEGACY.SERVICE);
+          uuidSet = P.UUID_LEGACY;
+          legacyUuid = true;
+        } catch (legacyErr) {
+          /* 非 NUS 设备：保持 GATT 连接并进入降级状态，协议功能不可用。 */
+          await enterGattOnlyMode(server, device);
+          return;
+        }
+      }
+      var writeChar;
+      try {
+        writeChar = await service.getCharacteristic(uuidSet.WRITE);
+      } catch (err) {
+        throw new Error('未找到 NUS Write 特征（…0002）');
+      }
+      var notifyChar;
+      try {
+        notifyChar = await service.getCharacteristic(uuidSet.NOTIFY);
+      } catch (err) {
+        throw new Error('未找到 NUS Notify 特征（…0003）');
+      }
+      var propsW = writeChar.properties || {};
+      var propsN = notifyChar.properties || {};
+      if (!propsW.write && !propsW.writeWithoutResponse) throw new Error('写特征不支持 Write / Write Without Response');
+      if (!propsN.notify && !propsN.indicate) throw new Error('Notify 特征不支持 Notify / Indicate');
+      state.server = server;
+      state.writeChar = writeChar;
+      state.notifyChar = notifyChar;
+      state.tx.epoch++;
+      notifyChar.addEventListener('characteristicvaluechanged', handleNotification);
+      await notifyChar.startNotifications();
+      state.connected = true;
+      resetTransientState();
+      updateConnectionUi();
+      updateBasicUi();
+      updateSessionUi();
+      updateOffsetUi();
+      log('SYS', null, '已连接设备：' + (device.name || '(未命名)') + '，NUS Service/Write/Notify 就绪，已订阅通知');
+      if (legacyUuid) log('SYS', null, '检测到旧固件 NUS UUID 变体（…93F3）：已按兼容特征继续使用协议功能');
+    } catch (err) {
+      state.connected = false;
+      state.writeChar = null;
+      state.notifyChar = null;
+      state.server = null;
+      if (device && device.gatt && device.gatt.connected) {
+        try { device.gatt.disconnect(); } catch (ignored) { /* 忽略清理失败 */ }
+      }
+      var message = friendlyConnectError(err);
+      var cancelled = !!(err && err.name === 'NotFoundError');
+      showConnMessage(message, !cancelled);
+      log('SYS', null, message);
+    } finally {
+      state.connecting = false;
+      updateConnectionUi();
+    }
+  }
+  /* 仅 GATT 降级连接：无 NUS Service 的设备保持连接并展示可访问服务，协议功能禁用。 */
+  async function enterGattOnlyMode(server, device) {
+    var serviceUuids = [];
+    try {
+      var services = await server.getPrimaryServices();
+      services.forEach(function (svc) { serviceUuids.push(svc.uuid); });
+    } catch (ignored) {
+      /* 无法枚举服务时保持空清单，不影响降级连接 */
+    }
+    state.server = server;
+    state.writeChar = null;
+    state.notifyChar = null;
+    state.tx.epoch++;
+    state.connected = true;
+    state.gattOnly = true;
+    resetTransientState();
+    updateConnectionUi();
+    updateBasicUi();
+    updateSessionUi();
+    updateOffsetUi();
+    var listText = serviceUuids.length ? serviceUuids.join('、') : '（浏览器未暴露任何可访问服务）';
+    var message = '已连接 ' + (device.name || '(未命名)') + '：未找到 NUS Service（6E400001-…），已进入仅 GATT 连接，协议调试不可用。可访问服务：' + listText + '（浏览器仅显示 optionalServices 中声明的服务）';
+    showConnMessage(message, false);
+    log('SYS', null, message);
+  }
+  function handleServerDisconnected() {
+    var wasConnected = state.connected;
+    var wasGattOnly = state.gattOnly;
+    state.tx.epoch++;
+    var pending = state.tx.queue.splice(0);
+    pending.forEach(function (item) { item.reject(new Error('连接已断开')); });
+    state.connected = false;
+    state.gattOnly = false;
+    state.writeChar = null;
+    state.notifyChar = null;
+    state.server = null;
+    stopAllPeriodic();
+    state.enabled = false;
+    state.sessionOpen = false;
+    state.decoder.reset();
+    updateConnectionUi();
+    updateBasicUi();
+    updateSessionUi();
+    updateOffsetUi();
+    if (wasConnected && wasGattOnly) {
+      log('SYS', null, '仅 GATT 连接已断开');
+      showConnMessage('连接已断开，可点击“重连上次设备”重新连接。', false);
+    } else if (wasConnected) {
+      log('SYS', null, '连接已断开：已停止周期发送并复位使能/会话状态（固件保持当前姿态）');
+      showConnMessage('连接已断开，可点击“重连上次设备”重新连接。', false);
+    }
+  }
+  function disconnectDevice() {
+    var wasConnected = state.connected;
+    try {
+      if (state.device && state.device.gatt && state.device.gatt.connected) state.device.gatt.disconnect();
+    } catch (ignored) { /* 忽略断开异常 */ }
+    if (wasConnected) handleServerDisconnected();
+    else updateConnectionUi();
+  }
+
+  /* ---------------- 周期发送管理 ---------------- */
+  function stopHeartbeatAuto() {
+    if (state.heartbeat.autoTimer) {
+      clearInterval(state.heartbeat.autoTimer);
+      state.heartbeat.autoTimer = null;
+    }
+    state.heartbeat.auto = false;
+  }
+  function startHeartbeatAuto() {
+    stopHeartbeatAuto();
+    state.heartbeat.auto = true;
+    state.heartbeat.autoTimer = setInterval(function () {
+      if (!state.connected) {
+        stopHeartbeatAuto();
+        updateBasicUi();
+        return;
+      }
+      sendHeartbeat();
+    }, 1000);
+    sendHeartbeat();
+  }
+  function stopKeepalive() {
+    if (state.keepaliveTimer) {
+      clearInterval(state.keepaliveTimer);
+      state.keepaliveTimer = null;
+    }
+  }
+  function startKeepalive() {
+    stopKeepalive();
+    if (!state.sessionOpen || !state.connected || !els.chkKeepalive.checked) return;
+    state.keepaliveTimer = setInterval(function () {
+      if (!state.connected || !state.sessionOpen) {
+        stopKeepalive();
+        updateSessionUi();
+        return;
+      }
+      sendBytes(P.sessionFrame(true), '0x81 keepalive（enable=1）').catch(function () { /* 失败已记入日志 */ });
+    }, 700);
+  }
+  function stopOffsetStreamCore() {
+    if (state.offset.timer) {
+      clearInterval(state.offset.timer);
+      state.offset.timer = null;
+    }
+    state.offset.running = false;
+  }
+  function stopOffsetStream() {
+    stopOffsetStreamCore();
+    updateOffsetUi();
+  }
+  function stopAllPeriodic() {
+    stopHeartbeatAuto();
+    stopKeepalive();
+    stopOffsetStreamCore();
+  }
+
+  /* ---------------- 通知接收与分发 ---------------- */
+  function handleNotification(event) {
+    var value = event.target.value;
+    if (!value) return;
+    var bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    var frames = state.decoder.push(bytes);
+    for (var i = 0; i < frames.length; i++) handleRxFrame(frames[i]);
+  }
+  function pushTrajAck(text) {
+    state.trajAcks.push({ time: nowStamp(), text: text });
+    if (state.trajAcks.length > MAX_TRAJ_ACKS) state.trajAcks.shift();
+    renderTrajAcks();
+  }
+  function renderTrajAcks() {
+    els.trajAckList.innerHTML = '';
+    if (state.trajAcks.length === 0) {
+      els.trajAckList.textContent = '暂无应答';
+      return;
+    }
+    for (var i = state.trajAcks.length - 1; i >= 0; i--) {
+      var div = document.createElement('div');
+      div.className = 'ack-item';
+      div.textContent = state.trajAcks[i].time + '  ' + state.trajAcks[i].text;
+      els.trajAckList.appendChild(div);
+    }
+  }
+  function handleRxFrame(frame) {
+    log('RX', frame.raw, P.summarizeFrame(frame.cmd, frame.payload));
+    switch (frame.cmd) {
+      case P.CMD.HEARTBEAT: {
+        var reply = P.parseHeartbeatReply(frame.payload);
+        if (reply) {
+          state.heartbeat.ready = reply.ready;
+          if (state.heartbeat.pending && state.heartbeat.lastSentAt != null) {
+            state.heartbeat.latencyMs = Math.max(0, performance.now() - state.heartbeat.lastSentAt);
+          }
+          state.heartbeat.pending = false;
+          updateBasicUi();
+        }
+        break;
+      }
+      case P.CMD.FEEDBACK: {
+        var fb = P.parseFeedback(frame.payload);
+        if (fb) {
+          var now = performance.now();
+          state.feedback.count++;
+          state.feedback.last = fb;
+          state.feedback.timestamps.push(now);
+          var cutoff = now - 1000;
+          while (state.feedback.timestamps.length && state.feedback.timestamps[0] < cutoff) state.feedback.timestamps.shift();
+          state.feedback.readinessSnapshot = state.feedback.readiness.observe(fb, now);
+          scheduleFeedbackRender();
+        }
+        break;
+      }
+      case P.CMD.AC_ECHO: {
+        var echo = P.parseAcEcho(frame.payload);
+        if (echo) {
+          els.acEcho.textContent = 'tag=' + echo.tag + ' isSwitch=' + echo.isSwitch
+            + ' fieldA=' + echo.fieldA + ' fieldB=' + echo.fieldB;
+        }
+        break;
+      }
+      case P.CMD.TRAJ_ACK: {
+        var ack = P.parseTrajAck(frame.payload);
+        if (ack) pushTrajAck('0xA1 确认 seq=' + hex2(ack.seq) + ' durMs=' + ack.durMs);
+        break;
+      }
+      case P.CMD.TRAJ_DONE: {
+        var done = P.parseTrajDone(frame.payload);
+        if (done) {
+          pushTrajAck('0xA7 完成 seq=' + hex2(done.seq) + ' axisOrMask=' + hex2(done.axisOrMask)
+            + '（' + P.axisMaskLabel(done.axisOrMask) + '）');
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /* ---------------- 界面刷新 ---------------- */
+  function scheduleFeedbackRender() {
+    if (state.feedback.renderTimer) return;
+    state.feedback.renderTimer = setTimeout(function () {
+      state.feedback.renderTimer = null;
+      renderFeedback();
+    }, 80);
+  }
+  function renderFeedback() {
+    var fb = state.feedback.last;
+    if (!fb) {
+      ['fbM0', 'fbM0deg', 'fbT0', 'fbT0deg', 'fbM1', 'fbM1deg', 'fbT1', 'fbT1deg',
+        'fbM2', 'fbM2deg', 'fbT2', 'fbT2deg'].forEach(function (id) { els[id].textContent = '—'; });
+      els.fbQueue.textContent = '—';
+      els.fbStatus.textContent = '—';
+      els.fbClock.textContent = '—';
+      els.fbRate.textContent = '—';
+      els.fbCount.textContent = String(state.feedback.count);
+      els.fbReadiness.textContent = '—';
+      els.fbReadiness.className = 'v small';
+      renderQuickUi();
+      return;
+    }
+    for (var axis = 0; axis < 3; axis++) {
+      els['fbM' + axis].textContent = String(fb.measured[axis]);
+      els['fbM' + axis + 'deg'].textContent = degText(fb.measured[axis]);
+      els['fbT' + axis].textContent = String(fb.target[axis]);
+      els['fbT' + axis + 'deg'].textContent = degText(fb.target[axis]);
+    }
+    els.fbQueue.textContent = fb.queueRemainingMs + ' ms';
+    els.fbStatus.textContent = P.statusLabel(fb.statusByte) + ' / p[15]=' + hex2(fb.statusSecond);
+    els.fbClock.textContent = fb.mcuClock + ' / ' + (fb.mcuClock / 341).toFixed(1) + ' ms';
+    var ts = state.feedback.timestamps;
+    var hz = 0;
+    if (ts.length >= 2) hz = (ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000);
+    else if (ts.length === 1) hz = 1;
+    els.fbRate.textContent = hz > 0 ? hz.toFixed(1) + ' Hz' : '—';
+    els.fbCount.textContent = String(state.feedback.count);
+    var snap = state.feedback.readinessSnapshot;
+    if (!snap) {
+      els.fbReadiness.textContent = '—';
+    } else if (snap.settled) {
+      els.fbReadiness.textContent = '静止就绪（连续 20 帧稳定）';
+      els.fbReadiness.className = 'v small ok-text';
+    } else if (snap.idleNow) {
+      els.fbReadiness.textContent = '判据累计 ' + snap.consecutive + '/20 帧';
+      els.fbReadiness.className = 'v small warn-text';
+    } else {
+      els.fbReadiness.textContent = '运动中 / 未满足静止条件';
+      els.fbReadiness.className = 'v small';
+    }
+    renderQuickUi();
+  }
+  function updateBasicUi() {
+    if (state.heartbeat.ready === null) {
+      els.hbReady.textContent = '—';
+      els.hbReady.className = 'v';
+    } else if (state.heartbeat.ready === 1) {
+      els.hbReady.textContent = 'ready=1（电机就绪）';
+      els.hbReady.className = 'v ok-text';
+    } else {
+      els.hbReady.textContent = 'ready=' + state.heartbeat.ready + '（未就绪）';
+      els.hbReady.className = 'v warn-text';
+    }
+    els.hbLatency.textContent = state.heartbeat.latencyMs != null
+      ? state.heartbeat.latencyMs.toFixed(1) + ' ms' : '—';
+    els.enableState.textContent = state.enabled ? '已发送使能（0x9A）' : '未使能';
+    els.enableState.className = state.enabled ? 'ok-text' : '';
+    els.chkHeartbeatAuto.checked = state.heartbeat.auto;
+    renderQuickUi();
+  }
+  function updateSessionUi() {
+    var proto = protocolReady();
+    els.btnSessionOn.disabled = !proto;
+    els.btnSessionOff.disabled = !proto;
+    if (!state.sessionOpen) {
+      els.sessionState.textContent = '未开启';
+      els.sessionState.className = '';
+    } else if (state.keepaliveTimer) {
+      els.sessionState.textContent = '已开启（keepalive 每 700 ms）';
+      els.sessionState.className = 'ok-text';
+    } else {
+      els.sessionState.textContent = '已开启（keepalive 关闭，1 s 后固件超时）';
+      els.sessionState.className = 'warn-text';
+    }
+  }
+  function updateOffsetUi() {
+    var proto = protocolReady();
+    els.btnOffsetSend.disabled = !proto;
+    els.btnOffsetStart.disabled = !proto || state.offset.running;
+    els.btnOffsetStop.disabled = !state.offset.running;
+    els.customRateWrap.hidden = els.offsetRate.value !== 'custom';
+    if (state.offset.running) {
+      els.offsetStreamState.textContent = '运行中：' + state.offset.hz + ' Hz，已发送 ' + state.offset.sent + ' 帧';
+      els.offsetStreamState.className = 'ok-text';
+    } else {
+      els.offsetStreamState.textContent = '未运行';
+      els.offsetStreamState.className = '';
+    }
+  }
+  function updateConnectionUi() {
+    var connected = state.connected;
+    var connecting = state.connecting;
+    var proto = protocolReady();
+    els.btnConnect.disabled = !state.supported || connected || connecting;
+    els.btnReconnect.disabled = !state.supported || connected || connecting || !state.hasLastDevice;
+    els.btnDisconnect.disabled = !connected;
+    els.scanMode.disabled = connected || connecting;
+    els.btnConnect.textContent = connecting ? '连接中…' : '扫描并连接';
+    els.connDevice.textContent = connected && state.device ? (state.device.name || state.device.id || '未知设备') : '—';
+    els.connNotify.textContent = connected ? (state.gattOnly ? '未订阅（无 NUS）' : '已订阅') : '未订阅';
+    if (connected && state.gattOnly) {
+      els.connBadge.className = 'badge badge-on';
+      els.connBadge.textContent = '仅 GATT 连接';
+    } else if (connected) {
+      els.connBadge.className = 'badge badge-on';
+      els.connBadge.textContent = '已连接';
+    } else if (connecting) {
+      els.connBadge.className = 'badge badge-pending';
+      els.connBadge.textContent = '连接中…';
+    } else {
+      els.connBadge.className = 'badge badge-off';
+      els.connBadge.textContent = '未连接';
+    }
+    els.btnHeartbeat.disabled = !proto;
+    els.chkHeartbeatAuto.disabled = !proto;
+    els.btnEnable.disabled = !proto;
+    els.btnSessionOn.disabled = !proto;
+    els.btnSessionOff.disabled = !proto;
+    els.btnAcSend.disabled = !proto;
+    els.btnOffsetSend.disabled = !proto;
+    els.btnOffsetStart.disabled = !proto || state.offset.running;
+    els.btnOffsetStop.disabled = !state.offset.running;
+    els.btnTrajSend.disabled = !proto;
+    els.btnTrajStop.disabled = !proto;
+    els.btnRawSend.disabled = !proto;
+    renderQuickUi();
+  }
+
+  /* ---------------- 三电机快捷调试 ---------------- */
+  /* 快捷运动门控原因：返回空串表示允许发送 0xA0 快捷轨迹。 */
+  function quickGateReason() {
+    if (!state.connected) return '未连接设备';
+    if (state.gattOnly || !state.writeChar) return '仅 GATT 连接，协议不可用';
+    if (!state.enabled) return '未发送 0x9A 使能';
+    if (state.heartbeat.ready !== 1) return '心跳未就绪（0x86 ready≠1）';
+    if (!state.feedback.last) return '尚未收到 0x85 反馈';
+    return '';
+  }
+  /* 按当前连接/使能/就绪/反馈状态刷新快捷区文本、禁用态与卡片数值。 */
+  function renderQuickUi() {
+    if (!els.quickStep) return;
+    var fb = state.feedback.last;
+    for (var axis = 0; axis < 3; axis++) {
+      var prefix = 'qAx' + axis;
+      if (fb) {
+        els[prefix + 'M'].textContent = String(fb.measured[axis]);
+        els[prefix + 'Mdeg'].textContent = degText(fb.measured[axis]);
+        els[prefix + 'T'].textContent = String(fb.target[axis]);
+        els[prefix + 'Tdeg'].textContent = degText(fb.target[axis]);
+      } else {
+        els[prefix + 'M'].textContent = '—';
+        els[prefix + 'Mdeg'].textContent = '—';
+        els[prefix + 'T'].textContent = '—';
+        els[prefix + 'Tdeg'].textContent = '—';
+      }
+    }
+    var reason = quickGateReason();
+    els.quickMoveButtons.forEach(function (btn) { btn.disabled = reason !== ''; });
+    els.btnQuickStop.disabled = !protocolReady();
+    if (reason) {
+      els.quickHint.textContent = '快捷运动不可用：' + reason;
+      els.quickHint.className = 'hint warn-text';
+    } else {
+      els.quickHint.textContent = '快捷运动可用：以最近 0x85 实测位置为起点发送 0xA0 短轨迹';
+      els.quickHint.className = 'hint ok-text';
+    }
+  }
+  /* 快捷区域显示错误信息（空串清空）。 */
+  function setQuickError(message) {
+    els.quickError.textContent = message || '';
+  }
+  /* 取轨迹面板当前 seq，作为快捷动作与轨迹面板共享序号。 */
+  function readSharedSeq() {
+    return readInt(els.trajSeq.value, 'seq', 0, 255);
+  }
+  /* 发送单轴 0xA0 两关键帧短轨迹：从最近实测位置移动到目标位置，500 ms。 */
+  async function sendQuickMove(axis, targetCdeg) {
+    var reason = quickGateReason();
+    if (reason) {
+      setQuickError('无法发送快捷运动：' + reason);
+      return;
+    }
+    var fb = state.feedback.last;
+    if (!fb) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    var env = P.ENVELOPE['axis' + axis];
+    if (!env) {
+      setQuickError('未知轴：' + axis);
+      return;
+    }
+    var seq;
+    try {
+      seq = readSharedSeq();
+    } catch (err) {
+      setQuickError(err.message);
+      return;
+    }
+    var start = fb.measured[axis];
+    var target = Math.max(env.min, Math.min(env.max, targetCdeg));
+    var clamped = target !== targetCdeg;
+    if (target === start) {
+      setQuickError('目标与当前实测位置相同，未发送轨迹');
+      return;
+    }
+    var keyframes = [
+      { dtMs: 0, posCdeg: start, tanIn: 0, tanOut: 0 },
+      { dtMs: 500, posCdeg: target, tanIn: 0, tanOut: 0 }
+    ];
+    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: false, keyframes: keyframes });
+    setQuickError('');
+    try {
+      await sendBytes(chunks[0].bytes, '0xA0 快捷轨迹 seq=' + hex2(chunks[0].seq) + ' axis' + axis
+        + ' ' + start + '→' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
+      setSeq(seq + 1);
+      log('SYS', null, '快捷调试 axis' + axis + ' 目标 ' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
+    } catch (err) {
+      setQuickError('快捷轨迹发送失败：' + (err && err.message ? err.message : String(err)));
+    }
+  }
+  /* 快捷步进：以最近实测位置为起点增加/减少一个步长（cdeg）。 */
+  function handleQuickStep(axis, direction) {
+    if (!state.feedback.last) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    var step = Number(els.quickStep.value);
+    if (!Number.isFinite(step) || step <= 0) {
+      setQuickError('步进值非法');
+      return;
+    }
+    sendQuickMove(axis, state.feedback.last.measured[axis] + direction * step);
+  }
+  /* 快捷回零：以最近实测位置为起点移动到 0 cdeg。 */
+  function handleQuickHome(axis) {
+    if (!state.feedback.last) {
+      setQuickError('无法发送快捷运动：无 0x85 反馈');
+      return;
+    }
+    sendQuickMove(axis, 0);
+  }
+  /* 全部停止：发送 4 字节 0xA0 停止帧，清空三轴在途轨迹并保持姿态。 */
+  async function handleQuickStop() {
+    if (!protocolReady()) {
+      setQuickError('无法停止：未连接或协议未就绪');
+      return;
+    }
+    var seq;
+    try {
+      seq = readSharedSeq();
+    } catch (err) {
+      setQuickError(err.message);
+      return;
+    }
+    setQuickError('');
+    try {
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 快捷全部停止/清空轨迹 seq=' + hex2(seq));
+      setSeq(seq + 1);
+    } catch (err) {
+      setQuickError('停止帧发送失败：' + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  /* ---------------- 心跳 / 使能 ---------------- */
+  async function sendHeartbeat() {
+    if (!state.connected) return;
+    state.heartbeat.lastSentAt = performance.now();
+    state.heartbeat.pending = true;
+    try {
+      await sendBytes(P.heartbeatFrame(), '0x86 心跳查询');
+    } catch (err) {
+      state.heartbeat.pending = false;
+    }
+  }
+  async function sendEnable() {
+    if (!state.connected) return;
+    try {
+      await sendBytes(P.enableFrame(), '0x9A 使能（payload=0x01）');
+      state.enabled = true;
+    } catch (err) { /* 失败已记入日志 */ }
+    updateBasicUi();
+    renderQuickUi();
+  }
+
+  /* ---------------- 0x81 会话与 AC ---------------- */
+  async function openTrackingSession() {
+    if (!state.connected) return;
+    try {
+      await sendBytes(P.sessionFrame(true), '0x81 跟踪会话 开（enable=1）');
+      state.sessionOpen = true;
+      if (els.chkKeepalive.checked) startKeepalive();
+    } catch (err) { /* 失败已记入日志 */ }
+    updateSessionUi();
+  }
+  async function closeTrackingSession() {
+    if (!state.connected) return;
+    stopOffsetStream();
+    stopKeepalive();
+    state.sessionOpen = false;
+    updateSessionUi();
+    try {
+      await sendBytes(P.sessionFrame(false), '0x81 跟踪会话 关（enable=0）');
+    } catch (err) { /* 失败已记入日志 */ }
+  }
+  function handleKeepaliveToggle() {
+    if (els.chkKeepalive.checked) {
+      if (state.sessionOpen && state.connected) startKeepalive();
+    } else {
+      stopKeepalive();
+    }
+    updateSessionUi();
+  }
+  async function sendAcTarget() {
+    if (!state.connected) return;
+    var isSwitch = els.acIsSwitch.checked;
+    var fieldA;
+    var fieldB;
+    try {
+      fieldA = readInt(els.acFieldA.value, 'fieldA', -32768, 32767);
+      fieldB = readInt(els.acFieldB.value, 'fieldB', -32768, 32767);
+    } catch (err) {
+      els.acEcho.textContent = err.message;
+      return;
+    }
+    try {
+      await sendBytes(P.acTargetFrame(isSwitch, fieldA, fieldB),
+        '0x81 AC 目标 isSwitch=' + (isSwitch ? 1 : 0) + ' fieldA=' + fieldA + ' fieldB=' + fieldB);
+    } catch (err) { /* 失败已记入日志 */ }
+  }
+
+  /* ---------------- 0xA6 跟踪偏移 ---------------- */
+  function updateLeaseFlags() {
+    var flags = 0;
+    if (els.leaseSwitch.checked) flags |= 0x01;
+    if (els.leaseYaw.checked) flags |= 0x02;
+    if (els.leasePitch.checked) flags |= 0x08;
+    if (els.leaseRoll.checked) flags |= 0x10;
+    els.leaseFlags.textContent = P.hexWord(flags);
+    return flags;
+  }
+  function showOffsetError(message) {
+    els.offsetError.textContent = message || '';
+  }
+  function handleObsAutoToggle() {
+    if (els.chkObsAuto.checked) {
+      var current = parseInt(els.offsetObs.value, 10);
+      els.offsetObs.value = String(Number.isFinite(current) ? (current & 0xff) : 0);
+      els.offsetObs.readOnly = true;
+    } else {
+      els.offsetObs.readOnly = false;
+    }
+  }
+  function sendOffsetFrame() {
+    var flags = updateLeaseFlags();
+    var offsetX;
+    var offsetY;
+    var observation;
+    try {
+      offsetX = readInt(els.offsetX.value, 'offsetX', -32768, 32767);
+      offsetY = readInt(els.offsetY.value, 'offsetY', -32768, 32767);
+      observation = readInt(els.offsetObs.value, 'observation', 0, 255);
+    } catch (err) {
+      showOffsetError(err.message);
+      return false;
+    }
+    showOffsetError('');
+    var bytes = P.trackOffsetFrame(flags, offsetX, offsetY, observation);
+    if (els.chkObsAuto.checked) els.offsetObs.value = String((observation + 1) & 0xff);
+    sendBytes(bytes, '0xA6 跟踪偏移 flags=' + P.hexWord(flags) + ' offsetX=' + offsetX
+      + ' offsetY=' + offsetY + ' obs=' + observation).catch(function () { /* 失败已记入日志 */ });
+    return true;
+  }
+  function readOffsetHz() {
+    var rate = els.offsetRate.value;
+    if (rate !== 'custom') return Number(rate);
+    var hz = Number(els.offsetHz.value);
+    if (!Number.isFinite(hz) || hz < 0.1 || hz > 100) {
+      showOffsetError('自定义频率需在 0.1–100 Hz 之间');
+      return null;
+    }
+    return hz;
+  }
+  function startOffsetStream() {
+    if (!state.connected) {
+      showOffsetError('请先连接设备');
+      return;
+    }
+    var hz = readOffsetHz();
+    if (hz === null) return;
+    stopOffsetStreamCore();
+    if (!sendOffsetFrame()) {
+      updateOffsetUi();
+      return;
+    }
+    state.offset.running = true;
+    state.offset.hz = hz;
+    state.offset.sent = 1;
+    var intervalMs = Math.max(10, Math.round(1000 / hz));
+    state.offset.timer = setInterval(function () {
+      if (!state.connected) {
+        stopOffsetStream();
+        return;
+      }
+      if (!sendOffsetFrame()) {
+        stopOffsetStream();
+        return;
+      }
+      state.offset.sent++;
+      updateOffsetUi();
+    }, intervalMs);
+    updateOffsetUi();
+    updateConnectionUi();
+  }
+
+  /* ---------------- 0xA0 关键帧轨迹 ---------------- */
+  var TRAJ_PRESETS = {
+    t8: {
+      axis: 0, continuation: false,
+      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 1000, tanIn: 0, tanOut: 0 }]
+    },
+    t9neg: {
+      axis: 1, continuation: false,
+      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: -400, tanIn: 0, tanOut: 0 }]
+    },
+    t9pos: {
+      axis: 1, continuation: false,
+      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 400, tanIn: 0, tanOut: 0 }]
+    },
+    t10rt: {
+      axis: 0, continuation: false,
+      keyframes: [
+        { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 },
+        { dtMs: 1000, posCdeg: 500, tanIn: 0, tanOut: 0 },
+        { dtMs: 2000, posCdeg: 0, tanIn: 0, tanOut: 0 }
+      ]
+    },
+    t10cont: {
+      axis: 0, continuation: true,
+      keyframes: [{ dtMs: 0, posCdeg: 1000, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 2000, tanIn: 0, tanOut: 0 }]
+    }
+  };
+  function addKeyframeRow(kf) {
+    var row = kf || { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 };
+    var tr = document.createElement('tr');
+    [['dtMs', row.dtMs], ['posCdeg', row.posCdeg], ['tanIn', row.tanIn], ['tanOut', row.tanOut]].forEach(function (pair) {
+      var td = document.createElement('td');
+      var input = document.createElement('input');
+      input.type = 'number';
+      input.dataset.field = pair[0];
+      input.value = String(pair[1]);
+      if (pair[0] === 'dtMs') {
+        input.min = '0';
+        input.max = '65535';
+      } else {
+        input.min = '-32768';
+        input.max = '32767';
+      }
+      td.appendChild(input);
+      tr.appendChild(td);
+    });
+    var opCell = document.createElement('td');
+    var removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'small danger';
+    removeBtn.textContent = '删除';
+    removeBtn.addEventListener('click', function () { tr.remove(); });
+    opCell.appendChild(removeBtn);
+    tr.appendChild(opCell);
+    els.kfBody.appendChild(tr);
+  }
+  function setKeyframes(keyframes) {
+    els.kfBody.innerHTML = '';
+    keyframes.forEach(addKeyframeRow);
+  }
+  function applyPreset(name) {
+    var preset = TRAJ_PRESETS[name];
+    if (!preset) return;
+    els.trajAxis.value = String(preset.axis);
+    els.trajCont.checked = preset.continuation;
+    setKeyframes(preset.keyframes);
+    els.trajError.textContent = '';
+  }
+  function readKeyframes() {
+    var rows = els.kfBody.querySelectorAll('tr');
+    var keyframes = [];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var index = i + 1;
+      keyframes.push({
+        dtMs: readInt(row.querySelector('[data-field="dtMs"]').value, '关键帧 ' + index + ' dtMs', 0, 65535),
+        posCdeg: readInt(row.querySelector('[data-field="posCdeg"]').value, '关键帧 ' + index + ' posCdeg', -32768, 32767),
+        tanIn: readInt(row.querySelector('[data-field="tanIn"]').value, '关键帧 ' + index + ' tanIn', -32768, 32767),
+        tanOut: readInt(row.querySelector('[data-field="tanOut"]').value, '关键帧 ' + index + ' tanOut', -32768, 32767)
+      });
+    }
+    return keyframes;
+  }
+  function updateSeqHex() {
+    var text = String(els.trajSeq.value).trim();
+    if (/^\d+$/.test(text) && Number(text) <= 255) els.trajSeqHex.textContent = hex2(Number(text));
+    else els.trajSeqHex.textContent = '—';
+  }
+  function setSeq(value) {
+    var v = ((value % 256) + 256) % 256;
+    els.trajSeq.value = String(v);
+    updateSeqHex();
+  }
+  async function sendTrajectory() {
+    if (!state.connected) return;
+    var seq;
+    var keyframes;
+    try {
+      seq = readInt(els.trajSeq.value, 'seq', 0, 255);
+      keyframes = readKeyframes();
+      if (keyframes.length === 0) throw new Error('至少需要一个关键帧');
+    } catch (err) {
+      els.trajError.textContent = err.message;
+      return;
+    }
+    els.trajError.textContent = '';
+    var axis = Number(els.trajAxis.value);
+    var continuation = els.trajCont.checked;
+    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: continuation, keyframes: keyframes });
+    var sentCount = 0;
+    for (var i = 0; i < chunks.length; i++) {
+      var chunk = chunks[i];
+      var summary = '0xA0 轨迹 seq=' + hex2(chunk.seq) + ' axis' + axis + '×' + chunk.keyframeCount
+        + ' cont=' + (chunk.continuation ? 1 : 0) + (i > 0 ? '（续传分块）' : '');
+      try {
+        await sendBytes(chunk.bytes, summary);
+        sentCount++;
+      } catch (err) {
+        els.trajError.textContent = '轨迹帧发送失败：' + (err && err.message ? err.message : String(err));
+        break;
+      }
+    }
+    if (sentCount > 0) setSeq(seq + sentCount);
+  }
+  async function sendTrajectoryStop() {
+    if (!state.connected) return;
+    var seq;
+    try {
+      seq = readInt(els.trajSeq.value, 'seq', 0, 255);
+    } catch (err) {
+      els.trajError.textContent = err.message;
+      return;
+    }
+    els.trajError.textContent = '';
+    try {
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 轨迹停止/清空 seq=' + hex2(seq));
+      setSeq(seq + 1);
+    } catch (err) {
+      els.trajError.textContent = '停止帧发送失败：' + (err && err.message ? err.message : String(err));
+    }
+  }
+
+  /* ---------------- 原始帧与协议自检 ---------------- */
+  function sendRawHex() {
+    if (!state.connected) {
+      els.rawError.textContent = '请先连接设备';
+      return;
+    }
+    var bytes;
+    try {
+      bytes = P.hexToBytes(els.rawHex.value);
+      if (bytes.length > MAX_RAW_BYTES) {
+        throw new Error('长度超过 ' + MAX_RAW_BYTES + ' 字节上限（当前 ' + bytes.length + ' 字节）');
+      }
+    } catch (err) {
+      els.rawError.textContent = err.message;
+      return;
+    }
+    els.rawError.textContent = '';
+    var described = P.describeFrameBytes(bytes);
+    var summary = described ? ('原始帧：' + described.summary) : '原始字节（非完整合法帧）';
+    sendBytes(bytes, summary).catch(function () { /* 失败已记入日志 */ });
+  }
+  function runProtocolSelfTest() {
+    var result = P.runSelfTest();
+    els.selfTestList.innerHTML = '';
+    result.results.forEach(function (item) {
+      var li = document.createElement('li');
+      li.className = item.ok ? 'pass' : 'fail';
+      li.textContent = (item.ok ? '✓ ' : '✗ ') + item.name + (item.detail ? ' — ' + item.detail : '');
+      els.selfTestList.appendChild(li);
+    });
+    els.selfTestSummary.textContent = result.allPassed
+      ? ('全部通过：' + result.passed + '/' + result.total)
+      : ('失败 ' + (result.total - result.passed) + ' 项，通过 ' + result.passed + '/' + result.total);
+    els.selfTestSummary.className = 'status-line ' + (result.allPassed ? 'ok-text' : 'bad-text');
+    log('SYS', null, '协议自检 ' + result.passed + '/' + result.total + (result.allPassed ? ' 全部通过' : ' 存在失败项'));
+    return result;
+  }
+
+  /* ---------------- 事件绑定 ---------------- */
+  function bindEvents() {
+    els.btnConnect.addEventListener('click', function () { connectDevice(false); });
+    els.btnReconnect.addEventListener('click', function () { connectDevice(true); });
+    els.btnDisconnect.addEventListener('click', disconnectDevice);
+    els.btnHeartbeat.addEventListener('click', function () { sendHeartbeat(); });
+    els.chkHeartbeatAuto.addEventListener('change', function () {
+      if (els.chkHeartbeatAuto.checked) {
+        if (state.connected) startHeartbeatAuto();
+        else els.chkHeartbeatAuto.checked = false;
+      } else {
+        stopHeartbeatAuto();
+      }
+      updateBasicUi();
+    });
+    els.btnEnable.addEventListener('click', sendEnable);
+    els.btnSessionOn.addEventListener('click', openTrackingSession);
+    els.btnSessionOff.addEventListener('click', closeTrackingSession);
+    els.chkKeepalive.addEventListener('change', handleKeepaliveToggle);
+    els.btnAcSend.addEventListener('click', sendAcTarget);
+    ['leaseSwitch', 'leaseYaw', 'leasePitch', 'leaseRoll'].forEach(function (key) {
+      els[key].addEventListener('change', updateLeaseFlags);
+    });
+    els.chkObsAuto.addEventListener('change', handleObsAutoToggle);
+    els.btnOffsetSend.addEventListener('click', function () { sendOffsetFrame(); });
+    els.offsetRate.addEventListener('change', updateOffsetUi);
+    els.btnOffsetStart.addEventListener('click', startOffsetStream);
+    els.btnOffsetStop.addEventListener('click', stopOffsetStream);
+    els.trajSeq.addEventListener('input', updateSeqHex);
+    els.btnKfAdd.addEventListener('click', function () { addKeyframeRow(); });
+    els.btnTrajSend.addEventListener('click', sendTrajectory);
+    els.btnTrajStop.addEventListener('click', sendTrajectoryStop);
+    document.querySelectorAll('[data-preset]').forEach(function (btn) {
+      btn.addEventListener('click', function () { applyPreset(btn.dataset.preset); });
+    });
+    els.btnRawSend.addEventListener('click', sendRawHex);
+    els.btnSelfTest.addEventListener('click', runProtocolSelfTest);
+    els.btnLogClear.addEventListener('click', function () { els.logBody.innerHTML = ''; });
+    els.btnQuickStop.addEventListener('click', handleQuickStop);
+    els.quickMoveButtons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (btn.dataset.quickAxis !== undefined) {
+          handleQuickStep(Number(btn.dataset.quickAxis), Number(btn.dataset.quickDir));
+        } else {
+          handleQuickHome(Number(btn.dataset.quickHome));
+        }
+      });
+    });
+    els.quickStep.addEventListener('change', function () { setQuickError(''); });
+  }
+
+  function init() {
+    els.pageVersion.textContent = '网页版本 ' + PAGE_VERSION;
+    initEnvironmentCheck();
+    applyPreset('t8');
+    setSeq(state.nextSeq);
+    updateLeaseFlags();
+    handleObsAutoToggle();
+    renderTrajAcks();
+    renderFeedback();
+    bindEvents();
+    updateConnectionUi();
+    updateBasicUi();
+    updateSessionUi();
+    updateOffsetUi();
+    renderQuickUi();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
