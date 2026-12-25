@@ -1,5 +1,13 @@
 # 坑点记录
 
+## 2026-12-25 日志钩子绕过 VFS 导致 LF 无 CR 换行错乱，NimBLE INFO 级日志刷屏
+
+- 现象：串口日志从第二行起逐行右移缩进（阶梯状），内容本身完整；BLE 连接后约 66 Hz 输出 NimBLE `GATT procedure initiated: notify`。
+- 原因（直接证据）：`main/debug/serial_console.c` 的 `prv_log_vprintf()` 为满足非阻塞与整行互斥，直接调用 `usb_serial_jtag_write_bytes()`，绕过 `usb_serial_jtag_vfs.c` 中按 `CONFIG_LIBC_STDOUT_LINE_ENDING_CRLF` 执行的 `\n → \r\n` 转换；IDF 6.0.3 的 `CONFIG_LOG_VERSION_1` 日志行尾仅 `\n`。`sdkconfig` 原为 `CONFIG_BT_NIMBLE_LOG_LEVEL_INFO=y(1)`，`stand_ble.c` 每 3 个 5 ms 节拍发送 0x85 通知，每次触发 NimBLE INFO 日志。
+- 修复：`prv_log_vprintf()` 将静态缓冲区扩为 640 字节并原地把 `\n` 展开为 `\r\n`（非阻塞发送与互斥策略不变）；`sdkconfig.defaults` 与本机 `sdkconfig` 将 NimBLE 日志级别改为 WARNING(2)。
+- 验证：已用 ESP-IDF v6.0.3 编译并烧录 COM3（哈希校验通过）；复位启动日志 58 个 LF 全部为 CRLF、无单独 LF，正常换行；ELF 中已无 `GATT procedure initiated` INFO 字符串。
+- 遗留风险：不可通过 sdkconfig 解决换行——改回默认 `vprintf` 会走 VFS 阻塞路径（无主机时单字符最长 50 ms）并重新与遥测交错；尚未连接 BLE 客户端实测 Notify 阶段日志（该 INFO 日志已编译期裁掉）。
+
 ## 2026-12-22 速度/加速度单位切换为 RPM（待实机验证）
 
 - 变化：`M1 MODE VELOCITY`、`M1 TARGET`（速度模式）、`M1 LIMIT` 速度项、`M1 ACCEL`、`M1 GET`、`TELE vel/tgt` 与调试网页的速度/加速度数值由 rad/s、rad/s² 改为 RPM、RPM/s；位置角度与位置目标仍为 rad。

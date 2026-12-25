@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-25 修复串口日志换行错乱与 NimBLE Notify INFO 刷屏（已编译烧录并串口验证）
+
+- 现象：`ESP_LOG` 日志（含 NimBLE 日志）在串口终端逐行递增缩进，像没有回车换行；BLE 连接后约 66 Hz 持续输出 `I (...) NimBLE: GATT procedure initiated: notify; att_handle=18`。
+- 根因：`main/debug/serial_console.c` 的 `prv_log_vprintf()` 直接调用 `usb_serial_jtag_write_bytes()` 绕过 USB Serial/JTAG VFS 的 `CONFIG_LIBC_STDOUT_LINE_ENDING_CRLF` 转换，而 `ESP_LOG_VERSION_1` 行尾只有 `\n`；`sdkconfig` 中 `CONFIG_BT_NIMBLE_LOG_LEVEL_INFO=y` 使 `stand_ble` 66 Hz 反馈通知触发 NimBLE 例行 INFO 日志。
+- 修改：`prv_log_vprintf()` 将静态 `s_log_buffer` 扩为 640 字节，格式化后从后向前把 `\n` 原地展开为 `\r\n` 再非阻塞发送（不增任务栈/堆）；`sdkconfig.defaults` 与本机 `sdkconfig` 将 `CONFIG_BT_NIMBLE_LOG_LEVEL` 由 INFO(1) 改为 WARNING(2)，保留 NimBLE WARN/ERROR 与应用日志。
+- 资源影响：常驻 RAM 静态缓冲区增加 320 字节，无新增任务、队列或动态内存分配。
+- 验证情况：ESP-IDF v6.0.3 `idf.py build` 成功（`build/od_ptz.bin` 0x84ff0 = 544,752 字节，应用分区剩余 86%），`idf.py -p COM3 flash` 写入并哈希校验通过；COM3 复位抓取启动日志 4,947 字节，58 个 LF 全部为 CRLF（单独 LF 0 个），各日志行从行首正常对齐；`sdkconfig`/`build/config/sdkconfig.h` 确认 NimBLE 日志级别 WARNING(2)，ELF 中已无 `GATT procedure initiated` 字符串，应用日志保留。`git diff --check` 通过。尚未连接 BLE 客户端实测 Notify 阶段日志，但例行 Notify INFO 日志已在编译期裁掉。
+
 ## 2026-12-25 BLE 网页实机联调：修复旧固件 NUS UUID 93F3 变体与已连接占用
 
 - 现象：Windows 蓝牙存在 OD-PTZ 绑定记录（地址 AC:A7:04:26:69:92），设备被残留连接占用后不再广播，表现为「已连过不能再连」；Chrome 设备选择器看不到 OD-PTZ。通过切换 Windows 蓝牙无线电开关断开占用后，设备恢复广播并可被扫描/连接；断开网页连接后设备会重新广播，「重连上次设备」可成功重连。
