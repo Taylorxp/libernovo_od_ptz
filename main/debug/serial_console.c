@@ -9,7 +9,8 @@
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；M2 同 M1。
  *   M3（YF-80 有刷，TILT，带编码器）：`M3 MODE VELOCITY <rpm>|POSITION <rad>`、`M3 TARGET <v>`、
  *   `M3 FWD <duty>`、`M3 REV <duty>`、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、
- *   `M3 ENC`（编码器计数/实测位置速度/极性）、`M3 ENCINV`（翻转编码器极性，运行时）、`M3 GET`；
+ *   `M3 ZERO`（空闲态显式清零编码器零参考）、`M3 ENC`（编码器计数/实测位置速度/极性）、
+ *   `M3 ENCINV`（翻转编码器极性，运行时）、`M3 GET`；
  *   `M3 SPEED` 已退役并返回提示；FOC 专属命令对 M3 返回错误。位置/速度反馈为编码器实测。
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
@@ -253,7 +254,7 @@ static void prv_reply_help(void) {
               "HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
               "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET\r\n"
               "OK HELP (M3 brushed): M3 MODE VELOCITY <rpm>/POSITION <rad> | TARGET <v> | FWD/REV <duty> | "
-              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ENC | ENCINV | GET | "
+              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ZERO | ENC | ENCINV | GET | "
               "PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | HELP\r\n",
               FOC_MAX_TELEMETRY_HZ);
 }
@@ -578,6 +579,17 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
     if (strcmp(command, "SPEED") == 0) {
         /* 编码器反馈启用后名义速度标定退役：不改变电机状态，返回明确提示。 */
         prv_reply("ERR command SPEED retired: encoder feedback enabled, measured speed in use\r\n");
+        return;
+    }
+
+    if (strcmp(command, "ZERO") == 0) {
+        /* 显式重建编码器零参考，运行中拒绝以避免位置目标跳变。 */
+        const esp_err_t err = brushed_motor_zero_position();
+        if (err == ESP_OK) {
+            prv_reply("OK M3 ZERO\r\n");
+        } else {
+            prv_reply("ERR zero rejected (idle required), code=%d\r\n", (int)err);
+        }
         return;
     }
 

@@ -8,7 +8,7 @@
  *   编码器实测反馈 + 位置闭环）。
  * - 双轴协调运动通过位置轨迹时间缩放实现：公共总时长取两轴最短时间较大值，
  *   每轴缩放系数 k = T_i / T_common，使两轴同时启动、同时到达。
- *   M3 时长按满速规格常量估算，到位判定用编码器实测位置。
+ *   M3 时长按有载满速 16 RPM 估算，到位判定用编码器实测绝对位置。
  * - 任一路故障或反馈失效时停止另一路，置 FAULT；PTZ STOP 统一复位。
  */
 
@@ -231,7 +231,7 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    /* pan：FOC 限幅与轨迹时长估算；tilt：按满速规格常量估算时长。 */
+    /* pan：FOC 限幅与轨迹时长估算；tilt：按有载满速 16 RPM 估算时长。 */
     ptz_sync_plan_t plan = {0};
     double move_times[PTZ_AXIS_COUNT] = {0.0};
     double common_time_s = 0.0;
@@ -248,7 +248,7 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
 
     plan.target_rad[PTZ_AXIS_TILT] = command->tilt_rad;
     move_times[PTZ_AXIS_TILT] =
-        fabs(command->tilt_rad - tilt_position_rad) / (double)BRUSHED_FULL_SPEED_RAD_S;
+        fabs(command->tilt_rad - tilt_position_rad) / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S;
     if (move_times[PTZ_AXIS_TILT] > common_time_s) {
         common_time_s = move_times[PTZ_AXIS_TILT];
     }
@@ -346,7 +346,7 @@ esp_err_t ptz_motion_move_axis(ptz_axis_t axis, double target_rad, float velocit
     }
 
     if (axis == PTZ_AXIS_TILT) {
-        /* tilt（M3）：编码器位置闭环，速度上限由满速规格间接决定，忽略缩放参数。 */
+        /* tilt（M3）：编码器位置闭环，速度上限由有载满速基准间接决定，忽略缩放参数。 */
         if (!prv_tilt_ready(NULL)) {
             return ESP_ERR_INVALID_STATE;
         }

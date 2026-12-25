@@ -75,7 +75,7 @@
 - 「三电机快捷调试」区域：M1/M2/M3 三张卡片，每张显示当前状态、模式、位置/占空比、目标与使能摘要，并提供常用快捷按钮。
   - M1/M2 快捷按钮：`速度 +10`、`速度 -10`、`速度 0`（RPM）、`位置 0°`、`位置 90°`、`位置 180°`（rad 绝对目标）、`停止`。点击时若未使能先发送 `M<n> MODE`，就绪后自动补发 `ENABLE`；未就绪仅设置模式并提示；运行中同模式仅更新 `TARGET`，切换模式会提示先停止。
   - M3 快捷按钮：`位置 0`、`位置 +0.1 rad`、`位置 -0.1 rad`、`速度 +10`、`速度 -10`、`速度 0`、`正转 30%`、`反转 30%`、`停止`。未使能时先发 `M3 MODE`（位置/速度）或 `M3 FWD/REV`（占空比），驱动就绪时自动补发 `M3 ENABLE`；运行中同模式仅更新 `M3 TARGET`，占空比直接发 `M3 FWD/REV`。
-  - M3 每次 `MODE`/使能会清零编码器计数并重建零参考；M3 停止为滑行（无带电保持）。
+  - M3 编码器仅上电初始化或空闲态点击「位置归零 ZERO」时清零，`MODE`/使能保持上电后的绝对零参考（实机默认 `inv=1`）；M3 停止为滑行（无带电保持）。
 - 目标滑块：拖动后松开下发 `TARGET`（仅运行状态生效）。
 - 「全部停止 STOP ALL」：同时停止电机 1、电机 2 与电机 3。
 - 「导出日志」：下载当前日志为 `foc_debug_log.txt`，便于记录调参过程。
@@ -86,7 +86,7 @@
 
 如果需要用串口终端（115200-8-N-1）调试，命令必须带 `M1`、`M2` 或 `M3` 前缀，分别控制 M1 pan（FOC）、M2 roll（FOC）与 M3 tilt（YF-80 有刷）；以下以 `M1` 为例，第二路将前缀替换为 `M2`：
 
-M3 有刷专用命令：`M3 MODE VELOCITY <rpm>` / `M3 MODE POSITION <rad>`、`M3 TARGET <v>`、`M3 FWD|REV <duty>`（0–100%，硬限幅 97%）、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、`M3 ENC`、`M3 ENCINV`、`M3 GET`；`M3 SPEED` 已退役。M3 遥测行 `TELE id=3` 字段：`t mode state dir duty pos vel tgt curr cnt enc inv en drv fault stop`。
+M3 有刷专用命令：`M3 MODE VELOCITY <rpm>` / `M3 MODE POSITION <rad>`、`M3 TARGET <v>`、`M3 FWD|REV <duty>`（0–100%，硬限幅 97%）、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、`M3 ZERO`（空闲态显式清零编码器零参考）、`M3 ENC`、`M3 ENCINV`、`M3 GET`；`M3 SPEED` 已退役。M3 遥测行 `TELE id=3` 字段：`t mode state dir duty pos vel tgt curr cnt enc inv en drv fault stop`。
 
 M1/M2 FOC 命令：
 

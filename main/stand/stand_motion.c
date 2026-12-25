@@ -3,7 +3,7 @@
  * @brief 支架运控层实现：A6 伺服外环、A0 Hermite 关键帧轨迹、会话看门狗。
  *
  * 三电机混合驱动：axis0(yaw)与 axis2(roll)由 FOC 电机位置闭环执行；
- * axis1(pitch)由 YF-80 有刷电机开环执行（无编码器，位置反馈为航位推算估计）。
+ * axis1(pitch)由 YF-80 有刷电机执行（180B 编码器实测位置闭环）。
  * 伺服把偏移按动态特性积分成位置目标，轨迹每节拍直接下发曲线位置；
  * 目标位置统一经软件包络限幅。
  * 所有共享状态由互斥锁保护，handle_frame 与 tick 可运行在不同任务上下文。
@@ -55,7 +55,7 @@ enum {
 typedef struct {
     uint8_t axis_id;            /*!< 协议轴编号（0=yaw，1=pitch，2=roll）。 */
     uint8_t motor_id;           /*!< FOC 电机编号（仅 is_brushed=false 时有效）。 */
-    bool is_brushed;            /*!< 本轴是否由有刷电机 3（开环）执行。 */
+    bool is_brushed;            /*!< 本轴是否由有刷电机 3（编码器位置闭环）执行。 */
     int axis_sign;              /*!< 协议轴到电机角度的符号：axis0=-1，axis1/axis2=+1。 */
     int16_t min_cdeg;           /*!< 软件安全包络下限。 */
     int16_t max_cdeg;           /*!< 软件安全包络上限。 */
@@ -86,7 +86,7 @@ typedef struct {
     bool fault;      /*!< 故障。 */
     bool aligning;   /*!< 对齐中（仅 FOC）。 */
     bool zero_ready; /*!< 零点捕获条件是否满足（FOC 对齐+反馈有效 / 有刷驱动就绪）。 */
-    double angle_rad; /*!< 当前位置：FOC 编码器角度 / 有刷估计位置。 */
+    double angle_rad; /*!< 当前位置：FOC 编码器角度 / 有刷编码器实测位置。 */
 } stand_axis_snapshot_t;
 
 /** 通知事件队列条目（编码后的完整帧）。 */
@@ -643,7 +643,7 @@ esp_err_t stand_motion_init(void) {
     s_stand.axes[0].axis_sign = -1;
     s_stand.axes[0].min_cdeg = -9000;
     s_stand.axes[0].max_cdeg = 9000;
-    /* axis1=pitch -> M3（YF-80 有刷 tilt，开环+估计反馈），包络维持 −12°~+6°。 */
+    /* axis1=pitch -> M3（YF-80 有刷 tilt，编码器实测位置闭环），包络维持 −12°~+6°。 */
     s_stand.axes[1].axis_id = 1;
     s_stand.axes[1].is_brushed = true;
     s_stand.axes[1].axis_sign = +1;

@@ -6,6 +6,16 @@
 - iPhone/iPad 自带 Safari（及 iOS Chrome/Edge）不支持 Web Bluetooth；页面在 iOS 无 `navigator.bluetooth` 时给出 Bluefy / WebBLE 安装与 HTTPS 访问引导，并保留离线协议自检。连接需在 Bluefy / WebBLE 中通过 HTTPS 地址打开本页。
 - 验证情况：内联脚本 `node --check` 通过；协议自检 31/31；DOM id 无重复且静态引用完整；无头 Chrome 模拟 iPhone UA + 390×844 视口：无蓝牙时显示 Bluefy/WebBLE 引导且连接按钮禁用、页面无横向溢出、连接按钮高度 ≥44px；mock Web Bluetooth（Bluefy 等价路径）下连接、使能、0x86/0x85、三电机快捷卡片可用且 +1° 步进帧字节对拍通过。尚未在真实 iPhone 的 Bluefy/WebBLE 中连接实机验证。
 
+## 2026-12-25 网页调试台实机联调（foc_debug Web Serial COM3 + ble_debug Web Bluetooth）
+
+- 环境：Chrome 159 独立配置 + 本地静态服务器，真实 Web Serial/Web Bluetooth 连接 OD-PTZ（COM3 / BLE），固件为本次已烧录版本（commit c7d77f2 + 本地有刷提交，含 M3 有载 16 RPM 基准、绝对零参考与 `enc_inv=1` 默认极性）。
+- `tools/foc_debug.html` 实机验证（Web Serial 选择 COM3）：页面 1.1.0 自动同步 `TELEM 50`/`VER`/`STATS`/`PTZ GET`/`M1/M2/M3 GET` 正常；M3 快捷位置 +0.1 rad 到位 0.1036 rad 并保持心跳；同模式快捷位置 0 仅发 `M3 TARGET 0` 回到 -0.0014 rad；FWD/REV 30% 分别测得 dir +1/-1、duty 30%、位置 ±0.045 rad 后停止；PTZ `0 0.03` 到位 holding（tilt 0.0280 rad）后 STOP 回 idle；断开串口后页面回未连接。
+- 发现并修复页面问题：`handleLine()` 每帧 `TELE id=3` 在未运行时都回填 M3 模式下拉框，50 Hz 遥测会覆盖用户选择的 VELOCITY，导致完整控制卡实际发出 `M3 MODE POSITION 2`；已改为仅在设备模式实际变化时回填（`isModeChanged`），实机复测选择 VELOCITY 输入 -2 正确发送 `M3 MODE VELOCITY -2`，ENABLE 后 duty=12.12%（2/16×97）、dir=-1、vel=-0.172 rad/s。
+- 同步页面/文档：M3 控制卡新增「位置归零 ZERO」按钮（空闲 OK、运行中 `ERR zero rejected (idle required)` 已实机验证）；更新 M3 零参考提示文案与 `doc/FOC_DEBUG_GUIDE.md`（M3 命令补充 `M3 ZERO`，移除“每次 MODE/使能重建零参考”旧描述）。
+- `tools/ble_debug.html` 实机验证（Web Bluetooth 名称过滤连接 OD-PTZ）：NUS 订阅成功，0x9A 使能后 0x85 反馈约 67~72 Hz、`0x11` 静止就绪；三电机快捷卡 axis1(M3) +1° 目标 100 cdeg 实测 80 cdeg、回零目标 0 实测 16 cdeg、-1° 目标 -84 cdeg 实测 -72 cdeg（均在 0.005 rad 死区内），全部停止后目标钉在当前实测；轴2静止判据与三轴反馈解析正常。
+- 风险记录：修复前验证时 `M3 MODE POSITION 2` + ENABLE 曾使 M3 在 97% 占空比下运行约 350 ms 至 0.83 rad（约 47°）后被 STOP 停止；修复模式选择覆盖后不再出现，后续网页操作均限制在小角度/短脉冲。
+- 状态：页面与文档改动已复测通过，已提交为 fix(debug-web) 提交。
+
 ## 2026-12-25 两份网页调试适配三电机并新增三电机快捷调试（Comet change: web-debug-three-motor-quick）
 
 - `tools/foc_debug.html`（PAGE_VERSION 1.1.0）：角色修正为 M1 水平 pan、M2 横滚 roll、M3 俯仰 tilt；PTZ tilt 改用 M3 遥测与 `取当前角度`；新增 M3 数值遥测（`TELE id=3` 与 `OK M3 PARAMS`）与完整控制卡（MODE/TARGET/FWD/REV/ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT/CAL/ENC/ENCINV/GET）；新增独立「三电机快捷调试」区域（M1/M2 速度±10/0 与位置 0°/90°/180°、M3 位置 0/±0.1 rad、速度±10/0、正转/反转 30%、停止；未使能先 MODE、就绪后补 ENABLE，运行中同模式仅 TARGET）；连接后自动发 `M3 GET`；自动心跳与 `STOP ALL` 覆盖 M3；保留 M1/M2 原有控制与双轴曲线，M3 不加入曲线。
@@ -24,6 +34,26 @@
 - 新增 `docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`：按当前 `main` 固件源码汇总 OD-PTZ 设备 GPIO 总表（M1/M2 FOC 三相 PWM、EN、AS5600 I2C；M3 有刷双 PWM、EN、CURR ADC、180B 编码器；USB Serial/JTAG）、电机与编码器硬件参数、USB 文本控制台命令、BLE NUS 协议入口、轴映射与安全包络、任务节拍及保护/默认状态。
 - 依据：`main/foc_config.c/.h`、`main/brushed/*`、`main/drivers/*`、`main/debug/serial_console.c`、`main/ble/stand_ble.c`、`main/stand/stand_motion.c`、`sdkconfig`。
 - 说明：仓库 `AGENTS.md` 中 OD2 新板（JCB35N/M0603B223/GN1650/TOF）约束在当前 `main` 固件无对应实现，未纳入该文档引脚表。仅文档变更，未改代码。
+
+## 2026-12-25 有刷电机 M3 按有载 16 RPM 标定速度基准并修复绝对位置零参考（COM3 编译烧录并实机验证）
+
+- 需求背景：有刷电机尚未实机联调；已知空载最大 21 RPM、有载最大 16 RPM，按有载 16 RPM 对应 97% 满占空比标定，使 VELOCITY/POSITION 与 PTZ/BLE tilt 在负载下能可靠起转。
+- `main/brushed/brushed_motor.h`：新增 `BRUSHED_MAX_SPEED_RPM=16`、`BRUSHED_LOADED_FULL_SPEED_RAD_S=1.6755`、`BRUSHED_NO_LOAD_MAX_SPEED_RAD_S=2.1991`、`BRUSHED_DUTY_LIMIT_PCT=97`；移除空载基准 `BRUSHED_FULL_SPEED_RAD_S`；新增 `brushed_motor_zero_position()` 声明。
+- `main/brushed/brushed_motor.c`：VELOCITY 目标入口钳制 ±16 RPM，占空比按 `|rpm|/16×97%` 折算；POSITION 误差按 `Kp=8 /s` 换算目标速度（限幅 16 RPM）再折算占空比，死区外最小启动占空比 25%；新增 `prv_clamp_velocity_target()` 与 `brushed_motor_zero_position()`（仅空闲态允许）；`MODE`/使能/占空比命令不再清零编码器，保留上电后的绝对位置；修复 `brushed_motor_set_duty()` 方向 0 误映射为正转；新增初始化基准与模式配置日志。
+- `main/brushed/brushed_encoder.c/.h`：COM3 实测当前接线 `M3 FWD` 使原始正交计数减小，编码器初始化默认 `inverted=true`（`enc_inv=1`），使 FWD 对应位置/速度正向并保证位置环负反馈稳定；`M3 ENCINV` 仍可运行时切换（不持久化）。
+- `main/debug/serial_console.c`：新增 `M3 ZERO`（空闲态显式清零编码器零参考），HELP 与文件头注释同步。
+- `main/ptz/ptz_motion.c`：tilt 轴时长估算与注释改用有载 16 RPM 基准。
+- `main/stand/stand_motion.c/.h`：仅同步有刷轴为编码器位置闭环的描述注释。
+- `docs/PTZ_STAND_BLE_2AXIS.md`：同步 16/21 RPM 基准、位置环参数、编码器默认极性/零位语义、`M3 ZERO` 与标定步骤。
+- 资源影响：无新增任务、队列或动态内存分配，RAM 基本不变。
+- 验证情况：ESP-IDF v6.0.3 编译成功（`build/od_ptz.bin` 0x8c870 = 575,600 字节，应用分区剩余 85%），`idf.py -p COM3 flash` 写入并哈希校验通过。COM3 实机验证：
+  - 启动日志：`brushed motor ready, pwm=8000Hz encoder=1(4488 counts/rev)`、`speed baseline=16.0RPM at 97% duty (no_load=21.0RPM), pos_kp=8.0/s min_duty=25%`、axis1 零位 0.0000 rad；`M3 CAL` 日志校准 `curr offset=0.170~0.181V`，`M3 GET` 显示 `enc_ok=1 enc_inv=1`。
+  - 方向与极性：`M3 FWD 30` 0.2 s 遥测 9 帧 duty=30.00%、dir=1、cnt 0→+81、pos→+0.1134 rad、vel 约 +0.565 rad/s；`M3 REV 30` cnt→-79、pos→-0.1106 rad、vel 约 -0.581 rad/s。`M3 ZERO` 仅空闲态成功清零，运行中返回 `ERR zero rejected (idle required), code=259`。
+  - 速度模式：`M3 MODE VELOCITY 8` + ENABLE + 100 ms 心跳 0.5 s，duty=48.50%（8/16×97）、实测 vel 0.651~1.003 rad/s（约 9.1 RPM 末值，当前负载/开环折算范围合理）；`M3 MODE VELOCITY 25/-25` 日志告警并 `tgt=16.0000/-16.0000` 钳制生效（未使能）。
+  - 位置模式：`M3 MODE POSITION 0.05` + ENABLE，duty 0~25%、pos 收敛 0.0518 rad（死区 0.005 rad 内，过程最大 0.0560）；运行中切 `M3 MODE POSITION 0.02` 后 pos 从 0.0518 回到 0.0182 rad（绝对目标，验证不再随 MODE 清零零参考），`M3 STOP` 后 pos 保持、再 `M3 ZERO` 清零。
+  - PTZ 协调：`PTZ MOVE 0 0.03`（pan 当前为 0）返回 `dur=0.018`，tilt 到位 `pos=0.0294`、`PTZ state=holding`，`PTZ GET` 误差 `etilt=-0.0006`，`PTZ STOP` 后两轴 idle。
+  - 保护与资源：位置运动后不再心跳等待 2 s，`M3 GET` 显示 `state=0 stop=heartbeat timeout`；两次 `STATS` 为 `foc_hwm=2528 console_hwm=1932~2140 heap=8610139 heap_min=8573772`。
+  - 遗留观察：`M3 CAL` 应答在控制任务消费请求前读取遥测，立即返回 `offset=0.000V`，后续日志与 `M3 GET` 显示真实值（0.170~0.181V），为既有异步应答竞争，未改动；BLE 实机联调本轮未执行。
 
 ## 2026-12-25 修复串口日志换行错乱与 NimBLE Notify INFO 刷屏（已编译烧录并串口验证）
 

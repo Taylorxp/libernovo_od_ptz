@@ -559,7 +559,7 @@
       <label>目标 <input id="m3TargetInput" type="number" step="0.01" value="0"></label>
       <button id="m3BtnApplyMode" class="primary-tilt">设置模式与目标</button>
       <button id="m3BtnApplyTarget">仅更新目标</button>
-      <span class="hint" id="m3ModeNote">M3 每次 MODE/使能会重建编码器零参考</span>
+      <span class="hint" id="m3ModeNote">M3 编码器仅上电或空闲 ZERO 清零，MODE/使能保持绝对零参考</span>
     </div>
     <div class="field-row">
       <label>占空比 (%) <input id="m3DutyInput" type="number" step="1" min="0" max="100" value="30"></label>
@@ -574,6 +574,7 @@
       <button id="m3BtnBrake">刹车 BRAKE</button>
       <button id="m3BtnHeartbeat">心跳 HEARTBEAT</button>
       <button id="m3BtnCal">电流校零 CAL</button>
+      <button id="m3BtnZero">位置归零 ZERO</button>
       <button id="m3BtnEnc">读取编码器 ENC</button>
       <button id="m3BtnEncinv">翻转极性 ENCINV</button>
       <button id="m3BtnGet">读取参数 GET</button>
@@ -902,7 +903,7 @@
     dutyInput: $('m3DutyInput'), btnFwd: $('m3BtnFwd'), btnRev: $('m3BtnRev'),
     btnEnable: $('m3BtnEnable'), btnDisable: $('m3BtnDisable'), btnStop: $('m3BtnStop'),
     btnBrake: $('m3BtnBrake'), btnHeartbeat: $('m3BtnHeartbeat'), btnCal: $('m3BtnCal'),
-    btnEnc: $('m3BtnEnc'), btnEncinv: $('m3BtnEncinv'), btnGet: $('m3BtnGet'),
+    btnZero: $('m3BtnZero'), btnEnc: $('m3BtnEnc'), btnEncinv: $('m3BtnEncinv'), btnGet: $('m3BtnGet'),
     modeNote: $('m3ModeNote'),
   };
 
@@ -1212,14 +1213,14 @@
     const m3 = state.m3;
     [m3Ui.modeSelect, m3Ui.targetInput, m3Ui.dutyInput, m3Ui.btnApplyMode, m3Ui.btnApplyTarget,
       m3Ui.btnFwd, m3Ui.btnRev, m3Ui.btnDisable, m3Ui.btnStop, m3Ui.btnBrake, m3Ui.btnHeartbeat,
-      m3Ui.btnCal, m3Ui.btnEnc, m3Ui.btnEncinv, m3Ui.btnGet].forEach((el) => {
+      m3Ui.btnCal, m3Ui.btnZero, m3Ui.btnEnc, m3Ui.btnEncinv, m3Ui.btnGet].forEach((el) => {
       if (el) { el.disabled = !connected || m3.pending; }
     });
     if (m3Ui.btnEnable) {
       m3Ui.btnEnable.disabled = !connected || m3.pending || !isM3Ready() || isM3Running();
     }
     m3Ui.modeNote.textContent = isM3Running()
-      ? `运行中（${M3_MODE_TEXT[m3.mode] || m3.mode}）` : 'M3 每次 MODE/使能会重建编码器零参考';
+      ? `运行中（${M3_MODE_TEXT[m3.mode] || m3.mode}）` : 'M3 编码器仅上电或空闲 ZERO 清零，MODE/使能保持绝对零参考';
     /* 三电机快捷调试按钮：未连接禁用；M3 待确认期间禁用 M3 快捷按钮。 */
     quickUi.focPresetButtons.forEach((btn) => { btn.disabled = !connected; });
     quickUi.focStopButtons.forEach((btn) => { btn.disabled = !connected; });
@@ -1789,6 +1790,8 @@
       const m3Sample = parseM3Telemetry(line);
       if (m3Sample) {
         const m3 = state.m3;
+        /* 仅在设备模式实际变化时回填下拉框，避免 50 Hz 遥测覆盖用户正在选择的模式。 */
+        const isModeChanged = !m3.lastSample || (m3.lastSample.mode !== m3Sample.mode);
         m3.lastTelemetryAt = Date.now();
         m3.lastSample = m3Sample;
         m3.state = m3Sample.state;
@@ -1797,7 +1800,7 @@
         m3.driverOk = m3Sample.drv === 1;
         m3.encoderOk = m3Sample.enc === 1;
         m3.encoderInverted = m3Sample.inv === 1;
-        if (!isM3Running()) {
+        if (!isM3Running() && isModeChanged) {
           m3Ui.modeSelect.value = m3Sample.mode === 'v' ? 'VELOCITY' : 'POSITION';
         }
         if (m3.pending && ((m3.pendingDesired && m3.enabled) || (!m3.pendingDesired && !m3.enabled))) {
@@ -3454,6 +3457,14 @@
       sendM3Command('CAL', {
         kind: 'M3_CAL',
         onErr: (line) => setNotice(`M3 CAL 被拒绝：${line}`, 'fault'),
+      });
+    });
+    m3Ui.btnZero.addEventListener('click', () => {
+      /* 空闲态显式清零编码器零参考，运行中固件返回 ERR。 */
+      sendM3Command('ZERO', {
+        kind: 'M3_ZERO',
+        onOk: (line) => setNotice(line, 'ok'),
+        onErr: (line) => setNotice(`M3 ZERO 被拒绝：${line}`, 'fault'),
       });
     });
     m3Ui.btnEnc.addEventListener('click', () => {

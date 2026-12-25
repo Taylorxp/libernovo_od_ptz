@@ -1,5 +1,24 @@
 # 坑点记录
 
+## 2026-12-25 foc_debug 网页 M3 模式下拉被 50 Hz 遥测覆盖导致发错 MODE（已修复并 COM3 实机复测）
+
+- 现象：在 M3 完整控制卡把模式下拉选为 VELOCITY 并填目标 -2/2，点击「设置模式与目标」后实际发出 `M3 MODE POSITION 2`；ENABLE 后 M3 以 97% 占空比冲向 2 rad 位置目标（实测 350 ms 到 0.83 rad），存在机械超程风险。
+- 原因：`tools/foc_debug.html` 的 `handleLine()` 处理 `TELE id=3` 时，只要 M3 未运行就无条件执行 `m3Ui.modeSelect.value = mode === 'v' ? 'VELOCITY' : 'POSITION'`；固件 50 Hz 遥测持续把用户刚选择的 VELOCITY 覆盖回设备当前 POSITION。
+- 解决过程：仅在设备遥测模式实际变化时回填下拉框（`isModeChanged`），保持用户选择；同步更新 M3 零参考提示文案、新增 `位置归零 ZERO` 按钮，并更新 `doc/FOC_DEBUG_GUIDE.md`（补充 `M3 ZERO`、修正旧零参考描述）。
+- 证据：`tools/foc_debug.html` 的 `handleLine()`、`m3Ui.btnZero` 事件；COM3 实机复测 `M3 MODE VELOCITY -2` 正确发送、duty=12.12%、dir=-1、vel=-0.172 rad/s，`M3 ZERO` 空闲 OK/运行中拒绝。
+- 当前状态：已修复并实机复测通过。
+- 遗留风险：M3 串口直接模式无软件角度包络保护，网页测试速度/大位置目标时必须限制时长并随时 STOP；修复前那次 `POSITION 2` 实际运动到 0.83 rad 未确认机械限位余量。
+
+## 2026-12-25 有刷电机位置零参考随 MODE/使能自动清零导致绝对目标漂移（已修复并 COM3 实机验证）
+
+- 现象/风险：`brushed_motor` 在每次 `MODE`、使能或直接占空比命令时调用 `prv_reset_position_locked()` 清零编码器累计计数，而 `ptz_motion` 与 `stand_motion` 按上电后的绝对角度下发目标；连续 `PTZ MOVE` 或重新使能时，旧位置被当成 0，目标误差按新零点计算，造成行程累加/漂移，`ptz_motion_tick` 到位判定与 `stand` 零位换算也会偏。
+- 原因：增量编码器无绝对零点，但清零时机不应绑定到每次命令；位置/目标语义被设计成“每次执行重新建零”，与上层绝对位置语义冲突。
+- 解决过程：移除 `MODE`/使能/占空比路径的自动清零；编码器仅在初始化与新增 `brushed_motor_zero_position()`（串口 `M3 ZERO`，仅空闲态允许）时清零；`position_rad` 与位置目标均为上电后的绝对角度。同步修正 `brushed_motor_set_duty()` 方向 0 误映射为正转的问题。
+- 实机新发现并修复：COM3 实测 `M3 FWD` 使原始正交计数减小，若按默认 `inverted=false` 则位置环正反馈无法收敛；将 `brushed_encoder_init()` 默认极性改为 `true`（`enc_inv=1`），`M3 FWD` 对应位置/速度正向，`M3 ENCINV` 仍可切换。
+- 证据：`main/brushed/brushed_motor.c` 的 `prv_control_task()`、`brushed_motor_zero_position()`；`main/brushed/brushed_encoder.c` 的 `brushed_encoder_init()`；`main/ptz/ptz_motion.c` 的 `ptz_motion_move_to()`；`main/stand/stand_motion.c` 的 `prv_axis_snapshot()`/`prv_capture_zero()`。COM3 实测：位置 0.05→0.0518 rad、0.02 绝对目标→0.0182 rad（从 0.0518 回退）、PTZ tilt 0.03→0.0294 rad 保持，详见 `State/current.md`。
+- 当前状态：代码、编译、烧录与 COM3 实机验证均完成。
+- 遗留风险：上电后若手转电机再连接 BLE，stand 捕获的协议零点为当时位置（符合预期）；执行 `M3 ZERO` 会同时改变 stand/PTZ 的绝对位置基准，需在空闲且未进行协调运动时使用；`M3 ENCINV` 会翻转测量极性，误操作会使位置环变为正反馈，需保持与 FWD 方向一致。
+
 ## 2026-12-25 日志钩子绕过 VFS 导致 LF 无 CR 换行错乱，NimBLE INFO 级日志刷屏
 
 - 现象：串口日志从第二行起逐行右移缩进（阶梯状），内容本身完整；BLE 连接后约 66 Hz 输出 NimBLE `GATT procedure initiated: notify`。

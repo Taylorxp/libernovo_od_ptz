@@ -9,8 +9,8 @@
  * 减速比 1:374，四倍频后输出轴分辨率 4488 counts/转。集电极开漏输出，
  * 引脚启用内部上拉，供电 3.3V。
  *
- * 增量编码器无绝对零点：零位 = 上电时刻姿态；上层在每次进入执行时调用
- * brushed_encoder_reset() 重建零参考（与基线航位推算语义一致）。
+ * 增量编码器无绝对零点：零位 = 上电时刻姿态；MODE/使能/占空比命令不再
+ * 清零计数，仅在初始化或显式归零时调用 brushed_encoder_reset() 重建零参考。
  */
 
 #include <stdbool.h>
@@ -24,7 +24,7 @@ extern "C" {
 
 /** 编码器引脚（用户 2026-12-25 确认：gpio20 与 USB-JTAG 控制台冲突弃用）。 */
 enum {
-    BRUSHED_ENCODER_A_GPIO = 1, /*!< ENC_A，默认超前为正方向。 */
+    BRUSHED_ENCODER_A_GPIO = 1, /*!< ENC_A（实机默认翻转极性，使 FWD 计数增加）。 */
     BRUSHED_ENCODER_B_GPIO = 2, /*!< ENC_B。 */
 };
 
@@ -51,7 +51,7 @@ int32_t brushed_encoder_get_count(void);
 /** 清零累计计数，重建零参考。 */
 void brushed_encoder_reset(void);
 
-/** 设置极性翻转（运行时生效、不持久化，上电恢复默认 ENC_A 超前为正）。 */
+/** 设置极性翻转（运行时生效、不持久化，上电恢复实机标定默认 inv=1）。 */
 void brushed_encoder_set_inverted(bool invert);
 
 /** 读取当前极性翻转状态。 */

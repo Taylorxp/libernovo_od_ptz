@@ -3,9 +3,9 @@
  * @brief 有刷电机 3 控制层实现：编码器实测反馈、位置闭环、堵转/过流保护与心跳超时。
  *
  * 100 Hz 控制任务独占驱动输出；参数、命令与遥测由互斥锁保护。
- * 编码器累计计数在每次进入执行（使能或直接占空比命令）时清零重建零
- * 参考，上层（stand/PTZ）在使能后捕获零点，语义与 FOC 对齐零点一致。
- * 位置与速度遥测来自编码器实测；POSITION 模式以实测位置做 P 控制。
+ * 编码器累计计数仅在初始化时清零，MODE/使能/占空比命令不再重置零参考，
+ * 位置遥测与位置目标均为上电后的绝对位置，PTZ/stand 可直接使用绝对角度。
+ * 位置与速度遥测来自编码器实测；POSITION 模式按误差换算目标速度后折算占空比。
  */
 
 #include "brushed_motor.h"
@@ -56,8 +56,10 @@ enum {
 #define BRUSHED_VELOCITY_LPF_ALPHA 0.3f
 
 #define BRUSHED_DEFAULT_CURRENT_LIMIT_A 8.0f
-/* 位置执行器：占空比 = K_p * |误差|，限幅 97%。 */
-#define BRUSHED_POSITION_KP_PCT_PER_RAD 200.0f
+/* 位置环：误差按比例换算目标速度（1/s），速度限幅到有载满速后再折算占空比；
+ * 死区外叠加最小启动占空比，克服有载静摩擦（实机可按启停表现微调）。 */
+#define BRUSHED_POSITION_KP_PER_S 8.0f
+#define BRUSHED_POSITION_MIN_DUTY_PCT 25.0f
 #define BRUSHED_CURRENT_LPF_ALPHA 0.3f
 /* 故障清除的电流回滞：低于阈值的 80% 才允许恢复。 */
 #define BRUSHED_FAULT_CLEAR_RATIO 0.8f
@@ -183,18 +185,26 @@ static void prv_apply_output_locked(float dt_s) {
             duty = fabsf(duty);
             break;
         case BRUSHED_MODE_VELOCITY: {
-            /* 速度开环：按满速规格（21RPM）折算占空比，编码器反馈遥测实际速度。 */
-            const double speed_rad_s = s_brushed.target * (double)FOC_RPM_TO_RAD_S;
-            direction = (speed_rad_s > 0.0) ? 1 : ((speed_rad_s < 0.0) ? -1 : 0);
-            const double frac = fabs(speed_rad_s) / (double)BRUSHED_FULL_SPEED_RAD_S;
-            duty = (float)(frac * 100.0);
+            /* 速度开环：按有载满速 16RPM 对应 97% 占空比折算，目标已在入口钳制到 ±16RPM。 */
+            direction = (s_brushed.target > 0.0) ? 1 : ((s_brushed.target < 0.0) ? -1 : 0);
+            const double frac = fabs(s_brushed.target) / (double)BRUSHED_MAX_SPEED_RPM;
+            duty = (float)(frac * (double)BRUSHED_DUTY_LIMIT_PCT);
             break;
         }
         case BRUSHED_MODE_POSITION: {
+            /* 位置环：误差换算目标速度（限幅到有载满速）再折算占空比，死区外保持最小启动占空比。 */
             const double error_rad = s_brushed.target - s_brushed.position_rad;
             if (fabs(error_rad) > (double)BRUSHED_POSITION_DEADBAND_RAD) {
                 direction = (error_rad > 0.0) ? 1 : -1;
-                duty = (float)fabs(error_rad) * BRUSHED_POSITION_KP_PCT_PER_RAD;
+                double speed_rad_s = fabs(error_rad) * (double)BRUSHED_POSITION_KP_PER_S;
+                if (speed_rad_s > (double)BRUSHED_LOADED_FULL_SPEED_RAD_S) {
+                    speed_rad_s = (double)BRUSHED_LOADED_FULL_SPEED_RAD_S;
+                }
+                duty = (float)((speed_rad_s / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S) *
+                               (double)BRUSHED_DUTY_LIMIT_PCT);
+                if (duty < BRUSHED_POSITION_MIN_DUTY_PCT) {
+                    duty = BRUSHED_POSITION_MIN_DUTY_PCT;
+                }
             }
             break;
         }
@@ -202,12 +212,12 @@ static void prv_apply_output_locked(float dt_s) {
             break;
     }
 
-    /* 驱动层对 0~97% 再做一次硬限幅，此处先归一化。 */
+    /* 非法值归零，并按 97% 满占空比硬上限先收敛一次。 */
     if (!isfinite(duty) || (duty < 0.0f)) {
         duty = 0.0f;
     }
-    if (duty > 97.0f) {
-        duty = 97.0f;
+    if (duty > BRUSHED_DUTY_LIMIT_PCT) {
+        duty = BRUSHED_DUTY_LIMIT_PCT;
     }
     s_brushed.duty_pct = duty;
     s_brushed.direction = direction;
@@ -222,17 +232,6 @@ static void prv_apply_output_locked(float dt_s) {
     }
 
     (void)dt_s; /* 位置/速度由编码器采样提供，本函数不再推算。 */
-}
-
-/* 重建位置零参考：清零编码器累计计数并复位速度与堵转窗口（调用方持锁）。 */
-static void prv_reset_position_locked(void) {
-    if (s_brushed.encoder_ok) {
-        brushed_encoder_reset();
-    }
-    s_brushed.position_rad = 0.0;
-    s_brushed.velocity_rad_s = 0.0f;
-    s_brushed.position_valid = false;
-    s_brushed.stall_since_us = 0;
 }
 
 /* 控制任务主体：消费命令、执行输出、采样电流/编码器并做保护判断。 */
@@ -301,13 +300,15 @@ static void prv_control_task(void* argument) {
             if (s_brushed.request_duty) {
                 s_brushed.request_duty = false;
                 s_brushed.mode = BRUSHED_MODE_DUTY;
-                s_brushed.target =
-                    (double)s_brushed.request_duty_pct * ((s_brushed.request_duty_dir >= 0) ? 1.0 : -1.0);
+                /* 方向语义与驱动注释一致：仅 +1/-1 输出，0 视为停止。 */
+                const double sign = (s_brushed.request_duty_dir > 0)
+                                        ? 1.0
+                                        : ((s_brushed.request_duty_dir < 0) ? -1.0 : 0.0);
+                s_brushed.target = (double)s_brushed.request_duty_pct * sign;
                 s_brushed.state = BRUSHED_STATE_RUNNING;
                 s_brushed.output_enabled = true;
                 s_brushed.last_heartbeat_us = now_us;
-                /* 编码器零参考在每次进入执行时重建（spec 3.4）。 */
-                prv_reset_position_locked();
+                /* 零参考保持上电累计值，直接占空比命令不再清零编码器。 */
                 prv_set_reason("duty");
             }
             if (s_brushed.request_mode) {
@@ -316,9 +317,10 @@ static void prv_control_task(void* argument) {
                     s_brushed.mode = s_brushed.request_mode_value;
                     s_brushed.target = s_brushed.request_mode_target;
                     s_brushed.last_heartbeat_us = now_us;
-                    /* 每次下发 MODE 进入执行时重建编码器零参考（spec 3.4）。 */
-                    prv_reset_position_locked();
+                    /* 零参考保持上电累计值，绝对位置目标跨 MODE/使能有效。 */
                     prv_set_reason("mode configured");
+                    APP_LOGI(TAG, "mode configured, mode=%d target=%.4f", (int)s_brushed.mode,
+                             s_brushed.target);
                 }
             }
             if (s_brushed.request_target) {
@@ -339,8 +341,7 @@ static void prv_control_task(void* argument) {
                         s_brushed.state = BRUSHED_STATE_RUNNING;
                         s_brushed.output_enabled = true;
                         s_brushed.last_heartbeat_us = now_us;
-                        /* 编码器零参考在每次使能时重建（spec 3.4）。 */
-                        prv_reset_position_locked();
+                        /* 使能不再清零编码器，保留上电以来的绝对位置。 */
                         prv_set_reason("running");
                     }
                 } else {
@@ -351,8 +352,7 @@ static void prv_control_task(void* argument) {
             }
 
             /* 4) 编码器实测：累计计数 → 实测位置与差分低通速度。
-             * 采样放在命令消费之后，零参考重建（MODE/使能/占空比）立即生效，
-             * position_valid=false 避免清零瞬间产生速度尖峰。 */
+             * 计数仅初始化/显式归零时清零，position_valid 避免首拍差分尖峰。 */
             if (s_brushed.encoder_ok) {
                 const int32_t count = brushed_encoder_get_count();
                 s_brushed.encoder_count = count;
@@ -450,6 +450,11 @@ esp_err_t brushed_motor_init(void) {
              BRUSHED_ENCODER_COUNTS_PER_REV, (double)s_brushed.current_limit_a,
              BRUSHED_OVERCURRENT_WINDOW_MS, (double)BRUSHED_STALL_DUTY_PCT,
              BRUSHED_STALL_WINDOW_MS);
+    /* 打印有载/空载速度基准与位置环参数，便于实机核对占空比标定。 */
+    APP_LOGI(TAG, "speed baseline=%.1fRPM at %.0f%% duty (no_load=%.1fRPM), pos_kp=%.1f/s min_duty=%.0f%%",
+             (double)BRUSHED_MAX_SPEED_RPM, (double)BRUSHED_DUTY_LIMIT_PCT,
+             (double)(BRUSHED_NO_LOAD_MAX_SPEED_RAD_S / FOC_RPM_TO_RAD_S),
+             (double)BRUSHED_POSITION_KP_PER_S, (double)BRUSHED_POSITION_MIN_DUTY_PCT);
     return ESP_OK;
 }
 
@@ -465,9 +470,28 @@ bool brushed_motor_is_ready(void) {
     return ready;
 }
 
+/* 将速度模式目标限幅到有载满速 ±16 RPM，避免命令超过有载可达转速。 */
+static double prv_clamp_velocity_target(double target) {
+    if (target > (double)BRUSHED_MAX_SPEED_RPM) {
+        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target,
+                 (double)BRUSHED_MAX_SPEED_RPM);
+        return (double)BRUSHED_MAX_SPEED_RPM;
+    }
+    if (target < -(double)BRUSHED_MAX_SPEED_RPM) {
+        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target,
+                 -(double)BRUSHED_MAX_SPEED_RPM);
+        return -(double)BRUSHED_MAX_SPEED_RPM;
+    }
+    return target;
+}
+
 esp_err_t brushed_motor_set_mode(brushed_mode_t mode, double target) {
     if (!s_brushed.initialized || !isfinite(target)) {
         return ESP_ERR_INVALID_ARG;
+    }
+    /* 速度模式入口统一限幅到有载满速 ±16 RPM，位置模式目标保持绝对角度。 */
+    if (mode == BRUSHED_MODE_VELOCITY) {
+        target = prv_clamp_velocity_target(target);
     }
     if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
@@ -488,6 +512,10 @@ esp_err_t brushed_motor_set_target(double target) {
     }
     const bool running = (s_brushed.state == BRUSHED_STATE_RUNNING);
     if (running) {
+        /* 运行中速度目标同样限幅到 ±16 RPM，位置目标保持绝对角度。 */
+        if (s_brushed.mode == BRUSHED_MODE_VELOCITY) {
+            target = prv_clamp_velocity_target(target);
+        }
         s_brushed.request_target = true;
         s_brushed.request_target_value = target;
     }
@@ -503,13 +531,14 @@ esp_err_t brushed_motor_set_duty(int8_t direction, float duty_pct) {
         return ESP_ERR_INVALID_STATE;
     }
     s_brushed.request_duty = true;
-    s_brushed.request_duty_dir = (direction >= 0) ? 1 : -1;
+    /* 与接口说明一致：+1 正转、-1 反转，0 表示停止输出。 */
+    s_brushed.request_duty_dir = (direction > 0) ? 1 : ((direction < 0) ? -1 : 0);
     float clamped = duty_pct;
     if (clamped < 0.0f) {
         clamped = 0.0f;
     }
-    if (clamped > 97.0f) {
-        clamped = 97.0f;
+    if (clamped > BRUSHED_DUTY_LIMIT_PCT) {
+        clamped = BRUSHED_DUTY_LIMIT_PCT;
     }
     s_brushed.request_duty_pct = clamped;
     xSemaphoreGive(s_brushed.lock);
@@ -578,6 +607,33 @@ esp_err_t brushed_motor_calibrate_current(void) {
     }
     xSemaphoreGive(s_brushed.lock);
     return idle ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t brushed_motor_zero_position(void) {
+    if (!s_brushed.initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* 运行中清零会造成位置目标跳变，仅允许空闲态显式重建零参考。 */
+    if (s_brushed.state != BRUSHED_STATE_IDLE) {
+        xSemaphoreGive(s_brushed.lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (s_brushed.encoder_ok) {
+        brushed_encoder_reset();
+    }
+    s_brushed.position_rad = 0.0;
+    s_brushed.velocity_rad_s = 0.0f;
+    s_brushed.encoder_count = 0;
+    s_brushed.stall_ref_count = 0;
+    s_brushed.stall_since_us = 0;
+    s_brushed.position_valid = false;
+    prv_publish_telemetry();
+    xSemaphoreGive(s_brushed.lock);
+    APP_LOGI(TAG, "position zero reference reset");
+    return ESP_OK;
 }
 
 void brushed_motor_get_telemetry(brushed_telemetry_t* telemetry) {
