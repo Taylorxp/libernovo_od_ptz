@@ -8,6 +8,17 @@
 - 未修改 `main/` 固件、串口/BLE 协议与文档协议定义。
 - 验证情况：`node --check` 两个 HTML 内联脚本全部通过；`ble_debug.html` 协议核心 Node `runSelfTest()` 31/31 通过；无头 Chrome（CDP + mock Web Serial / Web Bluetooth）端到端验证通过：foc 页连接自动发含 M3 GET、M3 遥测/PTZ tilt 刷新、M3 完整控制命令、M1/M3 快捷 MODE→ENABLE 与运行中 TARGET、占空比 FWD、STOP、STOP ALL 三电机、M3 自动心跳与断开禁用；BLE 页连接/使能/ready/反馈门控、axis0 步进 seq 48→49 帧字节对拍、axis2 回零 seq 49→50、axis1 包络限幅到 600 cdeg、同目标不发送、全部停止帧 seq 51→52、断开禁用与页面自检 31/31；DOM id 无重复且静态引用 id 均存在；`git diff --check` 通过。未执行烧录与实机联调，待用户连接真实设备验证三电机动作方向、M3 位置/速度预设与 BLE 快捷卡片。
 
+## 2026-12-25 AGENTS.md 硬件约束适配当前 OD-PTZ 硬件
+
+- 将 `AGENTS.md` 的「硬件约束」整段由旧 OD2 新板（JCB35N/M0603B223/GN1650/TOF 等）替换为当前 OD-PTZ 三电机设备约束：ESP32-S3 配置、USB Serial/JTAG（GPIO19/20）、BLE NUS、M1/M2 FOC 与 AS5600 双独立 I2C、M3 YF-80 有刷驱动真值表/编码器/保护、PTZ 与 BLE 轴映射及包络、双 OTA 分区、任务栈与 BLE 缓冲要求，并指向 `docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`。
+- 仅文档变更，未改代码。
+
+## 2026-12-25 整理当前设备控制与引脚分配文档
+
+- 新增 `docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`：按当前 `main` 固件源码汇总 OD-PTZ 设备 GPIO 总表（M1/M2 FOC 三相 PWM、EN、AS5600 I2C；M3 有刷双 PWM、EN、CURR ADC、180B 编码器；USB Serial/JTAG）、电机与编码器硬件参数、USB 文本控制台命令、BLE NUS 协议入口、轴映射与安全包络、任务节拍及保护/默认状态。
+- 依据：`main/foc_config.c/.h`、`main/brushed/*`、`main/drivers/*`、`main/debug/serial_console.c`、`main/ble/stand_ble.c`、`main/stand/stand_motion.c`、`sdkconfig`。
+- 说明：仓库 `AGENTS.md` 中 OD2 新板（JCB35N/M0603B223/GN1650/TOF）约束在当前 `main` 固件无对应实现，未纳入该文档引脚表。仅文档变更，未改代码。
+
 ## 2026-12-25 修复串口日志换行错乱与 NimBLE Notify INFO 刷屏（已编译烧录并串口验证）
 
 - 现象：`ESP_LOG` 日志（含 NimBLE 日志）在串口终端逐行递增缩进，像没有回车换行；BLE 连接后约 66 Hz 持续输出 `I (...) NimBLE: GATT procedure initiated: notify; att_handle=18`。
