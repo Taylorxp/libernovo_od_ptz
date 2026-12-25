@@ -7,7 +7,7 @@
  *        会话看门狗与 0x85 反馈组装。
  *
  * 轴映射（三电机）：axis0/yaw -> M1(FOC pan)，符号取反；axis1/pitch ->
- * M3(YF-80 有刷 tilt，开环+航位推算估计反馈)，直接映射；axis2/roll ->
+ * M3(YF-80 有刷 tilt，180B 编码器实测位置闭环)，直接映射；axis2/roll ->
  * M2(FOC roll)，直接映射。
  * 本层不创建任务：handle_frame 由 BLE 写回调调用，tick 与反馈组装由
  * stand_ble 的周期任务调用，内部用互斥锁保护共享状态。

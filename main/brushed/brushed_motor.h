@@ -27,7 +27,7 @@ extern const brushed_hw_config_t g_brushed_hw_config;
 /** 有刷电机控制模式。 */
 typedef enum {
     BRUSHED_MODE_DUTY = 0,     /*!< 直接方向 + 占空比（FWD/REV 命令）。 */
-    BRUSHED_MODE_VELOCITY = 1, /*!< 速度开环：目标为 RPM，按满速规格折算占空比。 */
+    BRUSHED_MODE_VELOCITY = 1, /*!< 速度开环：目标为 RPM，按有载 16 RPM 满占空比折算。 */
     BRUSHED_MODE_POSITION = 2, /*!< 位置闭环：目标为 rad，编码器实测位置 P 控制。 */
 } brushed_mode_t;
 
@@ -49,7 +49,7 @@ typedef struct {
     bool is_enabled;              /*!< 输出是否使能。 */
     int8_t direction;             /*!< 当前方向：-1 反转、0 停止、+1 正转。 */
     float duty_pct;               /*!< 当前占空比，0~97。 */
-    double position_rad;          /*!< 编码器实测位置，单位 rad（每次进入执行时清零重建零参考）。 */
+    double position_rad;          /*!< 编码器实测位置，单位 rad（仅初始化时清零，跨运动保持绝对位置）。 */
     float velocity_rad_s;         /*!< 编码器实测速度（差分+低通），单位 rad/s。 */
     double target;                /*!< 当前目标：速度模式为 RPM，位置模式为 rad，占空比模式为占空比%。 */
     float current_a;              /*!< CURR 换算电流，单位 A。 */
@@ -136,6 +136,15 @@ void brushed_motor_brake(void);
 esp_err_t brushed_motor_calibrate_current(void);
 
 /**
+ * @brief 显式清零编码器位置零参考（仅空闲态允许）。
+ *
+ * MODE/使能/占空比命令不再自动清零编码器；需要把当前位置重新定义为 0 rad 时调用。
+ *
+ * @return 成功返回 `ESP_OK`，未初始化或非空闲态返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t brushed_motor_zero_position(void);
+
+/**
  * @brief 读取当前遥测快照。
  *
  * @param[out] telemetry 遥测输出地址，非空。
@@ -150,9 +159,16 @@ uint32_t brushed_motor_get_stack_high_water_mark(void);
 /* 位置执行器参数（可按实机调整的编译期常量，见 brushed_motor.c）。 */
 #define BRUSHED_POSITION_DEADBAND_RAD 0.005f
 
-/* 满速规格常量（YF-80 12V 21RPM 输出轴）：VELOCITY 开环占空比折算与
- * PTZ tilt 时长估算基准；编码器反馈后无需实机标定。 */
-#define BRUSHED_FULL_SPEED_RAD_S 2.1991f
+/* 满占空比硬上限，与 brushed_driver 内部限幅保持一致（YF-80 资料 0~97%）。 */
+#define BRUSHED_DUTY_LIMIT_PCT 97.0f
+
+/* 有载速度基准：YF-80 有载最大 16 RPM，97% 满占空比对应此速度，
+ * 用于 VELOCITY 开环占空比折算、POSITION 目标速度折算与 PTZ tilt 时长估算。 */
+#define BRUSHED_MAX_SPEED_RPM 16.0f
+#define BRUSHED_LOADED_FULL_SPEED_RAD_S 1.6755f
+
+/* 空载最大转速 21 RPM 仅作安全上限参考，避免空载时超过规格。 */
+#define BRUSHED_NO_LOAD_MAX_SPEED_RAD_S 2.1991f
 
 #ifdef __cplusplus
 }
