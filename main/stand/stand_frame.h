@@ -32,6 +32,8 @@ enum {
     STAND_CMD_TRAJECTORY = 0xA0,
     STAND_CMD_TRAJECTORY_ACK = 0xA1,
     STAND_CMD_AXIS_DONE = 0xA7,
+    STAND_CMD_MOTION_ERROR = 0xA8, /*!< 拒绝或执行失败，旧客户端不会误解成到位。 */
+    STAND_MOTION_ERROR_LEN = 5,
     STAND_CMD_FEEDBACK = 0x85,
     STAND_TRAJECTORY_MAX_KEYFRAMES = 9,
     STAND_FEEDBACK_PAYLOAD_LEN = 21,
@@ -47,6 +49,13 @@ enum {
     STAND_KEYFRAME_LEN = 8,
     STAND_TRAJECTORY_FRAME_FLAG = 0x01,
     STAND_TRAJECTORY_STOP_FLAG = 0x00,
+    /* 新增直接轴控命令（不改动既有命令字节）。 */
+    STAND_CMD_DIRECT_ANGLE = 0xB0,
+    STAND_CMD_DIRECT_SPEED = 0xB1,
+    STAND_DIRECT_ANGLE_PAYLOAD_LEN = 7,
+    STAND_DIRECT_SPEED_PAYLOAD_LEN = 6,
+    STAND_DIRECT_AXIS_COUNT = 3,
+    STAND_DIRECT_ANGLE_FLAG_RELATIVE = 0x01,
 };
 
 /* 0xA6 租约位掩码：bit1=yaw、bit3=pitch、bit4=roll、bit0=切换标记。 */
@@ -61,7 +70,36 @@ enum {
 enum {
     STAND_STATUS_MOVING = 0x01,
     STAND_STATUS_READY = 0x11,
+    STAND_STATUS_SETTLING = 0x02, /*!< 末帧已下发，仍在检查实测误差。 */
+    STAND_STATUS_INVALID = 0x00,  /*!< 反馈无效或驱动故障。 */
 };
+
+/** 0xA8 错误码。拒绝不启动电机，执行失败终止同一请求的所有轴。 */
+typedef enum {
+    STAND_ERROR_NONE = 0,
+    STAND_ERROR_FORMAT = 1,
+    STAND_ERROR_RANGE = 2,
+    STAND_ERROR_DISABLED = 3,
+    STAND_ERROR_NOT_READY = 4,
+    STAND_ERROR_BUSY = 5,
+    STAND_ERROR_DRIVE = 6,
+    STAND_ERROR_FEEDBACK = 7,
+    STAND_ERROR_TIMEOUT = 8,
+    STAND_ERROR_STOPPED = 9,
+    STAND_ERROR_REPLACED = 10,
+    STAND_ERROR_SESSION = 11,
+    STAND_ERROR_STALL = 12,
+    STAND_ERROR_RX_OVERFLOW = 13, /*!< 接收字节不完整，终止旧运动并撤销使能。 */
+} stand_motion_error_t;
+
+/** 0xA8 关联原请求的拒绝与失败信息。 */
+typedef struct {
+    uint8_t sequence;             /*!< 主机原请求序号。 */
+    uint8_t mask;                 /*!< 原请求轴位集合。 */
+    bool accepted;                /*!< 之前是否已经受理，false 表示直接拒绝。 */
+    stand_motion_error_t reason;  /*!< 失败原因。 */
+    uint8_t cause_mask;           /*!< 触发轴位集合，整组原因时为零。 */
+} stand_motion_failure_t;
 
 /** 单条解码后的帧。 */
 typedef struct {
@@ -87,7 +125,8 @@ typedef struct {
 typedef struct {
     stand_frame_t* frames; /*!< 输出帧数组。 */
     size_t capacity;       /*!< 数组容量。 */
-    size_t count;          /*!< 实际解码条数。 */
+    size_t count;          /*!< 本次返回的帧数。 */
+    size_t consumed;       /*!< 已消费字节数，容量满时调用者继续送入剩余字节。 */
 } stand_decode_output_t;
 
 /** A0 轨迹关键帧：[dtMs, posCdeg, tanInCdps, tanOutCdps]。 */
@@ -97,6 +136,23 @@ typedef struct {
     int16_t tangent_in;    /*!< 入切线，单位 cdps。 */
     int16_t tangent_out;   /*!< 出切线，单位 cdps。 */
 } stand_keyframe_t;
+
+/** 0xB0 直接角度命令解析结果。 */
+typedef struct {
+    uint8_t sequence;     /*!< 请求序号。 */
+    uint8_t axis_id;      /*!< 轴编号 0..2。 */
+    bool relative;        /*!< true 表示相对当前角度增量。 */
+    int16_t value_cdeg;   /*!< 绝对目标或相对增量，单位 cdeg。 */
+    uint16_t duration_ms; /*!< 计划运动时长，单位 ms。 */
+} stand_direct_angle_t;
+
+/** 0xB1 直接速度命令解析结果。 */
+typedef struct {
+    uint8_t sequence;     /*!< 请求序号。 */
+    uint8_t axis_id;      /*!< 轴编号 0..2。 */
+    int16_t rpm;          /*!< 目标速度（有符号，轴当前 RPM 语义）。 */
+    uint16_t duration_ms; /*!< 0=持续运行，>0=定时运行时长。 */
+} stand_direct_speed_t;
 
 /** 0xA6 偏移帧解析结果。 */
 typedef struct {
@@ -134,8 +190,8 @@ typedef struct {
 
 /** 0x85 反馈组包输入。 */
 typedef struct {
-    int16_t measured_cdeg[3];     /*!< 三轴实测位置，roll 由调用方给 0。 */
-    int16_t target_cdeg[3];       /*!< 三轴目标位置，roll 由调用方给 0。 */
+    int16_t measured_cdeg[3];     /*!< 三轴实测位置，按 yaw、pitch、roll 排列。 */
+    int16_t target_cdeg[3];       /*!< 三轴目标位置，按 yaw、pitch、roll 排列。 */
     uint16_t queue_remaining_ms;  /*!< 运动队列剩余毫秒数。 */
     uint8_t status;               /*!< 状态字节（STAND_STATUS_*）。 */
     uint32_t mcu_clock;           /*!< MCU 单调时钟 ticks。 */
@@ -171,8 +227,8 @@ void stand_decoder_reset(stand_decoder_t* decoder);
 /**
  * @brief 送入一段接收字节，完整帧写入输出数组。
  *
- * 坏帧被丢弃并滑动重新同步，不阻塞后续帧；解码条数超过容量时
- * 只保留前 capacity 条，output->count 记录实际条数。
+ * 坏帧滑动重新同步。返回满批时按 consumed 推进，哪怕剩余长度为零也应再取一次，
+ * 以便读完坏帧重同步后已在缓存内的完整帧。
  *
  * @param[in,out] decoder 解码器状态。
  * @param[in] input 待解码字节段。
@@ -209,6 +265,24 @@ bool stand_frame_parse_attention(const stand_frame_t* frame, stand_attention_t* 
 size_t stand_frame_build_attention_echo(uint8_t* out, const stand_attention_t* attention);
 
 /**
+ * @brief 解析 0xB0 直接角度命令 payload（7 字节）。
+ *
+ * @param[in] frame 帧。
+ * @param[out] command 解析结果输出。
+ * @return true 表示长度、轴编号与 flags 合法。
+ */
+bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_angle_t* command);
+
+/**
+ * @brief 解析 0xB1 直接速度命令 payload（6 字节）。
+ *
+ * @param[in] frame 帧。
+ * @param[out] command 解析结果输出。
+ * @return true 表示长度与轴编号合法；速度/时长范围由运控层校验。
+ */
+bool stand_frame_parse_direct_speed(const stand_frame_t* frame, stand_direct_speed_t* command);
+
+/**
  * @brief 解析 0xA6 跟踪偏移帧 payload（7 字节）。
  *
  * @param[in] frame 帧。
@@ -241,6 +315,15 @@ bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_c
                                        stand_trajectory_block_t* block);
 
 /**
+ * @brief 校验整帧轴块、掩码和时间顺序，避免后半帧出错时前半帧已经执行。
+ *
+ * @param[in] frame 已通过 CRC 的轨迹帧。
+ * @param[out] header 帧头，成功后才可使用。
+ * @return 结构合法（含停止帧）返回 true，角度包络由运控层检查。
+ */
+bool stand_frame_validate_trajectory(const stand_frame_t* frame, stand_trajectory_header_t* header);
+
+/**
  * @brief 组包 0xA1 轨迹确认应答。
  *
  * @param[out] out 输出缓冲，至少 7 + 4 字节。
@@ -259,6 +342,15 @@ size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint16_t
  * @return 完整帧字节数。
  */
 size_t stand_frame_build_axis_done(uint8_t* out, uint8_t sequence, uint8_t axis_or_mask);
+
+/**
+ * @brief 编码 0xA8 拒绝与异常终态，保持正常完成帧布局不变。
+ *
+ * @param[out] out 调用方提供的至少 9 字节缓冲。
+ * @param[in] failure 原请求标识、阶段和失败原因。
+ * @return 完整帧字节数，参数无效时为 0。
+ */
+size_t stand_frame_build_motion_error(uint8_t* out, const stand_motion_failure_t* failure);
 
 /**
  * @brief 组包 0x85 电机状态反馈（21 字节 payload）。

@@ -61,42 +61,38 @@ void stand_decoder_receive(stand_decoder_t* decoder, const stand_decode_input_t*
     if (decoder == NULL || input == NULL || output == NULL || output->frames == NULL) {
         return;
     }
+    /* 每次最多交付 capacity 帧，调用方可复用小缓冲，不丢弃同一批中的停止帧。 */
     output->count = 0;
-    for (size_t i = 0; i < input->len; ++i) {
-        /* 缓冲以单帧长度为界，敌对噪声下不增长。 */
-        if (decoder->pending_len >= STAND_FRAME_MAX_SIZE) {
-            prv_slide_to_sync(decoder);
-            if (decoder->pending_len >= STAND_FRAME_MAX_SIZE) {
-                decoder->pending_len = 0;
-            }
-        }
-        decoder->pending[decoder->pending_len++] = input->data[i];
-        for (;;) {
-            prv_slide_to_sync(decoder);
-            if (decoder->pending_len < 3) {
-                break;
-            }
+    output->consumed = 0;
+    if ((input->data == NULL) && (input->len != 0U)) {
+        return;
+    }
+    while (output->count < output->capacity) {
+        prv_slide_to_sync(decoder);
+        if (decoder->pending_len >= 3U) {
             const uint16_t frame_len = (uint16_t)decoder->pending[2] + 4;
-            if (decoder->pending_len < frame_len) {
-                break;
-            }
-            if (stand_frame_crc8(decoder->pending, (size_t)frame_len - 1) == decoder->pending[frame_len - 1]) {
-                if (output->count < output->capacity) {
+            if (decoder->pending_len >= frame_len) {
+                uint16_t removed = 1U;
+                if (stand_frame_crc8(decoder->pending, frame_len - 1U) == decoder->pending[frame_len - 1U]) {
                     stand_frame_t* frame = &output->frames[output->count];
                     frame->command = decoder->pending[1];
                     frame->length = decoder->pending[2];
-                    memcpy(frame->payload, &decoder->pending[3], decoder->pending[2]);
+                    memcpy(frame->payload, &decoder->pending[3], frame->length);
+                    ++output->count;
+                    removed = frame_len;
+                } else {
+                    ++decoder->checksum_failures;
                 }
-                ++output->count;
-                memmove(decoder->pending, &decoder->pending[frame_len], decoder->pending_len - frame_len);
-                decoder->pending_len -= frame_len;
-            } else {
-                ++decoder->checksum_failures;
-                /* 只丢弃同步头一字节，让滑动窗口找到下一个 0xA5。 */
-                memmove(decoder->pending, &decoder->pending[1], decoder->pending_len - 1);
-                --decoder->pending_len;
+                decoder->pending_len -= removed;
+                memmove(decoder->pending, &decoder->pending[removed], decoder->pending_len);
+                continue;
             }
         }
+        /* len 为 u8，完整帧最多 259 字节，满帧一定已在上方消费。 */
+        if (output->consumed == input->len) {
+            break;
+        }
+        decoder->pending[decoder->pending_len++] = input->data[output->consumed++];
     }
 }
 
@@ -119,7 +115,12 @@ bool stand_frame_parse_session(const stand_frame_t* frame, bool* enabled) {
     if (prv_read_le16(&frame->payload[0]) != 1) {
         return false;
     }
-    *enabled = prv_read_le16(&frame->payload[2]) != 0;
+    /* 只接收协议定义的关闭和开启值。 */
+    const uint16_t value = prv_read_le16(&frame->payload[2]);
+    if (value > 1U) {
+        return false;
+    }
+    *enabled = value == 1U;
     return true;
 }
 
@@ -149,6 +150,40 @@ size_t stand_frame_build_attention_echo(uint8_t* out, const stand_attention_t* a
     prv_write_le16(&payload[8], attention->field_b);
     payload[10] = 0x00;
     return stand_frame_encode(out, STAND_CMD_ATTENTION_ECHO, payload, sizeof(payload));
+}
+
+bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_angle_t* command) {
+    if (frame == NULL || command == NULL || frame->command != STAND_CMD_DIRECT_ANGLE ||
+        frame->length != STAND_DIRECT_ANGLE_PAYLOAD_LEN) {
+        return false;
+    }
+    const uint8_t axis = frame->payload[1];
+    const uint8_t flags = frame->payload[2];
+    if ((axis >= STAND_DIRECT_AXIS_COUNT) || ((flags & (uint8_t)~STAND_DIRECT_ANGLE_FLAG_RELATIVE) != 0U)) {
+        return false;
+    }
+    command->sequence = frame->payload[0];
+    command->axis_id = axis;
+    command->relative = (flags & STAND_DIRECT_ANGLE_FLAG_RELATIVE) != 0U;
+    command->value_cdeg = (int16_t)prv_read_le16(&frame->payload[3]);
+    command->duration_ms = prv_read_le16(&frame->payload[5]);
+    return true;
+}
+
+bool stand_frame_parse_direct_speed(const stand_frame_t* frame, stand_direct_speed_t* command) {
+    if (frame == NULL || command == NULL || frame->command != STAND_CMD_DIRECT_SPEED ||
+        frame->length != STAND_DIRECT_SPEED_PAYLOAD_LEN) {
+        return false;
+    }
+    const uint8_t axis = frame->payload[1];
+    if (axis >= STAND_DIRECT_AXIS_COUNT) {
+        return false;
+    }
+    command->sequence = frame->payload[0];
+    command->axis_id = axis;
+    command->rpm = (int16_t)prv_read_le16(&frame->payload[2]);
+    command->duration_ms = prv_read_le16(&frame->payload[4]);
+    return true;
 }
 
 bool stand_frame_parse_track_offset(const stand_frame_t* frame, stand_track_offset_t* offset) {
@@ -194,7 +229,8 @@ bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_c
     if (total < STAND_TRAJECTORY_HEADER_LEN) {
         return false;
     }
-    const uint8_t pos = (uint8_t)(STAND_TRAJECTORY_HEADER_LEN + cursor->offset);
+    /* 游标与帧头相加后再比较，避免 u8 回绕。 */
+    const size_t pos = STAND_TRAJECTORY_HEADER_LEN + (size_t)cursor->offset;
     if (pos == total) {
         return false; /* 正常遍历结束。 */
     }
@@ -222,6 +258,39 @@ bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_c
     return true;
 }
 
+/* 校验全部轴之后才允许上层装填，游标必须恰好抵达帧尾。 */
+bool stand_frame_validate_trajectory(const stand_frame_t* frame, stand_trajectory_header_t* header) {
+    if (!stand_frame_parse_trajectory_header(frame, header)) {
+        return false;
+    }
+    if (header->is_stop) {
+        return (header->axis_mask == 0U) && (header->continuation == 0U);
+    }
+    if ((header->axis_mask == 0U) || (header->axis_mask > 7U) || (header->continuation > 1U)) {
+        return false;
+    }
+    stand_block_cursor_t cursor = {0};
+    stand_trajectory_block_t block;
+    uint8_t seen = 0U;
+    while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
+        if ((block.axis_id >= 3U) || (block.count < 2U) || (block.keyframes[0].delta_ms != 0U)) {
+            return false;
+        }
+        const uint8_t bit = (uint8_t)(1U << block.axis_id);
+        if ((seen & bit) != 0U) {
+            return false;
+        }
+        seen |= bit;
+        for (uint8_t i = 1U; i < block.count; ++i) {
+            if (block.keyframes[i].delta_ms <= block.keyframes[i - 1U].delta_ms) {
+                return false;
+            }
+        }
+    }
+    return (seen == header->axis_mask) && (cursor.offset + STAND_TRAJECTORY_HEADER_LEN == frame->length);
+}
+
+/* 受理回执保留原有字节布局。 */
 size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint16_t duration_ms) {
     uint8_t payload[STAND_ACK_PAYLOAD_LEN] = {sequence, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     payload[3] = (uint8_t)(duration_ms & 0xFF);
@@ -232,6 +301,18 @@ size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint16_t
 size_t stand_frame_build_axis_done(uint8_t* out, uint8_t sequence, uint8_t axis_or_mask) {
     uint8_t payload[STAND_DONE_PAYLOAD_LEN] = {sequence, 0x00, 0x00, axis_or_mask, 0x00};
     return stand_frame_encode(out, STAND_CMD_AXIS_DONE, payload, sizeof(payload));
+}
+
+/* 原序号、请求掩码、阶段、原因、触发掩码均占一个字节。 */
+size_t stand_frame_build_motion_error(uint8_t* out, const stand_motion_failure_t* failure) {
+    if ((out == NULL) || (failure == NULL) || (failure->reason <= STAND_ERROR_NONE) ||
+        (failure->reason > STAND_ERROR_RX_OVERFLOW)) {
+        return 0U;
+    }
+    const uint8_t payload[STAND_MOTION_ERROR_LEN] = {
+        failure->sequence, failure->mask, failure->accepted ? 1U : 0U, (uint8_t)failure->reason, failure->cause_mask,
+    };
+    return stand_frame_encode(out, STAND_CMD_MOTION_ERROR, payload, sizeof(payload));
 }
 
 size_t stand_frame_build_feedback(uint8_t* out, const stand_feedback_t* feedback) {

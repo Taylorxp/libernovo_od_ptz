@@ -158,9 +158,9 @@ static void test_attention_echo(void) {
 }
 
 static void test_trajectory_captured(void) {
-    uint8_t frame_bytes[64];
+    uint8_t frame_bytes[72];
     stand_frame_t frame;
-    /* 单块两关键帧（axis2），验证解析布局（执行时该轴被忽略）。 */
+    /* 单块两关键帧（axis2），验证解析布局（仅离线解析，禁止作为无动作测试帧下发）。 */
     from_hex("a5a016011c040002020000062200000000b80b062200000000e9", frame_bytes);
     frame.command = frame_bytes[1];
     frame.length = frame_bytes[2];
@@ -217,6 +217,77 @@ static void test_trajectory_stop_and_acks(void) {
     stand_trajectory_header_t header;
     check(stand_frame_parse_trajectory_header(&frame, &header) && header.is_stop && header.sequence == 0x1d,
           "trajectory stop parse");
+}
+
+
+/* 0xB0/0xB1 直接轴控帧：绝对/相对角度、定时/持续速度与非法字段拒绝。 */
+static void test_direct_axis_commands(void) {
+    struct direct_frame_case {
+        const char* hex;
+        uint8_t cmd;
+        uint8_t seq;
+        uint8_t axis;
+        bool relative;
+        int16_t value;
+        uint16_t duration;
+    } cases[] = {
+        {"a5b0073101002c01e8038b", STAND_CMD_DIRECT_ANGLE, 0x31, 1, false, 300, 1000},
+        {"a5b00732000138fff40164", STAND_CMD_DIRECT_ANGLE, 0x32, 0, true, -200, 500},
+        {"a5b1063301f6ff0000b6", STAND_CMD_DIRECT_SPEED, 0x33, 1, false, -10, 0},
+        {"a5b10634006400dc05e0", STAND_CMD_DIRECT_SPEED, 0x34, 0, false, 100, 1500},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint8_t bytes[32];
+        const size_t n = from_hex(cases[i].hex, bytes);
+        stand_decoder_t decoder;
+        stand_decoder_reset(&decoder);
+        stand_frame_t frame = {0};
+        check(decode_chunk(&decoder, bytes, n, &frame, 1U) == 1U && frame.command == cases[i].cmd &&
+                  frame.payload[0] == cases[i].seq && frame.payload[1] == cases[i].axis,
+              "direct frame decode");
+        if (cases[i].cmd == STAND_CMD_DIRECT_ANGLE) {
+            stand_direct_angle_t angle;
+            check(stand_frame_parse_direct_angle(&frame, &angle) && angle.sequence == cases[i].seq &&
+                      angle.axis_id == cases[i].axis && angle.relative == cases[i].relative &&
+                      angle.value_cdeg == cases[i].value && angle.duration_ms == cases[i].duration,
+                  "direct angle parse");
+        } else {
+            stand_direct_speed_t speed;
+            check(stand_frame_parse_direct_speed(&frame, &speed) && speed.sequence == cases[i].seq &&
+                      speed.axis_id == cases[i].axis && speed.rpm == cases[i].value &&
+                      speed.duration_ms == cases[i].duration,
+                  "direct speed parse");
+        }
+        /* 重新编码必须与向量逐字节一致。 */
+        uint8_t out[32];
+        const size_t len = stand_frame_encode(out, frame.command, frame.payload, frame.length);
+        check(bytes_equal(out, len, bytes, n), "direct frame roundtrip");
+    }
+    stand_frame_t frame = {0};
+    stand_direct_angle_t angle;
+    stand_direct_speed_t speed;
+    frame.command = STAND_CMD_DIRECT_ANGLE;
+    frame.length = STAND_DIRECT_ANGLE_PAYLOAD_LEN;
+    frame.payload[0] = 1U;
+    frame.payload[1] = 1U;
+    frame.payload[2] = 0x02U; /* 保留位非零 */
+    frame.payload[5] = 0xE8U;
+    frame.payload[6] = 0x03U;
+    check(!stand_frame_parse_direct_angle(&frame, &angle), "direct angle reserved flags");
+    frame.payload[2] = 0x00U;
+    frame.payload[1] = 3U;
+    check(!stand_frame_parse_direct_angle(&frame, &angle), "direct angle bad axis");
+    frame.payload[1] = 1U;
+    frame.length = STAND_DIRECT_ANGLE_PAYLOAD_LEN - 1U;
+    check(!stand_frame_parse_direct_angle(&frame, &angle), "direct angle bad length");
+    frame.command = STAND_CMD_DIRECT_SPEED;
+    frame.length = STAND_DIRECT_SPEED_PAYLOAD_LEN;
+    frame.payload[0] = 1U;
+    frame.payload[1] = 3U;
+    check(!stand_frame_parse_direct_speed(&frame, &speed), "direct speed bad axis");
+    frame.payload[1] = 1U;
+    frame.length = STAND_DIRECT_SPEED_PAYLOAD_LEN - 1U;
+    check(!stand_frame_parse_direct_speed(&frame, &speed), "direct speed bad length");
 }
 
 static void test_feedback_layout(void) {
@@ -295,7 +366,73 @@ static void test_decoder_fragment_and_resync(void) {
     check(decoder.checksum_failures > 0, "decoder hostile checksum count");
 }
 
+/* 三轴结构校验使用与调试页一致的 1°、−1°、1° 样例，逐项破坏末轴以检查整帧拒绝。 */
+static void test_three_axis_validation(void) {
+    uint8_t bytes[64];
+    const size_t n = from_hex("a5a03a0140070000020000000000000000e80364000000000001020000000000000000"
+                              "e8039cff0000000002020000000000000000e8036400000000004b", bytes);
+    stand_decoder_t decoder;
+    stand_decoder_reset(&decoder);
+    stand_frame_t frame = {0};
+    stand_trajectory_header_t header;
+    check(decode_chunk(&decoder, bytes, n, &frame, 1U) == 1U, "three axis decode");
+    check(stand_frame_validate_trajectory(&frame, &header) && (header.axis_mask == 7U), "full group");
+    frame.payload[2] = 3U;
+    check(!stand_frame_validate_trajectory(&frame, &header), "inconsistent mask");
+    frame.payload[2] = 7U;
+    frame.payload[40] = 1U;
+    check(!stand_frame_validate_trajectory(&frame, &header), "duplicate axis");
+    frame.payload[40] = 2U;
+    frame.payload[50] = 0U;
+    frame.payload[51] = 0U;
+    check(!stand_frame_validate_trajectory(&frame, &header), "time not increasing");
+    frame.payload[50] = 1U;
+    --frame.length;
+    check(!stand_frame_validate_trajectory(&frame, &header), "truncated final block");
+    frame.length += 2U;
+    check(!stand_frame_validate_trajectory(&frame, &header), "trailing byte");
+    --frame.length;
+    check(stand_frame_validate_trajectory(&frame, &header), "next valid command");
+    frame.payload[3] = 2U;
+    check(!stand_frame_validate_trajectory(&frame, &header), "invalid continuation");
+}
+
+/* 多个心跳与停止帧在同一个 RX 批次到达时，单帧输出缓冲不得吞掉尾部命令。 */
+static void test_decoder_backlog(void) {
+    uint8_t bytes[40];
+    size_t length = 0U;
+    for (size_t i = 0U; i < 8U; ++i) {
+        length += from_hex("a5860046", &bytes[length]);
+    }
+    length += from_hex("a5a0040032000063", &bytes[length]);
+    stand_decoder_t decoder;
+    stand_decoder_reset(&decoder);
+    stand_frame_t frame;
+    stand_decode_input_t input = {.data = bytes, .len = length};
+    stand_decode_output_t output = {.frames = &frame, .capacity = 1U};
+    for (size_t i = 0U; i < 9U; ++i) {
+        stand_decoder_receive(&decoder, &input, &output);
+        check((output.count == 1U) && (output.consumed > 0U), "resume from capacity");
+        input.data += output.consumed;
+        input.len -= output.consumed;
+    }
+    stand_trajectory_header_t header;
+    check((input.len == 0U) && stand_frame_validate_trajectory(&frame, &header) && header.is_stop,
+          "ninth frame is stop");
+    /* 失败必须保留原请求、轴组、阶段、原因和具体触发轴。 */
+    const stand_motion_failure_t failure = {
+        .sequence = 0x40U, .mask = 7U, .accepted = true, .reason = STAND_ERROR_TIMEOUT, .cause_mask = 1U,
+    };
+    const size_t size = stand_frame_build_motion_error(bytes, &failure);
+    uint8_t expected[9];
+    const size_t expected_size = from_hex("a5a8054007010801e2", expected);
+    check(bytes_equal(bytes, size, expected, expected_size), "A8 sequence, mask, phase, reason and cause");
+}
+
+/* 纯主机协议向量，无电机输出。 */
 int main(void) {
+    test_three_axis_validation();
+    test_decoder_backlog();
     test_crc8_captured();
     test_heartbeat();
     test_tracking_session();
@@ -303,6 +440,7 @@ int main(void) {
     test_attention_echo();
     test_trajectory_captured();
     test_trajectory_stop_and_acks();
+    test_direct_axis_commands();
     test_feedback_layout();
     test_decoder_fragment_and_resync();
     if (g_failures == 0) {

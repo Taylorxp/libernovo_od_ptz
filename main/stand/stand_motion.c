@@ -45,11 +45,30 @@ enum {
 /* A1 预计时长收尾时间（抓包推断语义：末帧 dtMs + 约 900 ms）。 */
 #define STAND_TRAJECTORY_TAIL_MS 900
 
+/* 末帧后最多留 3 s 收敛时间。连续新采样必须共同覆盖 200 ms，不能重复计算旧快照。 */
+enum {
+    STAND_SETTLE_MS = 200,
+    STAND_SETTLE_TIMEOUT_MS = 3000,
+    STAND_SAMPLE_GAP_MS = 30,
+    STAND_ACK_TIMEOUT_MS = 500,
+    STAND_DIRECT_SPEED_PREP_TIMEOUT_US = 500000,
+    STAND_EVENT_BYTES = STAND_ATTENTION_ECHO_PAYLOAD_LEN + 4,
+};
+
 /* 反馈流 MCU 时钟标称标度：约 341 ticks/ms。 */
 #define STAND_MCU_TICKS_PER_MS 341
 
 /* 发出使能请求后的过渡宽限时间：FOC 控制任务需至少一拍消费命令并发布遥测。 */
 #define STAND_OUTPUT_REENABLE_GRACE_US 50000
+
+/** 每轴一个执行段、一个候补段。掩码为零表示空闲，同一请求的所有轴共用 seq 和掩码。 */
+typedef struct {
+    uint8_t mask;
+    uint8_t seq;
+    uint8_t count;
+    uint8_t acks_due; /*!< 最后一条 A1 提交给协议栈之后才允许启动。 */
+    stand_keyframe_t points[STAND_TRAJECTORY_KEYFRAME_CAPACITY];
+} stand_segment_t;
 
 /** 单轴运控状态。 */
 typedef struct {
@@ -67,41 +86,56 @@ typedef struct {
     /* A6 伺服。 */
     double servo_target_cdeg;   /*!< 伺服积分出的协议轴目标位置，单位 cdeg。 */
     bool servo_active;          /*!< A6 伺服本拍正在驱动电机（超过死区）。 */
-    /* A0 轨迹。 */
-    bool traj_active;           /*!< 轨迹执行中。 */
-    uint8_t traj_seq;           /*!< 在途轨迹的 seq。 */
-    int64_t traj_start_us;      /*!< 轨迹起点时间，单位 us。 */
-    stand_keyframe_t keyframes[STAND_TRAJECTORY_KEYFRAME_CAPACITY]; /*!< 当前轨迹关键帧。 */
-    uint8_t keyframe_count;     /*!< 当前轨迹关键帧数。 */
-    bool pending_valid;         /*!< 存在已确认的续传排队轨迹。 */
-    uint8_t pending_seq;        /*!< 排队轨迹的 seq。 */
-    stand_keyframe_t pending_keyframes[STAND_TRAJECTORY_KEYFRAME_CAPACITY]; /*!< 排队轨迹关键帧。 */
-    uint8_t pending_count;      /*!< 排队轨迹关键帧数。 */
+    /* 同一请求所有轴必须在同一段连续时间内达标。 */
+    stand_segment_t active;
+    stand_segment_t pending;
+    int64_t traj_start_us;
+    bool settling;
+    bool in_tolerance;
+    uint32_t stable_since_ms;
+    uint32_t sample_ms;
+    /* 0xB1 直接速度请求状态（每轴独立；全局仅允许一条活动直接速度）。 */
+    bool direct_speed_active;   /*!< 已受理且尚未终结。 */
+    bool direct_speed_configured; /*!< 已请求停止旧运动并下发速度模式/使能。 */
+    bool direct_speed_running;  /*!< 已确认电机在目标速度模式运行。 */
+    bool direct_speed_timed;    /*!< true=定时，false=持续。 */
+    uint8_t direct_speed_seq;   /*!< 请求序号。 */
+    int16_t direct_speed_rpm;   /*!< 目标 RPM（有符号）。 */
+    uint16_t direct_speed_duration_ms; /*!< 定时总时长。 */
+    int64_t direct_speed_start_us; /*!< 受理时刻，用于准备超时。 */
+    int64_t direct_speed_deadline_us; /*!< 运行确认后的定时截止时刻。 */
 } stand_axis_t;
 
 /** 轴后端统一快照：屏蔽 FOC 与有刷电机的状态/遥测差异。 */
 typedef struct {
     bool running;    /*!< 执行中（FOC RUNNING / 有刷 RUNNING）。 */
-    bool idle;       /*!< 空闲（FOC IDLE / 有刷 IDLE）。 */
     bool fault;      /*!< 故障。 */
     bool aligning;   /*!< 对齐中（仅 FOC）。 */
     bool zero_ready; /*!< 零点捕获条件是否满足（FOC 对齐+反馈有效 / 有刷驱动就绪）。 */
+    bool position_mode; /*!< 后端仍在执行位置模式。 */
+    bool velocity_mode; /*!< 后端正在执行速度模式（0xB1 直接速度确认用）。 */
+    bool stalled;       /*!< 有刷轴堵转保护。 */
+    bool encoder_failed; /*!< M3 无有效计数时单独报告反馈故障。 */
+    bool coasting;      /*!< 有刷轴当前无驱动。 */
+    uint32_t sample_ms; /*!< 最近一次成功采样的单调时间。 */
+    double target_rad;  /*!< 后端实际消费的目标，防止只写入命令槽就宣称到位。 */
     double angle_rad; /*!< 当前位置：FOC 编码器角度 / 有刷编码器实测位置。 */
 } stand_axis_snapshot_t;
 
 /** 通知事件队列条目（编码后的完整帧）。 */
 typedef struct {
-    uint8_t bytes[STAND_FRAME_MAX_SIZE];
-    uint8_t length;
+    uint8_t bytes[STAND_EVENT_BYTES]; /* 队列最长事件是 15 字节 AC 回显，反馈另发。 */
 } stand_event_t;
 
 /** 运控层全局状态。 */
 static struct {
     SemaphoreHandle_t lock;     /*!< 互斥锁，保护本结构体全部字段。 */
+    uint32_t generation;        /*!< 断连、退订时使已经取出的旧帧失效。 */
     bool link_up;               /*!< BLE 已连接。 */
     bool enabled_latch;         /*!< 0x9A 使能锁存，断连清除。 */
     bool session_active;        /*!< 0x81 跟踪会话生效中。 */
-    int64_t session_last_us;    /*!< 最近一次会话保活时间（0x81 或 A6），单位 us。 */
+    int64_t session_last_us;    /*!< 最近一次 0x81 保活时间，单位 us。 */
+    int64_t offset_us;           /*!< 视觉偏移独立过期，保活不能延长旧视觉目标。 */
     bool offset_valid;          /*!< 已收到过 A6 偏移。 */
     int16_t offset_x_cdeg;      /*!< 最新 offsetX。 */
     int16_t offset_y_cdeg;      /*!< 最新 offsetY。 */
@@ -116,22 +150,39 @@ static struct {
 static void prv_axis_snapshot(const stand_axis_t* axis, stand_axis_snapshot_t* out) {
     memset(out, 0, sizeof(*out));
     if (axis->is_brushed) {
-        brushed_telemetry_t telemetry;
+        brushed_telemetry_t telemetry = {0};
         brushed_motor_get_telemetry(&telemetry);
-        out->running = (telemetry.state == BRUSHED_STATE_RUNNING);
-        out->idle = (telemetry.state == BRUSHED_STATE_IDLE);
+        out->running = (telemetry.state == BRUSHED_STATE_RUNNING) && telemetry.is_enabled;
         out->fault = (telemetry.state == BRUSHED_STATE_FAULT);
-        out->zero_ready = telemetry.driver_ok && !out->fault;
+        /* 初始化失败、采样错误、长时间未更新的遥测均不能当作真实零位。 */
+        out->sample_ms = telemetry.timestamp_ms;
+        out->position_mode = telemetry.mode == BRUSHED_MODE_POSITION;
+        out->velocity_mode = telemetry.mode == BRUSHED_MODE_VELOCITY;
+        out->target_rad = telemetry.target;
+        out->coasting = telemetry.direction == 0;
+        out->encoder_failed = !telemetry.encoder_ok;
+        out->stalled = out->fault && (strcmp(telemetry.stop_reason, "stall detected") == 0);
+        out->zero_ready = telemetry.driver_ok && telemetry.encoder_ok && !out->fault;
         out->angle_rad = telemetry.position_rad;
     } else {
-        foc_telemetry_t telemetry;
+        foc_telemetry_t telemetry = {0};
         foc_motor_get_telemetry(axis->motor_id, &telemetry);
-        out->running = (telemetry.state == FOC_STATE_RUNNING);
-        out->idle = (telemetry.state == FOC_STATE_IDLE);
+        out->running = (telemetry.state == FOC_STATE_RUNNING) && telemetry.is_enabled;
         out->fault = (telemetry.state == FOC_STATE_FAULT);
         out->aligning = (telemetry.state == FOC_STATE_ALIGNING);
-        out->zero_ready = telemetry.aligned && telemetry.feedback_valid;
+        out->sample_ms = telemetry.timestamp_ms - telemetry.last_sample_age_ms;
+        out->position_mode = telemetry.mode == FOC_MODE_POSITION;
+        out->velocity_mode = telemetry.mode == FOC_MODE_VELOCITY;
+        out->target_rad = telemetry.target;
+        out->coasting = true;
+        out->zero_ready = telemetry.aligned && telemetry.feedback_valid && telemetry.foc_ok &&
+                          telemetry.sensor_present && ((telemetry.magnet_status & 0xE0U) == 0x20U) &&
+                          (telemetry.last_sample_age_ms <= 10U);
         out->angle_rad = telemetry.angle_rad;
+    }
+    const uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    if ((now_ms - out->sample_ms > STAND_SAMPLE_GAP_MS) || !isfinite(out->angle_rad)) {
+        out->zero_ready = false;
     }
 }
 
@@ -184,7 +235,7 @@ static void prv_axis_heartbeat(const stand_axis_t* axis) {
  * @param[in] snapshot 轴后端快照。
  */
 static void prv_capture_zero(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
-    if (!axis->zero_valid && snapshot->zero_ready) {
+    if (!axis->zero_valid && snapshot->zero_ready && !snapshot->fault && !snapshot->aligning) {
         axis->zero_rad = snapshot->angle_rad;
         axis->hold_target_rad = snapshot->angle_rad;
         axis->servo_target_cdeg = 0.0;
@@ -233,51 +284,65 @@ static double prv_clamp_to_envelope(const stand_axis_t* axis, double position_cd
     return position_cdeg;
 }
 
-/**
- * @brief 通知事件入队：队满时丢弃最旧事件，保证最新确认优先送达。
- *
- * @param[in] bytes 编码后的完整帧。
- * @param[in] length 帧字节数。
- */
-static void prv_push_event(const uint8_t* bytes, uint8_t length) {
-    stand_event_t* slot = &s_stand.events[s_stand.event_head];
-    memcpy(slot->bytes, bytes, length);
-    slot->length = length;
-    s_stand.event_head = (uint8_t)((s_stand.event_head + 1) % STAND_EVENT_QUEUE_DEPTH);
-    if (s_stand.event_head == s_stand.event_tail) {
-        s_stand.event_tail = (uint8_t)((s_stand.event_tail + 1) % STAND_EVENT_QUEUE_DEPTH);
+/* 是否存在尚未终结的 0xB1 直接速度请求。 */
+static bool prv_direct_speed_any_active(void) {
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if (s_stand.axes[i].direct_speed_active) {
+            return true;
+        }
     }
+    return false;
 }
 
-/**
- * @brief 使能指定轴的位置输出：以当前角度为初始目标，失败记录日志。
- *
- * @param[in,out] axis 轴状态。
- * @param[in] snapshot 轴后端快照。
- */
-static void prv_enable_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
-    if (axis->output_enabled || !axis->zero_valid) {
+/* 为每条已受理的轴段/直接速度保留一个终态位置。心跳和回显不能覆盖运动回执。 */
+static int prv_event_budget(void) {
+    const int used = (s_stand.event_head + STAND_EVENT_QUEUE_DEPTH - s_stand.event_tail) %
+                     STAND_EVENT_QUEUE_DEPTH;
+    int free_slots = STAND_EVENT_QUEUE_DEPTH - 1 - used;
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        const stand_axis_t* axis = &s_stand.axes[i];
+        free_slots -= (axis->active.mask != 0U) + (axis->pending.mask != 0U) +
+                      (axis->direct_speed_active ? 1 : 0);
+    }
+    return free_slots;
+}
+
+/* 入队时不覆盖旧帧。调用方已检查预算，终态直接使用受理时预留的位置。 */
+static void prv_push_event(const uint8_t* bytes, size_t length) {
+    const uint8_t next = (uint8_t)((s_stand.event_head + 1U) % STAND_EVENT_QUEUE_DEPTH);
+    if ((next == s_stand.event_tail) || (length > STAND_EVENT_BYTES) || (length < 4U)) {
+        APP_LOGE(TAG, "event unavailable, len=%u", (unsigned)length);
         return;
     }
-    /* 伺服积分基准从当前实测位置重新开始，避免陈旧目标引起跳变。 */
-    axis->servo_target_cdeg = prv_clamp_to_envelope(axis,
-                                                    prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
+    stand_event_t* slot = &s_stand.events[s_stand.event_head];
+    memcpy(slot->bytes, bytes, length);
+    s_stand.event_head = next;
+}
+
+/* 配置初始位置并请求使能。启动失败由上层终止整组，禁止自动停止其它控制源再抢占。 */
+static bool prv_enable_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
+    if (axis->output_enabled) {
+        return true;
+    }
+    if (!axis->zero_valid || !snapshot->zero_ready || (snapshot->running && !snapshot->position_mode)) {
+        return false;
+    }
+    axis->servo_target_cdeg = prv_clamp_to_envelope(axis, prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
     axis->hold_target_rad = snapshot->angle_rad;
-    esp_err_t err = prv_axis_configure_position(axis, snapshot->angle_rad);
-    if (err == ESP_ERR_INVALID_STATE) {
-        /* 电机运行在其他模式：先请求停止，下一节拍再重试配置与使能。 */
-        prv_axis_stop(axis);
-        return;
+    if ((prv_axis_configure_position(axis, snapshot->angle_rad) != ESP_OK) || (prv_axis_enable(axis) != ESP_OK)) {
+        return false;
     }
-    if (err == ESP_OK) {
-        err = prv_axis_enable(axis);
-    }
-    if (err == ESP_OK) {
-        axis->output_enabled = true;
-        axis->enable_request_us = esp_timer_get_time();
-        APP_LOGI(TAG, "axis output enabled, axis=%u", (unsigned)axis->axis_id);
-    } else {
-        APP_LOGW(TAG, "axis enable failed, axis=%u err=%d", (unsigned)axis->axis_id, (int)err);
+    axis->output_enabled = true;
+    axis->enable_request_us = esp_timer_get_time();
+    APP_LOGI(TAG, "axis output requested, axis=%u", (unsigned)axis->axis_id);
+    return true;
+}
+
+/* 仅关闭 BLE 所持有的 M3 输出，禁用请求不会像 STOP 一样解除硬件故障。 */
+static void prv_coast_pitch(stand_axis_t* axis) {
+    if (axis->is_brushed && axis->output_enabled) {
+        (void)brushed_motor_set_enabled(false);
+        axis->output_enabled = false;
     }
 }
 
@@ -288,36 +353,29 @@ static void prv_enable_output(stand_axis_t* axis, const stand_axis_snapshot_t* s
  * @param[in] snapshot 轴后端快照。
  */
 static void prv_hold_position(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
-    axis->traj_active = false;
-    axis->pending_valid = false;
+    axis->active.mask = 0U;
+    axis->pending.mask = 0U;
+    axis->settling = false;
+    axis->in_tolerance = false;
     axis->servo_active = false;
+    prv_coast_pitch(axis);
+    if (snapshot->fault || !snapshot->zero_ready || snapshot->aligning) {
+        if (axis->output_enabled && !snapshot->fault && !snapshot->aligning) {
+            prv_axis_stop(axis);
+        }
+        axis->output_enabled = false;
+        return;
+    }
     if (axis->zero_valid) {
-        axis->servo_target_cdeg = prv_clamp_to_envelope(axis,
-                                                        prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
+        axis->servo_target_cdeg = prv_clamp_to_envelope(axis, prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad));
     }
     if (axis->output_enabled) {
         axis->hold_target_rad = snapshot->angle_rad;
-        (void)prv_axis_update_target(axis, axis->hold_target_rad);
+        if (!snapshot->position_mode || (prv_axis_update_target(axis, axis->hold_target_rad) != ESP_OK)) {
+            prv_axis_stop(axis);
+            axis->output_enabled = false;
+        }
     }
-}
-
-/**
- * @brief 停止轴输出并清伺服/轨迹状态（保持姿态语义由调用方先钉住目标）。
- *
- * 故障态电机已由后端保护停机，不再下发停止命令以免清掉故障态。
- * 有刷轴停止为滑行态（无带电保持）。
- *
- * @param[in,out] axis 轴状态。
- * @param[in] snapshot 轴后端快照。
- */
-static void prv_disable_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
-    if (axis->output_enabled && !snapshot->fault) {
-        prv_axis_stop(axis);
-    }
-    axis->output_enabled = false;
-    axis->traj_active = false;
-    axis->pending_valid = false;
-    axis->servo_active = false;
 }
 
 /**
@@ -361,67 +419,230 @@ static double prv_hermite_position(const stand_keyframe_t* keyframes, uint8_t co
     return (double)keyframes[count - 1].position_cdeg;
 }
 
-/**
- * @brief 计算在途轨迹剩余毫秒数；无在途轨迹返回 0。
- *
- * @param[in] axis 轴状态。
- * @param[in] now_us 当前单调时间，单位 us。
- * @return 剩余毫秒数。
- */
-static uint16_t prv_traj_remaining_ms(const stand_axis_t* axis, int64_t now_us) {
-    if (!axis->traj_active || axis->keyframe_count == 0) {
-        return 0;
-    }
-    const uint16_t last_ms = axis->keyframes[axis->keyframe_count - 1].delta_ms;
-    const int64_t elapsed_ms = (now_us - axis->traj_start_us) / 1000;
-    if (elapsed_ms >= (int64_t)last_ms) {
-        return 0;
-    }
-    return (uint16_t)((int64_t)last_ms - elapsed_ms);
+/* 用掩码定位组成员；只有同一条指令的轴共享完成窗口。 */
+static uint8_t prv_axis_bit(uint8_t axis_id) {
+    return (uint8_t)(1U << axis_id);
 }
 
-/**
- * @brief 轨迹推进：到点则保持末帧位置并推 0xA7，随后接管排队续传。
- *
- * @param[in,out] axis 轴状态。
- * @param[in] snapshot 轴后端快照。
- * @param[in] now_us 当前单调时间，单位 us。
- */
-static void prv_tick_trajectory(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot, int64_t now_us) {
-    if (!axis->traj_active) {
+/* 受理后的终态有预留槽，拒绝回执只使用未预留的容量。 */
+static void prv_report_error(const stand_motion_failure_t* failure) {
+    uint8_t out[STAND_EVENT_BYTES];
+    if (failure->accepted || (prv_event_budget() > 0)) {
+        prv_push_event(out, stand_frame_build_motion_error(out, failure));
+    }
+    APP_LOGW(TAG, "motion failed, seq=%u mask=%u phase=%u reason=%u cause=%u",
+             (unsigned)failure->sequence, (unsigned)failure->mask, failure->accepted ? 1U : 0U,
+             (unsigned)failure->reason, (unsigned)failure->cause_mask);
+}
+
+/* 一个轴异常即中止本次整组及依赖它的续传，互不相关的请求可以继续。 */
+static void prv_abort_group(stand_axis_t* source, stand_motion_error_t reason, uint8_t cause) {
+    const uint8_t mask = source->active.mask;
+    if (mask == 0U) {
         return;
     }
-    const uint16_t last_ms = axis->keyframes[axis->keyframe_count - 1].delta_ms;
-    const float t_ms = (float)((now_us - axis->traj_start_us) / 1000);
-    if (t_ms >= (float)last_ms) {
-        const double final_cdeg = prv_clamp_to_envelope(axis, (double)axis->keyframes[axis->keyframe_count - 1].position_cdeg);
-        axis->servo_target_cdeg = final_cdeg;
-        if (axis->output_enabled) {
-            axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, final_cdeg);
-            (void)prv_axis_update_target(axis, axis->hold_target_rad);
+    stand_motion_failure_t failure = {
+        .sequence = source->active.seq, .mask = mask, .accepted = true, .reason = reason, .cause_mask = cause,
+    };
+    prv_report_error(&failure);
+    if (source->pending.mask != 0U) {
+        failure.sequence = source->pending.seq;
+        prv_report_error(&failure);
+    }
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if ((mask & prv_axis_bit(i)) != 0U) {
+            stand_axis_snapshot_t snapshot;
+            prv_axis_snapshot(&s_stand.axes[i], &snapshot);
+            prv_hold_position(&s_stand.axes[i], &snapshot);
         }
-        uint8_t out[STAND_FRAME_MAX_SIZE];
-        const size_t len = stand_frame_build_axis_done(out, axis->traj_seq, (uint8_t)(0x01 << axis->axis_id));
-        prv_push_event(out, (uint8_t)len);
-        APP_LOGI(TAG, "trajectory done, seq=%u axis=%u", (unsigned)axis->traj_seq,
-                 (unsigned)axis->axis_id);
-        axis->traj_active = false;
-        /* 接管已确认的续传轨迹。 */
-        if (axis->pending_valid) {
-            memcpy(axis->keyframes, axis->pending_keyframes, sizeof(axis->pending_keyframes));
-            axis->keyframe_count = axis->pending_count;
-            axis->traj_seq = axis->pending_seq;
-            axis->pending_valid = false;
-            axis->traj_active = true;
-            axis->traj_start_us = now_us;
-        }
+    }
+}
+
+/* 清空单轴直接速度请求状态。 */
+static void prv_direct_speed_clear(stand_axis_t* axis) {
+    axis->direct_speed_active = false;
+    axis->direct_speed_configured = false;
+    axis->direct_speed_running = false;
+    axis->direct_speed_timed = false;
+    axis->direct_speed_seq = 0U;
+    axis->direct_speed_rpm = 0;
+    axis->direct_speed_duration_ms = 0U;
+    axis->direct_speed_start_us = 0;
+    axis->direct_speed_deadline_us = 0;
+}
+
+/* 终止直接速度请求：停止电机并按已受理请求回 A8（链路断开时由调用方清理事件）。 */
+static void prv_abort_direct_speed(stand_axis_t* axis, stand_motion_error_t reason) {
+    if (!axis->direct_speed_active) {
         return;
     }
-    const double position_cdeg = prv_clamp_to_envelope(axis, prv_hermite_position(axis->keyframes, axis->keyframe_count, t_ms));
-    axis->servo_target_cdeg = position_cdeg;
-    if (axis->output_enabled) {
-        axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, position_cdeg);
-        (void)prv_axis_update_target(axis, axis->hold_target_rad);
+    const uint8_t seq = axis->direct_speed_seq;
+    const uint8_t bit = prv_axis_bit(axis->axis_id);
+    const int64_t start_us = axis->direct_speed_start_us;
+    (void)start_us;
+    prv_axis_stop(axis);
+    axis->output_enabled = false;
+    prv_direct_speed_clear(axis);
+    if (s_stand.link_up) {
+        const stand_motion_failure_t failure = {
+            .sequence = seq, .mask = bit, .accepted = true, .reason = reason, .cause_mask = bit,
+        };
+        prv_report_error(&failure);
+    }
+}
+
+/* 停止时先清跟踪输入，避免旧偏移下一拍再次拉起电机。断连后不跨连接重发事件。 */
+static void prv_stop_all(stand_motion_error_t reason) {
+    s_stand.session_active = false;
+    s_stand.offset_valid = false;
+    s_stand.offset_lease = 0U;
+    uint8_t stopped = 0U;
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_t* axis = &s_stand.axes[i];
+        if ((stopped & prv_axis_bit(i)) != 0U) {
+            continue;
+        }
+        if (axis->direct_speed_active) {
+            prv_abort_direct_speed(axis, reason);
+            continue;
+        }
+        if ((axis->active.mask != 0U) && s_stand.link_up) {
+            stopped |= axis->active.mask;
+            prv_abort_group(axis, reason, 0U);
+        } else {
+            stand_axis_snapshot_t snapshot;
+            prv_axis_snapshot(axis, &snapshot);
+            prv_hold_position(axis, &snapshot);
+        }
+    }
+}
+
+/* 仅报告计划运动剩余时间，是否已经稳定由状态字和终态事件表示。 */
+static uint16_t prv_traj_remaining_ms(const stand_axis_t* axis, int64_t now_us) {
+    const stand_segment_t* segment = &axis->active;
+    if (segment->mask == 0U) {
+        return 0U;
+    }
+    const uint16_t last_ms = segment->points[segment->count - 1U].delta_ms;
+    if ((segment->acks_due != 0U) || (now_us <= axis->traj_start_us)) {
+        return last_ms;
+    }
+    const int64_t elapsed_ms = (now_us - axis->traj_start_us) / 1000LL;
+    return elapsed_ms >= last_ms ? 0U : (uint16_t)(last_ms - elapsed_ms);
+}
+
+/* 使用未截断的原始角度验收；相同时间戳的旧样本不能延长稳定窗口。 */
+static void prv_observe_endpoint(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot) {
+    const double error = fabs(prv_motor_rad_to_axis_cdeg(axis, snapshot->angle_rad) - axis->servo_target_cdeg);
+    const bool applied = fabs(snapshot->target_rad - axis->hold_target_rad) < 1.0e-8;
+    if (!applied || !snapshot->coasting || (error > BRUSHED_PRECISION_TOLERANCE_CDEG)) {
+        axis->in_tolerance = false;
+        return;
+    }
+    if (!axis->in_tolerance || (snapshot->sample_ms - axis->sample_ms > STAND_SAMPLE_GAP_MS)) {
+        axis->stable_since_ms = snapshot->sample_ms;
+    }
+    axis->in_tolerance = true;
+    axis->sample_ms = snapshot->sample_ms;
+}
+
+/* 到达末帧只进入纠偏阶段，始终保留原请求目标，等待后端真正消费。 */
+static stand_motion_error_t prv_tick_trajectory(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot,
+                                                int64_t now_us) {
+    const stand_segment_t* segment = &axis->active;
+    if (segment->acks_due != 0U) {
+        return (now_us - axis->traj_start_us > STAND_ACK_TIMEOUT_MS * 1000LL) ?
+               STAND_ERROR_TIMEOUT : STAND_ERROR_NONE;
+    }
+    if (!prv_enable_output(axis, snapshot)) {
+        return STAND_ERROR_DRIVE;
+    }
+    if (!snapshot->running || !snapshot->position_mode) {
+        axis->in_tolerance = false;
+        /* 配置和使能由另一任务消费，启动宽限内不向未运行的后端写目标。 */
+        return (now_us - axis->enable_request_us > STAND_OUTPUT_REENABLE_GRACE_US) ?
+               STAND_ERROR_DRIVE : STAND_ERROR_NONE;
+    }
+    const int64_t elapsed_ms = (now_us - axis->traj_start_us) / 1000LL;
+    const stand_keyframe_t* last = &segment->points[segment->count - 1U];
+    const bool final = elapsed_ms >= last->delta_ms;
+    const double position = final ? (double)last->position_cdeg :
+                            prv_hermite_position(segment->points, segment->count, (float)elapsed_ms);
+    axis->servo_target_cdeg = prv_clamp_to_envelope(axis, position);
+    axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, axis->servo_target_cdeg);
+    if (!axis->settling) {
+        const esp_err_t result = (final && axis->is_brushed) ?
+                                 brushed_motor_set_precision_target(axis->hold_target_rad) :
+                                 prv_axis_update_target(axis, axis->hold_target_rad);
+        if (result != ESP_OK) {
+            return STAND_ERROR_DRIVE;
+        }
+        axis->settling = final;
+        return STAND_ERROR_NONE;
+    }
+    prv_observe_endpoint(axis, snapshot);
+    return STAND_ERROR_NONE;
+}
+
+/* 所有轴同时达标后才按原线格式逐轴回 A7，续传从同一个新时刻开始。 */
+static void prv_complete_group(uint8_t mask, int64_t now_us) {
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if ((mask & prv_axis_bit(i)) == 0U) {
+            continue;
+        }
+        stand_axis_t* axis = &s_stand.axes[i];
+        uint8_t out[STAND_EVENT_BYTES];
+        prv_push_event(out, stand_frame_build_axis_done(out, axis->active.seq, prv_axis_bit(i)));
+        APP_LOGI(TAG, "position settled, seq=%u axis=%u", (unsigned)axis->active.seq, (unsigned)i);
+        axis->active = axis->pending;
+        axis->pending.mask = 0U;
+        axis->settling = false;
+        axis->in_tolerance = false;
+        axis->traj_start_us = now_us;
+        if (axis->active.mask == 0U) {
+            prv_coast_pitch(axis);
+        }
+    }
+}
+
+/* 取各轴样本区间的交集。以无符号时间差比较，允许毫秒计数器回绕。 */
+static void prv_check_group(stand_axis_t* first, int64_t now_us) {
+    const uint8_t mask = first->active.mask;
+    const uint32_t now_ms = (uint32_t)(now_us / 1000LL);
+    uint8_t late_mask = 0U;
+    uint32_t shortest_ms = UINT32_MAX;
+    uint32_t oldest_ms = 0U;
+    uint16_t duration_ms = 0U;
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if ((mask & prv_axis_bit(i)) == 0U) {
+            continue;
+        }
+        const stand_axis_t* axis = &s_stand.axes[i];
+        const uint16_t end = axis->active.points[axis->active.count - 1U].delta_ms;
+        if (duration_ms < end) {
+            duration_ms = end;
+        }
+        if (!axis->in_tolerance) {
+            late_mask |= prv_axis_bit(i);
+            shortest_ms = 0U;
+            continue;
+        }
+        const uint32_t span = now_ms - axis->stable_since_ms;
+        const uint32_t age = now_ms - axis->sample_ms;
+        if (axis->sample_ms - axis->stable_since_ms < STAND_SETTLE_MS) {
+            late_mask |= prv_axis_bit(i);
+        }
+        if (span < shortest_ms) {
+            shortest_ms = span;
+        }
+        if (age > oldest_ms) {
+            oldest_ms = age;
+        }
+    }
+    if (now_us - first->traj_start_us > (duration_ms + STAND_SETTLE_TIMEOUT_MS) * 1000LL) {
+        prv_abort_group(first, STAND_ERROR_TIMEOUT, late_mask);
+    } else if ((oldest_ms <= STAND_SAMPLE_GAP_MS) && (shortest_ms >= oldest_ms + STAND_SETTLE_MS)) {
+        prv_complete_group(mask, now_us);
     }
 }
 
@@ -430,7 +651,6 @@ static void prv_tick_trajectory(stand_axis_t* axis, const stand_axis_snapshot_t*
  */
 typedef struct {
     int16_t offset_cdeg; /*!< 本轴偏移，单位 cdeg。 */
-    bool lease_active;   /*!< 本轴租约位是否置位。 */
     float dt_s;          /*!< 节拍周期，单位 s。 */
 } stand_servo_input_t;
 
@@ -442,9 +662,6 @@ typedef struct {
  */
 static void prv_tick_servo(stand_axis_t* axis, const stand_servo_input_t* input) {
     axis->servo_active = false;
-    if (!input->lease_active) {
-        return;
-    }
     const double off = (double)input->offset_cdeg;
     double velocity_cdps = 0.0;
     if (fabs(off) > STAND_SERVO_DEADBAND_CDEG) {
@@ -462,179 +679,339 @@ static void prv_tick_servo(stand_axis_t* axis, const stand_servo_input_t* input)
         prv_clamp_to_envelope(axis, axis->servo_target_cdeg + velocity_cdps * (double)input->dt_s);
 }
 
-/**
- * @brief 处理 0x86 心跳：应答 ready 状态（入队，任务上下文发送）。
- */
+/* 心跳及 AC 回显让出终态和最后一个拒绝回执的位置。 */
 static void prv_handle_heartbeat(void) {
     uint8_t payload[STAND_HEARTBEAT_REPLY_LEN] = {stand_motion_is_ready() ? 0x01 : 0x00, 0x00};
-    uint8_t out[STAND_FRAME_MAX_SIZE];
-    const size_t len = stand_frame_encode(out, STAND_CMD_HEARTBEAT, payload, sizeof(payload));
-    prv_push_event(out, (uint8_t)len);
+    uint8_t out[STAND_EVENT_BYTES];
+    if (prv_event_budget() > 1) {
+        prv_push_event(out, stand_frame_encode(out, STAND_CMD_HEARTBEAT, payload, sizeof(payload)));
+    }
 }
 
-/**
- * @brief 处理 0x9A 使能指令：置使能锁存。
- */
-static void prv_handle_enable(void) {
-    s_stand.enabled_latch = true;
-    APP_LOGI(TAG, "protocol enable latched");
-}
-
-/**
- * @brief 处理 0x81 会话开关或 'AC' 回显命令。
- *
- * @param[in] frame 帧。
- */
+/* 只有 0x81 会话开关刷新保活，重复保活不能清空有效偏移。 */
 static void prv_handle_session(const stand_frame_t* frame) {
     bool enabled = false;
     if (stand_frame_parse_session(frame, &enabled)) {
-        s_stand.session_active = enabled;
-        s_stand.session_last_us = esp_timer_get_time();
-        /* 每次会话切换都清除上一会话的偏移目标，避免陈旧目标残留。 */
-        s_stand.offset_valid = false;
-        s_stand.offset_x_cdeg = 0;
-        s_stand.offset_y_cdeg = 0;
         if (!enabled) {
-            /* 退出会话：伺服停止并保持姿态。 */
-            for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
-                stand_axis_snapshot_t snapshot;
-                prv_axis_snapshot(&s_stand.axes[i], &snapshot);
-                prv_hold_position(&s_stand.axes[i], &snapshot);
-            }
+            prv_stop_all(STAND_ERROR_STOPPED);
+        } else if (!prv_direct_speed_any_active()) {
+            s_stand.session_active = true;
+            s_stand.session_last_us = esp_timer_get_time();
+        } else {
+            APP_LOGW(TAG, "session enable ignored while direct speed active");
         }
-        APP_LOGI(TAG, "tracking session %s", enabled ? "started" : "stopped");
+        APP_LOGD(TAG, "tracking session enabled=%d", enabled ? 1 : 0);
         return;
     }
     stand_attention_t attention;
-    if (stand_frame_parse_attention(frame, &attention)) {
-        uint8_t out[STAND_FRAME_MAX_SIZE];
-        const size_t len = stand_frame_build_attention_echo(out, &attention);
-        prv_push_event(out, (uint8_t)len);
+    if (stand_frame_parse_attention(frame, &attention) && (prv_event_budget() > 1)) {
+        uint8_t out[STAND_EVENT_BYTES];
+        prv_push_event(out, stand_frame_build_attention_echo(out, &attention));
     }
 }
 
-/**
- * @brief 处理 0xA6 偏移帧：刷新会话与伺服目标。
- *
- * @param[in] frame 帧。
- */
+/* 跟踪偏移在定位期间不缓存，结束后必须收到新的视觉观测才可重新跟踪。 */
 static void prv_handle_track_offset(const stand_frame_t* frame) {
     stand_track_offset_t offset;
-    if (!stand_frame_parse_track_offset(frame, &offset)) {
+    if (!s_stand.session_active || !stand_frame_parse_track_offset(frame, &offset)) {
         return;
     }
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if ((s_stand.axes[i].active.mask != 0U) || s_stand.axes[i].direct_speed_active) {
+            return;
+        }
+    }
+    s_stand.offset_us = esp_timer_get_time();
     s_stand.offset_valid = true;
     s_stand.offset_lease = offset.lease;
     s_stand.offset_x_cdeg = offset.offset_x_cdeg;
     s_stand.offset_y_cdeg = offset.offset_y_cdeg;
-    if (s_stand.session_active) {
-        s_stand.session_last_us = esp_timer_get_time();
+}
+
+/* 不允许尚未终结的序号复用，避免迟到的 A1 启动另一条指令。 */
+static bool prv_sequence_busy(uint8_t seq) {
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        const stand_axis_t* axis = &s_stand.axes[i];
+        if (((axis->active.mask != 0U) && (axis->active.seq == seq)) ||
+            ((axis->pending.mask != 0U) && (axis->pending.seq == seq)) ||
+            (axis->direct_speed_active && (axis->direct_speed_seq == seq))) {
+            return true;
+        }
+    }
+    uint8_t cursor = s_stand.event_tail;
+    while (cursor != s_stand.event_head) {
+        const uint8_t* bytes = s_stand.events[cursor].bytes;
+        if (((bytes[1] == STAND_CMD_TRAJECTORY_ACK) || (bytes[1] == STAND_CMD_AXIS_DONE) ||
+             (bytes[1] == STAND_CMD_MOTION_ERROR)) && (bytes[3] == seq)) {
+            return true;
+        }
+        cursor = (uint8_t)((cursor + 1U) % STAND_EVENT_QUEUE_DEPTH);
+    }
+    return false;
+}
+
+/* 校验全部角度和续传关系。多轴续传只接在原组之后，不能一部分立即启动、一部分排队。 */
+static stand_motion_error_t prv_validate_blocks(const stand_frame_t* frame, const stand_trajectory_header_t* header,
+                                                uint16_t* duration_ms) {
+    stand_block_cursor_t cursor = {0};
+    stand_trajectory_block_t block;
+    uint8_t busy_mask = 0U;
+    while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
+        const stand_axis_t* axis = &s_stand.axes[block.axis_id];
+        const uint16_t last = block.keyframes[block.count - 1U].delta_ms;
+        if (*duration_ms < last) {
+            *duration_ms = last;
+        }
+        if ((header->continuation != 0U) && (axis->active.mask != 0U)) {
+            if ((axis->pending.mask != 0U) || (axis->active.mask != header->axis_mask)) {
+                return STAND_ERROR_BUSY;
+            }
+            busy_mask |= prv_axis_bit(block.axis_id);
+        }
+        for (uint8_t k = 0U; k < block.count; ++k) {
+            const int16_t pos = block.keyframes[k].position_cdeg;
+            if ((pos < axis->min_cdeg) || (pos > axis->max_cdeg)) {
+                return STAND_ERROR_RANGE;
+            }
+        }
+    }
+    return ((busy_mask == 0U) || (busy_mask == header->axis_mask)) ? STAND_ERROR_NONE : STAND_ERROR_BUSY;
+}
+
+/* 用完整帧的轴数同时预留受理与终态事件。 */
+static uint8_t prv_axis_count(uint8_t mask) {
+    uint8_t count = 0U;
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        if ((mask & prv_axis_bit(i)) != 0U) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/* 只有全部校验通过才替换旧组，切线仍按原协议饱和。 */
+static void prv_load_segment(const stand_trajectory_block_t* block, const stand_trajectory_header_t* header,
+                             int64_t now_us) {
+    stand_axis_t* axis = &s_stand.axes[block->axis_id];
+    const bool queued = (header->continuation != 0U) && (axis->active.mask != 0U);
+    if (!queued) {
+        prv_abort_group(axis, STAND_ERROR_REPLACED, prv_axis_bit(block->axis_id));
+        axis->traj_start_us = now_us;
+        axis->servo_active = false;
+        axis->in_tolerance = false;
+        axis->settling = false;
+    }
+    stand_segment_t* segment = queued ? &axis->pending : &axis->active;
+    segment->seq = header->sequence;
+    segment->mask = header->axis_mask;
+    segment->count = block->count;
+    segment->acks_due = prv_axis_count(header->axis_mask);
+    for (uint8_t k = 0U; k < block->count; ++k) {
+        stand_keyframe_t* point = &segment->points[k];
+        *point = block->keyframes[k];
+        point->tangent_in = (int16_t)fmax(-6000.0, fmin(6000.0, point->tangent_in));
+        point->tangent_out = (int16_t)fmax(-6000.0, fmin(6000.0, point->tangent_out));
     }
 }
 
-/**
- * @brief 处理 A0 停止帧：清在途与排队轨迹，电机保持当前姿态。
- *
- * @param[in] sequence 帧 seq。
- */
-static void prv_handle_trajectory_stop(uint8_t sequence) {
-    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
-        stand_axis_snapshot_t snapshot;
-        prv_axis_snapshot(&s_stand.axes[i], &snapshot);
-        prv_hold_position(&s_stand.axes[i], &snapshot);
-    }
-    APP_LOGI(TAG, "trajectory cleared by stop frame, seq=%u", (unsigned)sequence);
-}
-
-/**
- * @brief 处理 A0 轨迹帧：校验、装填或排队，并按轴回 0xA1。
- *
- * @param[in] frame 帧。
- * @param[in] now_us 当前时间，单位 us。
- */
+/* A0 的结构、参数、容量均在修改运行状态前检查，坏帧不能留下半条轨迹。 */
 static void prv_handle_trajectory(const stand_frame_t* frame, int64_t now_us) {
     stand_trajectory_header_t header;
-    if (!stand_frame_parse_trajectory_header(frame, &header)) {
+    const bool valid = stand_frame_validate_trajectory(frame, &header);
+    if (valid && header.is_stop) {
+        prv_stop_all(STAND_ERROR_STOPPED);
+        APP_LOGI(TAG, "trajectory cleared by stop frame, seq=%u", (unsigned)header.sequence);
         return;
     }
-    if (header.is_stop) {
-        prv_handle_trajectory_stop(header.sequence);
+    uint16_t duration_ms = 0U;
+    stand_motion_error_t error = STAND_ERROR_NONE;
+    if (!valid) {
+        error = STAND_ERROR_FORMAT;
+    } else if (!s_stand.enabled_latch) {
+        error = STAND_ERROR_DISABLED;
+    } else if (prv_direct_speed_any_active()) {
+        error = STAND_ERROR_BUSY;
+    } else if (!stand_motion_is_ready()) {
+        error = STAND_ERROR_NOT_READY;
+    } else if (prv_sequence_busy(header.sequence) || (prv_event_budget() <= 2 * prv_axis_count(header.axis_mask))) {
+        error = STAND_ERROR_BUSY;
+    } else {
+        error = prv_validate_blocks(frame, &header, &duration_ms);
+    }
+    if (error != STAND_ERROR_NONE) {
+        const stand_motion_failure_t rejected = {
+            .reason = error,
+            .accepted = false,
+            .sequence = frame->length >= 2U ? frame->payload[1] : 0U,
+            .mask = frame->length >= 3U ? frame->payload[2] : 0U,
+        };
+        prv_report_error(&rejected);
         return;
     }
-    if (!s_stand.enabled_latch || !stand_motion_is_ready()) {
-        return; /* 未使能或未就绪：忽略，不回确认。 */
+    s_stand.offset_valid = false;
+    stand_block_cursor_t cursor = {0};
+    stand_trajectory_block_t block;
+    uint8_t out[STAND_EVENT_BYTES];
+    /* A1 的预计时长取组内最长段，保留 900 ms 估值并防止 u16 加法回绕。 */
+    const uint32_t estimate = (uint32_t)duration_ms + STAND_TRAJECTORY_TAIL_MS;
+    uint16_t ack_ms = estimate > UINT16_MAX ? UINT16_MAX : (uint16_t)estimate;
+    while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
+        prv_load_segment(&block, &header, now_us);
+        prv_push_event(out, stand_frame_build_trajectory_ack(out, header.sequence, ack_ms));
+        ack_ms = 0U;
     }
-    bool first_axis = true;
-    stand_block_cursor_t cursor = {.offset = 0};
-    for (;;) {
-        stand_trajectory_block_t block;
-        if (!stand_frame_next_trajectory_block(frame, &cursor, &block)) {
-            break;
-        }
-        const uint8_t axis_id = block.axis_id;
-        const uint8_t count = block.count;
-        if (axis_id >= STAND_AXIS_COUNT) {
-            continue; /* 轴编号超出三轴范围：忽略，不回确认。 */
-        }
-        stand_axis_t* axis = &s_stand.axes[axis_id];
-        if (count < 2) {
-            continue; /* 单关键帧不构成轨迹，忽略。 */
-        }
-        /* 切线饱和 ±6000 cdps。 */
-        for (uint8_t k = 0; k < count; ++k) {
-            if (block.keyframes[k].tangent_in > 6000) {
-                block.keyframes[k].tangent_in = 6000;
-            } else if (block.keyframes[k].tangent_in < -6000) {
-                block.keyframes[k].tangent_in = -6000;
-            }
-            if (block.keyframes[k].tangent_out > 6000) {
-                block.keyframes[k].tangent_out = 6000;
-            } else if (block.keyframes[k].tangent_out < -6000) {
-                block.keyframes[k].tangent_out = -6000;
-            }
-        }
-        const bool queue_behind = (header.continuation != 0) && axis->traj_active;
-        stand_keyframe_t* dest = axis->keyframes;
-        uint8_t* dest_count = &axis->keyframe_count;
-        uint8_t* dest_seq = &axis->traj_seq;
-        bool* dest_active = &axis->traj_active;
-        int64_t* dest_start = &axis->traj_start_us;
-        if (queue_behind) {
-            if (axis->pending_valid || count > STAND_TRAJECTORY_KEYFRAME_CAPACITY) {
-                continue; /* 排队位已满，丢弃该轴续传。 */
-            }
-            dest = axis->pending_keyframes;
-            dest_count = &axis->pending_count;
-            dest_seq = &axis->pending_seq;
-            dest_active = &axis->pending_valid;
-            dest_start = NULL;
-        } else if (count > STAND_TRAJECTORY_KEYFRAME_CAPACITY) {
-            continue; /* 超出本地容量，忽略。 */
-        }
-        memcpy(dest, block.keyframes, sizeof(stand_keyframe_t) * count);
-        *dest_count = count;
-        *dest_seq = header.sequence;
-        *dest_active = true;
-        if (dest_start != NULL) {
-            *dest_start = now_us;
-        }
-        /* 回 0xA1：首条 durMs=末帧+900ms，后续条 0（抓包推断语义）。 */
-        const uint16_t duration_ms =
-            first_axis ? (uint16_t)(block.keyframes[count - 1].delta_ms + STAND_TRAJECTORY_TAIL_MS) : 0;
-        first_axis = false;
-        uint8_t out[STAND_FRAME_MAX_SIZE];
-        const size_t len = stand_frame_build_trajectory_ack(out, header.sequence, duration_ms);
-        prv_push_event(out, (uint8_t)len);
-        APP_LOGI(TAG, "trajectory accepted, seq=%u axis=%u kf=%u queued=%d", (unsigned)header.sequence,
-                 (unsigned)axis_id, (unsigned)count, queue_behind ? 1 : 0);
-        /* 使能该轴输出以执行轨迹。 */
-        stand_axis_snapshot_t snapshot;
-        prv_axis_snapshot(axis, &snapshot);
-        prv_enable_output(axis, &snapshot);
-    }
+    APP_LOGI(TAG, "trajectory accepted, seq=%u mask=%u duration=%ums", (unsigned)header.sequence,
+             (unsigned)header.axis_mask, (unsigned)duration_ms);
 }
 
+
+/* 0xB0/0xB1 公共拒绝回执：从原始帧尽量取出 seq 与 axis mask。 */
+static void prv_reject_direct_frame(const stand_frame_t* frame, stand_motion_error_t reason) {
+    const uint8_t seq = (frame->length >= 1U) ? frame->payload[0] : 0U;
+    uint8_t mask = 0U;
+    if (frame->length >= 2U && frame->payload[1] < STAND_DIRECT_AXIS_COUNT) {
+        mask = prv_axis_bit(frame->payload[1]);
+    }
+    const stand_motion_failure_t failure = {
+        .sequence = seq, .mask = mask, .accepted = false, .reason = reason, .cause_mask = mask,
+    };
+    prv_report_error(&failure);
+}
+
+/* 0xB0 直接角度：合成两关键帧复用 A0 轨迹执行、验收与回执。 */
+static void prv_handle_direct_angle(const stand_frame_t* frame, int64_t now_us) {
+    stand_direct_angle_t request;
+    if (!stand_frame_parse_direct_angle(frame, &request)) {
+        prv_reject_direct_frame(frame, STAND_ERROR_FORMAT);
+        return;
+    }
+    const uint8_t axis_id = request.axis_id;
+    const uint8_t mask = prv_axis_bit(axis_id);
+    stand_axis_t* axis = &s_stand.axes[axis_id];
+    stand_motion_error_t error = STAND_ERROR_NONE;
+    if (request.duration_ms == 0U) {
+        error = STAND_ERROR_RANGE;
+    } else if (!s_stand.enabled_latch) {
+        error = STAND_ERROR_DISABLED;
+    } else if (prv_direct_speed_any_active()) {
+        error = STAND_ERROR_BUSY;
+    } else if (!stand_motion_is_ready()) {
+        error = STAND_ERROR_NOT_READY;
+    } else if (prv_sequence_busy(request.sequence) || (axis->active.mask != 0U) || (axis->pending.mask != 0U) ||
+               (prv_event_budget() <= 2)) {
+        error = STAND_ERROR_BUSY;
+    }
+    double start_raw = 0.0;
+    double target_cdeg = 0.0;
+    if (error == STAND_ERROR_NONE) {
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(axis, &snapshot);
+        start_raw = prv_motor_rad_to_axis_cdeg(axis, snapshot.angle_rad);
+        target_cdeg = request.relative ? round(start_raw + (double)request.value_cdeg) : (double)request.value_cdeg;
+        if (!isfinite(start_raw) || !isfinite(target_cdeg) || (target_cdeg < (double)axis->min_cdeg) ||
+            (target_cdeg > (double)axis->max_cdeg)) {
+            error = STAND_ERROR_RANGE;
+        }
+    }
+    if (error != STAND_ERROR_NONE) {
+        const stand_motion_failure_t failure = {
+            .sequence = request.sequence, .mask = mask, .accepted = false, .reason = error, .cause_mask = mask,
+        };
+        prv_report_error(&failure);
+        return;
+    }
+    stand_trajectory_block_t block;
+    memset(&block, 0, sizeof(block));
+    block.axis_id = axis_id;
+    block.count = 2U;
+    block.keyframes[0].delta_ms = 0U;
+    block.keyframes[0].position_cdeg = (int16_t)lround(prv_clamp_to_envelope(axis, start_raw));
+    block.keyframes[1].delta_ms = request.duration_ms;
+    block.keyframes[1].position_cdeg = (int16_t)lround(target_cdeg);
+    stand_trajectory_header_t header = {
+        .is_stop = false,
+        .sequence = request.sequence,
+        .axis_mask = mask,
+        .continuation = 0U,
+    };
+    s_stand.offset_valid = false;
+    prv_load_segment(&block, &header, now_us);
+    const uint32_t estimate = (uint32_t)request.duration_ms + STAND_TRAJECTORY_TAIL_MS;
+    const uint16_t ack_ms = estimate > UINT16_MAX ? UINT16_MAX : (uint16_t)estimate;
+    uint8_t out[STAND_EVENT_BYTES];
+    prv_push_event(out, stand_frame_build_trajectory_ack(out, request.sequence, ack_ms));
+    APP_LOGI(TAG, "direct angle accepted, seq=%u axis=%u relative=%d start=%.1f target=%.1f dur=%ums",
+             (unsigned)request.sequence, (unsigned)axis_id, request.relative ? 1 : 0, start_raw, target_cdeg,
+             (unsigned)request.duration_ms);
+}
+
+/* 0xB1 直接速度：校验范围后交给周期任务完成停机/模式切换、心跳与定时。 */
+static void prv_handle_direct_speed(const stand_frame_t* frame, int64_t now_us) {
+    stand_direct_speed_t request;
+    if (!stand_frame_parse_direct_speed(frame, &request)) {
+        prv_reject_direct_frame(frame, STAND_ERROR_FORMAT);
+        return;
+    }
+    const uint8_t axis_id = request.axis_id;
+    const uint8_t mask = prv_axis_bit(axis_id);
+    stand_axis_t* axis = &s_stand.axes[axis_id];
+    stand_motion_error_t error = STAND_ERROR_NONE;
+    uint8_t busy = 0U;
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        const stand_axis_t* item = &s_stand.axes[i];
+        if ((item->active.mask != 0U) || (item->pending.mask != 0U) || item->direct_speed_active) {
+            busy = 1U;
+        }
+    }
+    if (!s_stand.enabled_latch) {
+        error = STAND_ERROR_DISABLED;
+    } else if (busy || s_stand.session_active) {
+        error = STAND_ERROR_BUSY;
+    } else if (!stand_motion_is_ready()) {
+        error = STAND_ERROR_NOT_READY;
+    } else if (prv_sequence_busy(request.sequence) || (prv_event_budget() <= 2)) {
+        error = STAND_ERROR_BUSY;
+    } else if (request.rpm == 0) {
+        error = STAND_ERROR_RANGE;
+    } else if (axis->is_brushed) {
+        if (fabs((double)request.rpm) > (double)BRUSHED_MAX_SPEED_RPM) {
+            error = STAND_ERROR_RANGE;
+        }
+    } else {
+        foc_params_t params = {0};
+        foc_motor_get_params(axis->motor_id, &params);
+        if (fabs((double)request.rpm) > (double)params.velocity_limit_rpm) {
+            error = STAND_ERROR_RANGE;
+        }
+    }
+    if (error != STAND_ERROR_NONE) {
+        const stand_motion_failure_t failure = {
+            .sequence = request.sequence, .mask = mask, .accepted = false, .reason = error, .cause_mask = mask,
+        };
+        prv_report_error(&failure);
+        return;
+    }
+    axis->direct_speed_active = true;
+    axis->direct_speed_configured = false;
+    axis->direct_speed_running = false;
+    axis->direct_speed_timed = request.duration_ms != 0U;
+    axis->direct_speed_seq = request.sequence;
+    axis->direct_speed_rpm = request.rpm;
+    axis->direct_speed_duration_ms = request.duration_ms;
+    axis->direct_speed_start_us = now_us;
+    axis->direct_speed_deadline_us = 0;
+    uint8_t out[STAND_EVENT_BYTES];
+    prv_push_event(out, stand_frame_build_trajectory_ack(out, request.sequence, request.duration_ms));
+    APP_LOGI(TAG, "direct speed accepted, seq=%u axis=%u rpm=%d duration=%ums",
+             (unsigned)request.sequence, (unsigned)axis_id, (int)request.rpm,
+             (unsigned)request.duration_ms);
+}
+
+/* 运控层初始化一次，重复调用不得覆盖锁和活跃运动。 */
 esp_err_t stand_motion_init(void) {
+    if (s_stand.lock != NULL) {
+        return ESP_OK;
+    }
     memset(&s_stand, 0, sizeof(s_stand));
     /* axis0=yaw -> M1（FOC pan，符号取反），包络 ±90°。 */
     s_stand.axes[0].axis_id = 0;
@@ -643,12 +1020,12 @@ esp_err_t stand_motion_init(void) {
     s_stand.axes[0].axis_sign = -1;
     s_stand.axes[0].min_cdeg = -9000;
     s_stand.axes[0].max_cdeg = 9000;
-    /* axis1=pitch -> M3（YF-80 有刷 tilt，编码器实测位置闭环），包络维持 −12°~+6°。 */
+    /* axis1=pitch -> M3（YF-80 有刷 tilt，编码器实测位置闭环），包络 −45°~+90°。 */
     s_stand.axes[1].axis_id = 1;
     s_stand.axes[1].is_brushed = true;
     s_stand.axes[1].axis_sign = +1;
-    s_stand.axes[1].min_cdeg = -1200;
-    s_stand.axes[1].max_cdeg = 600;
+    s_stand.axes[1].min_cdeg = -4500;
+    s_stand.axes[1].max_cdeg = 9000;
     /* axis2=roll -> M2（FOC roll，直接映射），包络含负横屏保持态。 */
     s_stand.axes[2].axis_id = 2;
     s_stand.axes[2].motor_id = 1;
@@ -663,106 +1040,243 @@ esp_err_t stand_motion_init(void) {
     return ESP_OK;
 }
 
-void stand_motion_handle_frame(const stand_frame_t* frame) {
-    if (frame == NULL) {
+/* 每次处理控制帧之前也检查保活，迟到的保活不能让已经超时的会话复活。 */
+static void prv_expire_session(int64_t now_us) {
+    if (s_stand.session_active && (now_us - s_stand.session_last_us > STAND_SESSION_TIMEOUT_US)) {
+        prv_stop_all(STAND_ERROR_SESSION);
+        APP_LOGI(TAG, "tracking session timeout, hold position");
+    }
+    if (s_stand.offset_valid && (now_us - s_stand.offset_us > STAND_SESSION_TIMEOUT_US)) {
+        s_stand.offset_valid = false;
+    }
+}
+
+/* 消费 stand 任务取出的帧，断连或退订前已经取出的旧帧必须丢弃。 */
+void stand_motion_handle_frame(const stand_frame_t* frame, uint32_t generation) {
+    if ((frame == NULL) || (s_stand.lock == NULL)) {
         return;
     }
     xSemaphoreTake(s_stand.lock, portMAX_DELAY);
+    if (!s_stand.link_up || (generation != s_stand.generation)) {
+        xSemaphoreGive(s_stand.lock);
+        return;
+    }
     const int64_t now_us = esp_timer_get_time();
+    prv_expire_session(now_us);
     switch (frame->command) {
-    case STAND_CMD_HEARTBEAT:
-        prv_handle_heartbeat();
-        break;
-    case STAND_CMD_ENABLE:
-        prv_handle_enable();
-        break;
-    case STAND_CMD_SESSION:
-        prv_handle_session(frame);
-        break;
-    case STAND_CMD_TRACK_OFFSET:
-        if (s_stand.enabled_latch) {
-            prv_handle_track_offset(frame);
-        }
-        break;
-    case STAND_CMD_TRAJECTORY:
-        prv_handle_trajectory(frame, now_us);
-        break;
-    default:
-        break;
+        case STAND_CMD_HEARTBEAT:
+            if (frame->length == 0U) {
+                prv_handle_heartbeat();
+            }
+            break;
+        case STAND_CMD_ENABLE:
+            if ((frame->length == 1U) && (frame->payload[0] == 1U)) {
+                s_stand.enabled_latch = true;
+                APP_LOGI(TAG, "protocol enable latched");
+            }
+            break;
+        case STAND_CMD_SESSION:
+            prv_handle_session(frame);
+            break;
+        case STAND_CMD_TRACK_OFFSET:
+            if (s_stand.enabled_latch && stand_motion_is_ready()) {
+                prv_handle_track_offset(frame);
+            }
+            break;
+        case STAND_CMD_TRAJECTORY:
+            prv_handle_trajectory(frame, now_us);
+            break;
+        case STAND_CMD_DIRECT_ANGLE:
+            prv_handle_direct_angle(frame, now_us);
+            break;
+        case STAND_CMD_DIRECT_SPEED:
+            prv_handle_direct_speed(frame, now_us);
+            break;
+        default:
+            break;
     }
     xSemaphoreGive(s_stand.lock);
 }
 
+/* A6 仍是偏移伺服。没有租约、已过期或者仅有 roll 位时不启动对应电机。 */
+static void prv_track_axis(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot, float dt_s) {
+    const uint8_t id = axis->axis_id;
+    const uint16_t lease = id == 0U ? STAND_LEASE_YAW : STAND_LEASE_PITCH;
+    if (!s_stand.session_active || !s_stand.offset_valid || (id > 1U) ||
+        ((s_stand.offset_lease & lease) == 0U)) {
+        if (axis->servo_active) {
+            prv_hold_position(axis, snapshot);
+        }
+        return;
+    }
+    const stand_servo_input_t servo = {
+        .offset_cdeg = id == 0U ? s_stand.offset_x_cdeg : s_stand.offset_y_cdeg,
+        .dt_s = dt_s,
+    };
+    if (!prv_enable_output(axis, snapshot) || !snapshot->running || !snapshot->position_mode) {
+        return;
+    }
+    prv_tick_servo(axis, &servo);
+    axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, axis->servo_target_cdeg);
+    if (prv_axis_update_target(axis, axis->hold_target_rad) != ESP_OK) {
+        s_stand.offset_valid = false;
+        prv_hold_position(axis, snapshot);
+    }
+}
+
+/* 后端停机、反馈失效或故障都不允许自动重启本次运动。 */
+static stand_motion_error_t prv_check_output(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot,
+                                             int64_t now_us) {
+    /* 编码器读失败会同时触发后端故障，优先把可诊断的原因回传给主机。 */
+    if (snapshot->encoder_failed) {
+        return STAND_ERROR_FEEDBACK;
+    }
+    if (snapshot->fault) {
+        return snapshot->stalled ? STAND_ERROR_STALL : STAND_ERROR_DRIVE;
+    }
+    if (!snapshot->zero_ready || snapshot->aligning) {
+        return STAND_ERROR_FEEDBACK;
+    }
+    if (axis->output_enabled) {
+        if (snapshot->running && snapshot->position_mode) {
+            prv_axis_heartbeat(axis);
+        } else if (now_us - axis->enable_request_us > STAND_OUTPUT_REENABLE_GRACE_US) {
+            axis->output_enabled = false;
+            return STAND_ERROR_STOPPED;
+        }
+    }
+    return STAND_ERROR_NONE;
+}
+
+
+/* 直接速度状态机：准备/等待运行/刷新心跳/定时完成；错误返回给调用方回 A8。 */
+static stand_motion_error_t prv_tick_direct_speed(stand_axis_t* axis, const stand_axis_snapshot_t* snapshot,
+                                                  int64_t now_us, bool* completed) {
+    *completed = false;
+    if (snapshot->encoder_failed) {
+        return STAND_ERROR_FEEDBACK;
+    }
+    if (snapshot->fault) {
+        return snapshot->stalled ? STAND_ERROR_STALL : STAND_ERROR_DRIVE;
+    }
+    if (snapshot->aligning || !snapshot->zero_ready) {
+        return STAND_ERROR_FEEDBACK;
+    }
+    if (!axis->direct_speed_configured) {
+        if (snapshot->running) {
+            /* 先在原模式下停机，等待进入 IDLE 后再配置速度模式。 */
+            prv_axis_stop(axis);
+            axis->output_enabled = false;
+            if (now_us - axis->direct_speed_start_us > (int64_t)STAND_DIRECT_SPEED_PREP_TIMEOUT_US) {
+                return STAND_ERROR_DRIVE;
+            }
+            return STAND_ERROR_NONE;
+        }
+        esp_err_t err = ESP_OK;
+        if (axis->is_brushed) {
+            err = brushed_motor_set_mode(BRUSHED_MODE_VELOCITY, (double)axis->direct_speed_rpm);
+            if (err == ESP_OK) {
+                err = brushed_motor_set_enabled(true);
+            }
+        } else {
+            err = foc_motor_set_mode(axis->motor_id, FOC_MODE_VELOCITY, (double)axis->direct_speed_rpm);
+            if (err == ESP_OK) {
+                err = foc_motor_set_enabled(axis->motor_id, true);
+            }
+        }
+        if (err != ESP_OK) {
+            return STAND_ERROR_DRIVE;
+        }
+        axis->output_enabled = true;
+        axis->enable_request_us = now_us;
+        axis->direct_speed_configured = true;
+        return STAND_ERROR_NONE;
+    }
+    if (!axis->direct_speed_running) {
+        if (snapshot->running && snapshot->velocity_mode) {
+            axis->direct_speed_running = true;
+            axis->direct_speed_deadline_us = now_us + (int64_t)axis->direct_speed_duration_ms * 1000LL;
+            return STAND_ERROR_NONE;
+        }
+        if (now_us - axis->enable_request_us > (int64_t)STAND_DIRECT_SPEED_PREP_TIMEOUT_US) {
+            return STAND_ERROR_DRIVE;
+        }
+        prv_axis_heartbeat(axis);
+        return STAND_ERROR_NONE;
+    }
+    prv_axis_heartbeat(axis);
+    if (!snapshot->running || !snapshot->velocity_mode) {
+        return STAND_ERROR_STOPPED;
+    }
+    if (axis->direct_speed_timed && (now_us >= axis->direct_speed_deadline_us)) {
+        const uint8_t seq = axis->direct_speed_seq;
+        const uint8_t bit = prv_axis_bit(axis->axis_id);
+        const uint8_t axis_id = axis->axis_id;
+        prv_axis_stop(axis);
+        axis->output_enabled = false;
+        prv_direct_speed_clear(axis);
+        uint8_t out[STAND_EVENT_BYTES];
+        prv_push_event(out, stand_frame_build_axis_done(out, seq, bit));
+        APP_LOGI(TAG, "direct speed complete, seq=%u axis=%u", (unsigned)seq, (unsigned)axis_id);
+        *completed = true;
+    }
+    return STAND_ERROR_NONE;
+}
+
+/* 先采集和推进每轴，再检查每组；任何单轴失败都先于完成事件处理。 */
 void stand_motion_tick(const stand_tick_input_t* input) {
-    if (input == NULL) {
+    if ((input == NULL) || (s_stand.lock == NULL)) {
         return;
     }
     xSemaphoreTake(s_stand.lock, portMAX_DELAY);
-    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+    prv_expire_session(input->now_us);
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
         stand_axis_t* axis = &s_stand.axes[i];
         stand_axis_snapshot_t snapshot;
         prv_axis_snapshot(axis, &snapshot);
+        if (snapshot.aligning) {
+            /* FOC 再次对齐会更新内部角度原点，不能复用之前的映射。 */
+            axis->zero_valid = false;
+        }
         prv_capture_zero(axis, &snapshot);
-        if (snapshot.fault) {
-            if (axis->output_enabled || axis->traj_active) {
-                APP_LOGW(TAG, "axis fault detected, hold state cleared, axis=%u",
-                         (unsigned)axis->axis_id);
+        if (axis->direct_speed_active) {
+            bool completed = false;
+            const stand_motion_error_t direct_error =
+                prv_tick_direct_speed(axis, &snapshot, input->now_us, &completed);
+            if (direct_error != STAND_ERROR_NONE) {
+                s_stand.offset_valid = false;
+                prv_abort_direct_speed(axis, direct_error);
             }
-            prv_disable_output(axis, &snapshot);
             continue;
         }
-        if (axis->output_enabled) {
-            if (snapshot.running) {
-                /* 电机运行中 1.5 s 无心跳即停机；stand 任务作为本地控制器每拍续期。 */
-                prv_axis_heartbeat(axis);
-            } else if (snapshot.idle &&
-                       ((input->now_us - axis->enable_request_us) > STAND_OUTPUT_REENABLE_GRACE_US)) {
-                /* 电机侧已停机（如外部 STOP）：清除标记，使后续运动命令可重新使能。 */
-                APP_LOGW(TAG, "axis output stopped by motor, re-arm, axis=%u", (unsigned)axis->axis_id);
-                axis->output_enabled = false;
-            }
+        stand_motion_error_t error = prv_check_output(axis, &snapshot, input->now_us);
+        if ((error == STAND_ERROR_NONE) && (axis->active.mask != 0U)) {
+            error = prv_tick_trajectory(axis, &snapshot, input->now_us);
+        } else if (error == STAND_ERROR_NONE) {
+            prv_track_axis(axis, &snapshot, input->dt_s);
         }
-        if (axis->traj_active) {
-            /* 轨迹执行需要输出：零点就绪后自动使能。 */
-            prv_enable_output(axis, &snapshot);
-        }
-        prv_tick_trajectory(axis, &snapshot, input->now_us);
-        /* A6 伺服：会话生效、无在途轨迹、对应轴租约位置位时驱动。
-         * 协议仅提供 offsetX/offsetY：axis0(yaw) 消费 offsetX、axis1(pitch) 消费 offsetY；
-         * axis2(roll) 无偏移字段，仅由 0xA0 轨迹驱动。 */
-        const bool servo_allowed =
-            s_stand.enabled_latch && s_stand.session_active && !axis->traj_active && axis->zero_valid;
-        if (servo_allowed && s_stand.offset_valid && (i <= 1)) {
-            const stand_servo_input_t servo_input = {
-                .offset_cdeg = (i == 0) ? s_stand.offset_x_cdeg : s_stand.offset_y_cdeg,
-                .lease_active = (s_stand.offset_lease & ((i == 0) ? STAND_LEASE_YAW : STAND_LEASE_PITCH)) != 0,
-                .dt_s = input->dt_s,
-            };
-            prv_tick_servo(axis, &servo_input);
-            prv_enable_output(axis, &snapshot);
-            if (axis->output_enabled) {
-                axis->hold_target_rad = prv_axis_cdeg_to_motor_rad(axis, axis->servo_target_cdeg);
-                (void)prv_axis_update_target(axis, axis->hold_target_rad);
+        if (error != STAND_ERROR_NONE) {
+            s_stand.offset_valid = false;
+            if (axis->active.mask != 0U) {
+                prv_abort_group(axis, error, prv_axis_bit(i));
+            } else if (axis->output_enabled || axis->servo_active) {
+                prv_hold_position(axis, &snapshot);
             }
         }
     }
-    /* 会话看门狗：0x81 与 A6 均静默超过阈值即失效，停止运动并保持姿态。 */
-    if (s_stand.session_active && s_stand.session_last_us > 0 &&
-        (input->now_us - s_stand.session_last_us) > STAND_SESSION_TIMEOUT_US) {
-        s_stand.session_active = false;
-        s_stand.offset_valid = false;
-        s_stand.offset_x_cdeg = 0;
-        s_stand.offset_y_cdeg = 0;
-        for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
-            stand_axis_snapshot_t snapshot;
-            prv_axis_snapshot(&s_stand.axes[i], &snapshot);
-            prv_hold_position(&s_stand.axes[i], &snapshot);
+    uint8_t checked = 0U;
+    const int64_t now_us = esp_timer_get_time();
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_t* axis = &s_stand.axes[i];
+        if ((axis->active.mask != 0U) && ((checked & prv_axis_bit(i)) == 0U)) {
+            checked |= axis->active.mask;
+            prv_check_group(axis, now_us);
         }
-        APP_LOGI(TAG, "tracking session timeout, hold position");
     }
     xSemaphoreGive(s_stand.lock);
 }
 
+/* 读取队首，提交给 NimBLE 前保留事件。 */
 bool stand_motion_peek_event(stand_frame_t* frame) {
     if (frame == NULL) {
         return false;
@@ -779,6 +1293,25 @@ bool stand_motion_peek_event(stand_frame_t* frame) {
     return has_event;
 }
 
+/* A1 成功提交后才启动整组。续传的起点由上一组真正完成的时刻决定。 */
+static void prv_ack_submitted(uint8_t seq) {
+    const int64_t now_us = esp_timer_get_time();
+    for (uint8_t i = 0U; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_t* axis = &s_stand.axes[i];
+        stand_segment_t* segment = &axis->active;
+        if (segment->seq != seq) {
+            segment = &axis->pending;
+        }
+        if ((segment->mask != 0U) && (segment->seq == seq) && (segment->acks_due != 0U)) {
+            --segment->acks_due;
+            if ((segment == &axis->active) && (segment->acks_due == 0U)) {
+                axis->traj_start_us = now_us;
+            }
+        }
+    }
+}
+
+/* 只有 BLE 提交成功后才移走队首。 */
 bool stand_motion_pop_event(stand_frame_t* frame) {
     if (frame == NULL) {
         return false;
@@ -790,12 +1323,16 @@ bool stand_motion_pop_event(stand_frame_t* frame) {
         frame->command = event->bytes[1];
         frame->length = event->bytes[2];
         memcpy(frame->payload, &event->bytes[3], frame->length);
+        if (frame->command == STAND_CMD_TRAJECTORY_ACK) {
+            prv_ack_submitted(frame->payload[0]);
+        }
         s_stand.event_tail = (uint8_t)((s_stand.event_tail + 1) % STAND_EVENT_QUEUE_DEPTH);
     }
     xSemaphoreGive(s_stand.lock);
     return has_event;
 }
 
+/* 0x85 保留原始布局，通过状态区分轨迹执行、收敛等待与无效反馈。 */
 size_t stand_motion_build_feedback(uint8_t* out, int64_t now_us) {
     if (out == NULL) {
         return 0;
@@ -809,69 +1346,94 @@ size_t stand_motion_build_feedback(uint8_t* out, int64_t now_us) {
     memset(&feedback, 0, sizeof(feedback));
     uint16_t queue_remaining_ms = 0;
     bool moving = false;
+    bool settling = false;
+    bool invalid = false;
     for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
         const stand_axis_t* axis = &s_stand.axes[i];
+        stand_axis_snapshot_t snapshot;
+        prv_axis_snapshot(axis, &snapshot);
+        if (!axis->zero_valid || !snapshot.zero_ready || snapshot.fault || snapshot.aligning) {
+            invalid = true;
+        }
         if (axis->zero_valid) {
-            stand_axis_snapshot_t snapshot;
-            prv_axis_snapshot(axis, &snapshot);
             double position_cdeg = prv_motor_rad_to_axis_cdeg(axis, snapshot.angle_rad);
             if (position_cdeg > 32767.0) {
                 position_cdeg = 32767.0;
             } else if (position_cdeg < -32768.0) {
                 position_cdeg = -32768.0;
             }
-            feedback.measured_cdeg[i] = (int16_t)position_cdeg;
-            double target = axis->servo_target_cdeg;
+            feedback.measured_cdeg[i] = (int16_t)lround(position_cdeg);
+            double target = axis->direct_speed_active ? position_cdeg : axis->servo_target_cdeg;
             if (target > 32767.0) {
                 target = 32767.0;
             } else if (target < -32768.0) {
                 target = -32768.0;
             }
-            feedback.target_cdeg[i] = (int16_t)target;
+            feedback.target_cdeg[i] = (int16_t)lround(target);
         }
-        const uint16_t remaining = prv_traj_remaining_ms(axis, now_us);
+        uint16_t remaining = 0U;
+        if (axis->direct_speed_active) {
+            if (axis->direct_speed_timed && axis->direct_speed_running &&
+                (axis->direct_speed_deadline_us > now_us)) {
+                const int64_t rem_ms = (axis->direct_speed_deadline_us - now_us) / 1000LL;
+                remaining = rem_ms > 65535 ? 65535U : (uint16_t)rem_ms;
+            }
+        } else {
+            remaining = prv_traj_remaining_ms(axis, now_us);
+        }
         if (remaining > queue_remaining_ms) {
             queue_remaining_ms = remaining;
         }
-        if (axis->traj_active || axis->servo_active) {
+        if (axis->direct_speed_active) {
+            moving = true;
+        } else if (axis->settling) {
+            settling = true;
+        } else if ((axis->active.mask != 0U) || axis->servo_active) {
             moving = true;
         }
     }
     feedback.queue_remaining_ms = queue_remaining_ms;
-    feedback.status = moving ? STAND_STATUS_MOVING : STAND_STATUS_READY;
+    feedback.status = settling ? STAND_STATUS_SETTLING : STAND_STATUS_READY;
+    if (invalid || moving) {
+        feedback.status = invalid ? STAND_STATUS_INVALID : STAND_STATUS_MOVING;
+    }
     feedback.mcu_clock = (uint32_t)((uint64_t)now_us * STAND_MCU_TICKS_PER_MS / 1000ULL);
     const size_t len = stand_frame_build_feedback(out, &feedback);
     xSemaphoreGive(s_stand.lock);
     return len;
 }
 
-void stand_motion_set_link(bool connected) {
+/* 退订和断连均清除运动、使能与旧事件。保留本次上电的零点。 */
+void stand_motion_set_link(bool connected, uint32_t generation) {
+    if (s_stand.lock == NULL) {
+        return;
+    }
     xSemaphoreTake(s_stand.lock, portMAX_DELAY);
-    if (s_stand.link_up && !connected) {
-        /* 断连：停止轨迹与伺服，保持位置闭环并把目标钉在当前实测角度
-         * （不关断输出，与 keepalive 超时路径一致），清使能锁存、会话与陈目标。 */
+    s_stand.generation = generation;
+    /* 仍在同一订阅中切换代号表示 RX 溢出。保留通知队列，把已受理业务逐笔终结。 */
+    if (s_stand.link_up && connected) {
         s_stand.enabled_latch = false;
-        s_stand.session_active = false;
-        s_stand.offset_valid = false;
-        s_stand.offset_x_cdeg = 0;
-        s_stand.offset_y_cdeg = 0;
-        for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
-            stand_axis_snapshot_t snapshot;
-            prv_axis_snapshot(&s_stand.axes[i], &snapshot);
-            prv_hold_position(&s_stand.axes[i], &snapshot);
-        }
-        APP_LOGI(TAG, "link down, motion stopped and position held");
+        prv_stop_all(STAND_ERROR_RX_OVERFLOW);
+    } else if (s_stand.link_up && !connected) {
+        s_stand.link_up = false;
+        s_stand.enabled_latch = false;
+        prv_stop_all(STAND_ERROR_STOPPED);
+        s_stand.event_head = 0U;
+        s_stand.event_tail = 0U;
+        APP_LOGI(TAG, "link down, FOC held and pitch released");
     }
     s_stand.link_up = connected;
     xSemaphoreGive(s_stand.lock);
 }
 
+/* 三轴都必须已捕获有效零点并有新鲜反馈，才能受理定位。 */
 bool stand_motion_is_ready(void) {
-    /* 两路 FOC 电机需对齐且反馈有效；有刷电机 3 需驱动就绪且无故障。 */
+    /* 两路 FOC 对齐且 M3 已有有效编码器反馈；控制入口不抢占其它运行模式。 */
     for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
         stand_axis_snapshot_t snapshot;
         prv_axis_snapshot(&s_stand.axes[i], &snapshot);
-        if (snapshot.fault || snapshot.aligning || !snapshot.zero_ready) {
+        if (s_stand.axes[i].direct_speed_active || !s_stand.axes[i].zero_valid || snapshot.fault ||
+            snapshot.aligning || !snapshot.zero_ready || (snapshot.running && !snapshot.position_mode)) {
             return false;
         }
     }
