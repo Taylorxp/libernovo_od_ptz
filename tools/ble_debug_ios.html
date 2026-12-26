@@ -342,7 +342,7 @@
       <div class="item"><div class="k">0x85 帧计数</div><div class="v" id="fbCount">0</div></div>
       <div class="item"><div class="k">静止就绪判据</div><div class="v small" id="fbReadiness">—</div></div>
     </div>
-    <div class="hint">axis0=yaw/pan（M1）、axis1=pitch/tilt（M3 有刷）、axis2=roll（M2）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、三轴目标在包络内且实测/目标容差内连续 20 帧。</div>
+    <div class="hint">axis0=yaw/pan（M1）、axis1=pitch/tilt（M3 有刷）、axis2=roll（M2）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、三轴误差连续 200 ms 不超过 ±0.20°。该显示仅供观察，定位结果按本次序号的回执判定。</div>
   </section>
 
   <section class="panel wide" id="panel-quick">
@@ -362,6 +362,7 @@
         <div class="kv">
           <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx0M">—</span> cdeg / <span id="qAx0Mdeg">—</span></div></div>
           <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx0T">—</span> cdeg / <span id="qAx0Tdeg">—</span></div></div>
+          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr0">—</div></div>
         </div>
         <div class="quick-buttons">
           <button type="button" data-quick-axis="0" data-quick-dir="-1" disabled>−步进</button>
@@ -374,6 +375,7 @@
         <div class="kv">
           <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx1M">—</span> cdeg / <span id="qAx1Mdeg">—</span></div></div>
           <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx1T">—</span> cdeg / <span id="qAx1Tdeg">—</span></div></div>
+          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr1">—</div></div>
         </div>
         <div class="quick-buttons">
           <button type="button" data-quick-axis="1" data-quick-dir="-1" disabled>−步进</button>
@@ -386,6 +388,7 @@
         <div class="kv">
           <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx2M">—</span> cdeg / <span id="qAx2Mdeg">—</span></div></div>
           <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx2T">—</span> cdeg / <span id="qAx2Tdeg">—</span></div></div>
+          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr2">—</div></div>
         </div>
         <div class="quick-buttons">
           <button type="button" data-quick-axis="2" data-quick-dir="-1" disabled>−步进</button>
@@ -394,8 +397,19 @@
         </div>
       </div>
     </div>
+    <!-- 三轴以同一个请求发出，输入为空时禁止把缺失角度当成零。 -->
+    <h3>三轴绝对定位 · 本次上电零点</h3>
+    <div class="row">
+      <label>偏航 ° <input type="number" id="goal0" min="-90" max="90" step="0.01" placeholder="−90 … 90"></label>
+      <label>俯仰 ° <input type="number" id="goal1" min="-45" max="90" step="0.01" placeholder="−45 … 90"></label>
+      <label>横滚 ° <input type="number" id="goal2" min="-100" max="90" step="0.01" placeholder="−100 … 90"></label>
+      <label>计划时长 ms <input type="number" id="goalMs" min="1" max="65535" step="1" value="1000"></label>
+      <button type="button" id="btnPosition" class="primary" disabled>三轴一起定位</button>
+    </div>
+    <div class="hint">三轴同时进入 ±0.20° 并稳定 200 ms 后才算到位。M3 到位后滑行。请配套使用支持 0xA8 的固件。</div>
+    <div class="status-line" role="status" id="motionResult">等待定位指令</div>
     <div id="quickError" class="error-text"></div>
-    <div class="hint">快捷运动以最近 0x85 实测位置为起点，经 0xA0 两关键帧短轨迹（500 ms）移动到目标；需先发送 0x9A 使能且心跳 ready=1。目标按各轴安全包络限幅；全部停止会清空三轴在途轨迹并保持当前姿态。</div>
+    <div class="hint">快捷运动以最近 0x85 实测位置为起点，经 0xA0 两关键帧短轨迹（500 ms）移动到目标；需先发送 0x9A 使能且心跳 ready=1。越界目标将拒绝。全部停止会关闭跟踪、清空三轴在途轨迹，M1/M2 保持，M3 滑行。</div>
   </section>
 
   <section class="panel" id="panel-session">
@@ -449,7 +463,39 @@
     </div>
     <div class="status-line">周期发送：<strong id="offsetStreamState">未运行</strong></div>
     <div id="offsetError" class="error-text"></div>
-    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −1,200…+600 cdeg，axis2 包络 −10,000…+9,000 cdeg；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
+    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −4,500…+9,000 cdeg（−45°…+90°），axis2 包络 −10,000…+9,000 cdeg；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
+  </section>
+
+  <section class="panel" id="panel-direct">
+    <h2>直接轴控 <span class="tag">0xB0 角度 / 0xB1 速度</span></h2>
+    <div class="row">
+      <label for="directAxis">轴</label>
+      <select id="directAxis">
+        <option value="0">axis0 / yaw（M1 pan）</option>
+        <option value="1" selected>axis1 / pitch（M3 有刷）</option>
+        <option value="2">axis2 / roll（M2 roll）</option>
+      </select>
+    </div>
+    <h3>0xB0 直接角度</h3>
+    <div class="row">
+      <label>模式 <select id="directAngleMode">
+        <option value="abs" selected>绝对目标</option>
+        <option value="rel">相对增量</option>
+      </select></label>
+      <label>角度 ° <input id="directAngleDeg" type="number" step="0.01" value="0"></label>
+      <label>时长 ms <input id="directAngleMs" type="number" min="1" max="65535" step="1" value="1000"></label>
+      <button id="btnDirectAngle" type="button" class="primary" disabled>发送直接角度（0xB0）</button>
+    </div>
+    <h3>0xB1 直接速度</h3>
+    <div class="row">
+      <label>RPM <input id="directSpeedRpm" type="number" step="1" value="5"></label>
+      <label>时长 ms（0=持续） <input id="directSpeedMs" type="number" min="0" max="65535" step="1" value="1000"></label>
+      <button id="btnDirectSpeed" type="button" class="primary" disabled>发送直接速度（0xB1）</button>
+      <button id="btnDirectStop" type="button" class="danger" disabled>停止全部（0xA0 停止帧）</button>
+    </div>
+    <div class="hint">0xB0 绝对目标基于本次上电零点、遵守各轴包络（axis0 ±90°，axis1 −45°…+90°，axis2 −100°…+90°）；相对为目标=受理时实测角+增量。0xB1 目标 RPM：axis1（M3）±16，axis0/2 受 FOC 速度限幅；时长 0 为持续运行，需用停止帧/0x81 关闭/断连停止。A1 受理、A7 完成、A8 拒绝/失败会显示在日志与下方 0xA1/0xA7/0xA8 回执区。</div>
+    <div class="status-line" role="status" id="directResult">等待直接轴控指令</div>
+    <div id="directError" class="error-text"></div>
   </section>
 
   <section class="panel wide" id="panel-trajectory">
@@ -465,7 +511,7 @@
       <span class="muted" id="trajSeqHex">0x30</span>
       <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
     </div>
-    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每帧每轴最多 9 个关键帧，超过时自动分块为首帧 + continuation 续传帧；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
+    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
     <div class="preset-row">
       <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
       <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
@@ -492,7 +538,7 @@
     </div>
     <div id="trajError" class="error-text"></div>
     <div class="hint">切线单位 cdps，固件饱和 ±6,000 cdps；首尾切线为 0 形成 S 曲线。停止帧为 A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq 并清空在途轨迹。</div>
-    <h3>0xA1 / 0xA7 应答</h3>
+    <h3>0xA1 受理 / 0xA7 到位 / 0xA8 异常</h3>
     <div id="trajAckList" class="acks">暂无应答</div>
   </section>
 
@@ -515,7 +561,7 @@
       <span class="status-line" id="selfTestSummary">尚未运行</span>
     </div>
     <ul id="selfTestList" class="selftest-list"></ul>
-    <div class="hint">校验 CRC-8/MAXIM、§4 速查表全部组包向量、0x85/0x86/0x9B/0xA1/0xA7 解析以及分片/噪声/坏帧重同步。</div>
+    <div class="hint">校验 CRC-8/MAXIM、§4 速查表全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析以及分片/噪声/坏帧重同步。</div>
   </section>
 
   <section class="panel wide" id="panel-log">
@@ -544,11 +590,14 @@
     TRAJ_ACK: 0xA1,
     TRACK_OFFSET: 0xA6,
     TRAJ_DONE: 0xA7,
+    MOTION_ERROR: 0xA8,
     SESSION: 0x81,
     FEEDBACK: 0x85,
     HEARTBEAT: 0x86,
     ENABLE: 0x9A,
-    AC_ECHO: 0x9B
+    AC_ECHO: 0x9B,
+    DIRECT_ANGLE: 0xB0,
+    DIRECT_SPEED: 0xB1
   });
   var UUID = Object.freeze({
     SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
@@ -566,19 +615,14 @@
   var MAX_PAYLOAD_BYTES = 255;
   var MAX_FRAME_BYTES = 259;
   var MAX_KEYFRAMES_PER_BLOCK = 9;
-  /* 软件安全包络（cdeg）：axis0=M1 水平 ±90°，axis1=M3 俯仰 −12°…+6°，axis2=M2 横滚 −100°…+90°。 */
+  /* 软件安全包络（cdeg）：axis0=M1 水平 ±90°，axis1=M3 俯仰 −45°…+90°，axis2=M2 横滚 −100°…+90°。 */
   var ENVELOPE = Object.freeze({
     axis0: Object.freeze({ min: -9000, max: 9000 }),
-    axis1: Object.freeze({ min: -1200, max: 600 }),
+    axis1: Object.freeze({ min: -4500, max: 9000 }),
     axis2: Object.freeze({ min: -10000, max: 9000 })
   });
-  /* 静止就绪判据参数：与参考 App StandFeedbackReadiness 的容差/20 帧/50 cdeg 波动一致。 */
-  var READINESS = Object.freeze({
-    holdToleranceCdeg: 500,
-    settleRangeCdeg: 50,
-    settleFrames: 20,
-    maxFrameGapMs: 100
-  });
+  /* 0x85 为实时观察值，只有匹配请求的完整 A7 才表示定位成功。 */
+  var READINESS = Object.freeze({ holdToleranceCdeg: 20, settleMs: 200, maxFrameGapMs: 100 });
 
   /** 小端 u16 编码（i16 传入时按补码截断）。 */
   function le16u(value) {
@@ -678,43 +722,82 @@
     }
     return buildFrame(CMD.TRAJECTORY, payload);
   }
-  /**
-   * 0xA0 发送分块：首帧携带前 9 个关键帧并使用调用方 continuation；
-   * 剩余关键帧按每块 ≤9 个生成 continuation=1 的续传帧，每帧 seq 递增 1。
-   */
-  function trajectoryChunks(seqStart, options) {
-    var keyframes = options.keyframes || [];
-    var axis = options.axis & 0xff;
-    var maxPerBlock = options.maxKeyframesPerBlock || MAX_KEYFRAMES_PER_BLOCK;
-    var mask = options.completionAxisMask !== undefined
-      ? (options.completionAxisMask & 0xff)
-      : completionAxisMask([axis]);
-    var frames = [];
-    if (keyframes.length === 0) return frames;
-    var seq = seqStart & 0xff;
-    var head = keyframes.slice(0, maxPerBlock);
-    frames.push({
-      seq: seq,
-      continuation: !!options.continuation,
-      keyframeCount: head.length,
-      bytes: trajectoryFrame({ seq: seq, completionAxisMask: mask, continuation: !!options.continuation, axis: axis, keyframes: head })
-    });
-    seq = (seq + 1) & 0xff;
-    for (var start = maxPerBlock; start < keyframes.length; start += maxPerBlock) {
-      var chunk = keyframes.slice(start, start + maxPerBlock);
-      frames.push({
-        seq: seq,
-        continuation: true,
-        keyframeCount: chunk.length,
-        bytes: trajectoryFrame({ seq: seq, completionAxisMask: mask, continuation: true, axis: axis, keyframes: chunk })
+  /* 直接使用多轴 A0。每轴从最新实测角出发，三轴共用同一个序号和计划时长。 */
+  function positionFrame(seq, start, options) {
+    var payload = [1, seq & 255, 7, 0];
+    var ms = options.durationMs;
+    if (!Number.isInteger(ms) || ms < 1 || ms > 65535) throw new Error('运动时长应为 1…65535 ms');
+    for (var axis = 0; axis < 3; axis++) {
+      var env = ENVELOPE['axis' + axis];
+      payload.push(axis, 2);
+      [start[axis], options.target[axis]].forEach(function (pos, index) {
+        if (!Number.isInteger(pos) || pos < env.min || pos > env.max) throw new Error('axis' + axis + ' 角度越界');
+        payload = payload.concat(le16u(index ? ms : 0), le16s(pos), [0, 0, 0, 0]);
       });
-      seq = (seq + 1) & 0xff;
+    }
+    return buildFrame(CMD.TRAJECTORY, payload);
+  }
+  /* 各分块共享边界关键帧，时间相对本段起点归零。即使只有一个新点也能形成两帧。 */
+  function trajectoryChunks(seqStart, options) {
+    var points = options.keyframes || [];
+    var axis = options.axis;
+    var env = ENVELOPE['axis' + axis];
+    var max = options.maxKeyframesPerBlock || MAX_KEYFRAMES_PER_BLOCK;
+    if (!env || !Number.isInteger(max) || max < 2 || max > 9 || points.length < 2) {
+      throw new Error('每段需 2 至 9 个关键帧');
+    }
+    points.forEach(function (p, i) {
+      if (i === 0 ? p.dtMs !== 0 : p.dtMs <= points[i - 1].dtMs) throw new Error('时间应从 0 开始严格递增');
+      if (p.posCdeg < env.min || p.posCdeg > env.max) throw new Error('关键帧 ' + (i + 1) + ' 位置超出安全范围');
+    });
+    var frames = [];
+    for (var start = 0; start < points.length - 1; start += max - 1) {
+      var chunk = points.slice(start, start + max).map(function (p) {
+        return Object.assign({}, p, { dtMs: p.dtMs - points[start].dtMs });
+      });
+      var seq = (seqStart + frames.length) & 255;
+      var cont = !!options.continuation || start > 0;
+      frames.push({
+        seq: seq, continuation: cont, keyframeCount: chunk.length, durationMs: chunk[chunk.length - 1].dtMs,
+        bytes: trajectoryFrame({ seq: seq, completionAxisMask: options.completionAxisMask, continuation: cont,
+          axis: axis, keyframes: chunk })
+      });
     }
     return frames;
   }
   /** 0xA0 4 B 停止/清空帧：A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq。 */
   function trajectoryStopFrame(seq) {
     return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
+  }
+  /** 0xB0 直接角度帧（7 B payload）：[seq][axisId][flags][value:i16 cdeg][durationMs:u16]。 */
+  function directAngleFrame(seq, axisId, relative, valueCdeg, durationMs) {
+    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
+    if (!Number.isInteger(valueCdeg) || valueCdeg < -32768 || valueCdeg > 32767) throw new Error('角度值超出 i16 cdeg 范围');
+    if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 65535) throw new Error('直接角度时长应为 1..65535 ms');
+    if (!relative) {
+      var env = ENVELOPE['axis' + axisId];
+      if (valueCdeg < env.min || valueCdeg > env.max) throw new Error('axis' + axisId + ' 绝对目标超出包络');
+    }
+    return buildFrame(CMD.DIRECT_ANGLE, [seq & 0xff, axisId, relative ? 0x01 : 0x00]
+      .concat(le16s(valueCdeg), le16u(durationMs)));
+  }
+  /** 0xB1 直接速度帧（6 B payload）：[seq][axisId][rpm:i16][durationMs:u16]。 */
+  function directSpeedFrame(seq, axisId, rpm, durationMs) {
+    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
+    if (!Number.isInteger(rpm) || rpm === 0 || rpm < -32768 || rpm > 32767) throw new Error('RPM 需为非 0 的 i16 整数');
+    if (!Number.isInteger(durationMs) || durationMs < 0 || durationMs > 65535) throw new Error('时长应为 0..65535 ms（0=持续）');
+    return buildFrame(CMD.DIRECT_SPEED, [seq & 0xff, axisId].concat(le16s(rpm), le16u(durationMs)));
+  }
+  /** 解析 0xB0 payload；长度/轴/flags 非法返回 null。 */
+  function parseDirectAnglePayload(payload) {
+    if (!payload || payload.length !== 7 || payload[1] > 2 || (payload[2] & 0xfe) !== 0) return null;
+    return { seq: payload[0], axisId: payload[1], relative: (payload[2] & 0x01) !== 0,
+      valueCdeg: i16At(payload, 3), durationMs: u16At(payload, 5) };
+  }
+  /** 解析 0xB1 payload；长度/轴非法返回 null。 */
+  function parseDirectSpeedPayload(payload) {
+    if (!payload || payload.length !== 6 || payload[1] > 2) return null;
+    return { seq: payload[0], axisId: payload[1], rpm: i16At(payload, 2), durationMs: u16At(payload, 4) };
   }
 
   /**
@@ -816,13 +899,21 @@
   }
   /** 解析 0xA1 确认 payload：[seq] 00 00 [durMs:u16] 00 00。 */
   function parseTrajAck(payload) {
-    if (!payload || payload.length < 7) return null;
+    if (!payload || payload.length !== 7) return null;
     return { seq: payload[0], durMs: u16At(payload, 3) };
   }
   /** 解析 0xA7 完成 payload：[seq] 00 00 [axisOrMask] 00。 */
   function parseTrajDone(payload) {
-    if (!payload || payload.length < 5) return null;
+    if (!payload || payload.length !== 5 || payload[3] < 1 || payload[3] > 7) return null;
     return { seq: payload[0], axisOrMask: payload[3] };
+  }
+  /* 错误回执与成功回执分开解析，旧客户端也不会误判成功。 */
+  function parseMotionError(payload) {
+    if (!payload || payload.length !== 5 || payload[2] > 1) return null;
+    var reasons = ['未知', '格式错误', '角度越界', '未使能', '电机未就绪', '序号或队列忙', '驱动故障',
+      '反馈无效', '超时未到位', '已停止', '被新指令替换', '会话超时', '堵转', '接收溢出，请重新使能'];
+    return { seq: payload[0], mask: payload[1], phase: payload[2], code: payload[3], cause: payload[4],
+      reason: reasons[payload[3]] || hexByte(payload[3]) };
   }
   /** 解析 0xA0 payload（停止帧或轨迹帧的帧头 + 轴块 + 关键帧）。 */
   function parseTrajectoryPayload(payload) {
@@ -860,6 +951,8 @@
     return result;
   }
   function statusLabel(statusByte) {
+    if (statusByte === 0x00) return '0x00 反馈无效或故障';
+    if (statusByte === 0x02) return '0x02 等待实测稳定';
     if (statusByte === 0x11) return '0x11 静止就绪';
     if (statusByte === 0x01) return '0x01 运动中';
     return hexByte(statusByte);
@@ -915,6 +1008,13 @@
         var ack = parseTrajAck(p);
         return ack ? ('0xA1 轨迹确认 seq=' + hexByte(ack.seq) + ' durMs=' + ack.durMs) : ('0xA1 长度异常（' + p.length + ' B）');
       }
+      case CMD.MOTION_ERROR: {
+        var failure = parseMotionError(p);
+        if (!failure) return '0xA8 长度或阶段异常';
+        return '0xA8 ' + (failure.phase ? '执行失败' : '拒绝') + ' seq=' + hexByte(failure.seq)
+          + ' ' + axisMaskLabel(failure.mask) + ' ' + failure.reason
+          + (failure.cause ? '（触发 ' + axisMaskLabel(failure.cause) + '）' : '');
+      }
       case CMD.TRAJ_DONE: {
         var done = parseTrajDone(p);
         return done
@@ -928,6 +1028,20 @@
           + ' axis1 实测=' + fb.measured[1] + ' 目标=' + fb.target[1]
           + ' axis2 实测=' + fb.measured[2] + ' 目标=' + fb.target[2]
           + ' queue=' + fb.queueRemainingMs + 'ms status=' + hexByte(fb.statusByte) + ' clock=' + fb.mcuClock;
+      }
+      case CMD.DIRECT_ANGLE: {
+        var da = parseDirectAnglePayload(p);
+        return da
+          ? ('0xB0 直接角度 seq=' + hexByte(da.seq) + ' axis' + da.axisId + ' '
+            + (da.relative ? '相对' : '绝对') + ' value=' + da.valueCdeg + 'cdeg durMs=' + da.durationMs)
+          : ('0xB0 直接角度长度/字段异常（' + p.length + ' B）');
+      }
+      case CMD.DIRECT_SPEED: {
+        var ds = parseDirectSpeedPayload(p);
+        return ds
+          ? ('0xB1 直接速度 seq=' + hexByte(ds.seq) + ' axis' + ds.axisId + ' rpm=' + ds.rpm
+            + ' durMs=' + ds.durationMs + (ds.durationMs === 0 ? '（持续）' : '（定时）'))
+          : ('0xB1 直接速度长度/字段异常（' + p.length + ' B）');
       }
       default:
         return '0x' + (cmd & 0xff).toString(16).toUpperCase().padStart(2, '0') + ' 未知命令（' + p.length + ' B）';
@@ -944,72 +1058,43 @@
     return { cmd: arr[1], payload: payload, summary: summarizeFrame(arr[1], payload) };
   }
 
-  /**
-   * 静止就绪判据跟踪器：要求 queueRemainingMs=0、p[14]∈{17,33}、目标在包络内、
-   * |target−measured| ≤ 500 cdeg，目标不变且实测波动 ≤ 50 cdeg 连续 20 帧。
-   */
+  /* 以实际时间累计容差窗口，丢帧、换目标或超差都重新计时。 */
   function FeedbackReadiness() {
     this.reset();
   }
   FeedbackReadiness.prototype.reset = function () {
-    this.samples = [];
-    this.commanded = null;
     this.lastTime = null;
-    this.settled = false;
-    this.idleNow = false;
+    this.since = null;
+    this.commanded = null;
     this.consecutive = 0;
+    this.idleNow = false;
+    this.elapsedMs = 0;
   };
   FeedbackReadiness.prototype.observe = function (sample, nowMs) {
-    if (!sample) {
-      this.reset();
-      return this.snapshot();
-    }
     if (this.lastTime !== null && (nowMs <= this.lastTime || nowMs - this.lastTime > READINESS.maxFrameGapMs)) {
       this.reset();
     }
+    var idle = !!sample && sample.queueRemainingMs === 0 && [17, 33].indexOf(sample.statusFlags[0]) >= 0;
+    var valid = idle && [0, 1, 2].every(function (axis) {
+      var env = ENVELOPE['axis' + axis];
+      var target = sample.target[axis];
+      return target >= env.min && target <= env.max &&
+        Math.abs(target - sample.measured[axis]) <= READINESS.holdToleranceCdeg;
+    });
+    if (!valid || !this.commanded || this.commanded.join() !== sample.target.join()) this.reset();
+    this.idleNow = idle;
     this.lastTime = nowMs;
-    var statusOk = sample.statusFlags[0] === 17 || sample.statusFlags[0] === 33;
-    this.idleNow = sample.queueRemainingMs === 0 && statusOk;
-    var target = sample.target.slice(0, 3);
-    var measured = sample.measured.slice(0, 3);
-    var envelopeNames = ['axis0', 'axis1', 'axis2'];
-    var inEnvelope = envelopeNames.every(function (name) {
-      var index = Number(name.slice(4));
-      var env = ENVELOPE[name];
-      return target[index] >= env.min && target[index] <= env.max;
-    });
-    var withinTolerance = [0, 1, 2].every(function (axis) {
-      return Math.abs(target[axis] - measured[axis]) <= READINESS.holdToleranceCdeg;
-    });
-    if (!this.idleNow || !inEnvelope || !withinTolerance) {
-      this.samples = [];
-      this.commanded = null;
-      this.consecutive = 0;
-      this.settled = false;
-      return this.snapshot();
+    if (valid) {
+      if (this.since === null) this.since = nowMs;
+      this.commanded = sample.target.slice();
+      this.elapsedMs = nowMs - this.since;
+      this.consecutive++;
     }
-    if (!this.commanded || this.commanded[0] !== target[0] || this.commanded[1] !== target[1] ||
-        this.commanded[2] !== target[2]) {
-      this.samples = [];
-      this.commanded = target.slice();
-    }
-    this.samples.push(measured.slice());
-    if (this.samples.length > READINESS.settleFrames) this.samples.shift();
-    this.consecutive = this.samples.length;
-    var rangeOk = [0, 1, 2].every(function (axis) {
-      var values = this.samples.map(function (s) { return s[axis]; });
-      return Math.max.apply(null, values) - Math.min.apply(null, values) <= READINESS.settleRangeCdeg;
-    }, this);
-    this.settled = this.samples.length === READINESS.settleFrames && rangeOk;
     return this.snapshot();
   };
   FeedbackReadiness.prototype.snapshot = function () {
-    return {
-      settled: this.settled,
-      consecutive: this.consecutive,
-      idleNow: this.idleNow,
-      targetCommanded: this.commanded ? this.commanded.slice() : null
-    };
+    return { settled: this.elapsedMs >= READINESS.settleMs, elapsedMs: this.elapsedMs,
+      consecutive: this.consecutive, idleNow: this.idleNow, targetCommanded: this.commanded };
   };
 
   function expectHex(actual, expectedHex) {
@@ -1083,6 +1168,34 @@
       }), 'A5 A0 16 01 35 01 01 00 02 00 00 E8 03 00 00 00 00 E8 03 D0 07 00 00 00 00 FB');
     });
     add('组包 0xA0 停止 seq=0x32', function () { return expectHex(trajectoryStopFrame(0x32), 'A5 A0 04 00 32 00 00 63'); });
+    add('组包 0xB0 直接角度 绝对 axis1', function () {
+      return expectHex(directAngleFrame(0x31, 1, false, 300, 1000), 'A5 B0 07 31 01 00 2C 01 E8 03 8B');
+    });
+    add('组包 0xB0 直接角度 相对 axis0', function () {
+      return expectHex(directAngleFrame(0x32, 0, true, -200, 500), 'A5 B0 07 32 00 01 38 FF F4 01 64');
+    });
+    add('组包 0xB1 直接速度 M3 持续', function () {
+      return expectHex(directSpeedFrame(0x33, 1, -10, 0), 'A5 B1 06 33 01 F6 FF 00 00 B6');
+    });
+    add('组包 0xB1 直接速度 M1 定时', function () {
+      return expectHex(directSpeedFrame(0x34, 0, 100, 1500), 'A5 B1 06 34 00 64 00 DC 05 E0');
+    });
+    add('解析 0xB0/0xB1 与摘要', function () {
+      var f0 = new FrameDecoder().push(directAngleFrame(0x32, 0, true, -200, 500))[0];
+      var f1 = new FrameDecoder().push(directSpeedFrame(0x33, 1, -10, 0))[0];
+      var da = parseDirectAnglePayload(f0.payload);
+      var ds = parseDirectSpeedPayload(f1.payload);
+      if (!da || da.seq !== 0x32 || da.axisId !== 0 || !da.relative || da.valueCdeg !== -200 || da.durationMs !== 500) {
+        throw new Error('B0 解析异常');
+      }
+      if (!ds || ds.seq !== 0x33 || ds.axisId !== 1 || ds.rpm !== -10 || ds.durationMs !== 0) {
+        throw new Error('B1 解析异常');
+      }
+      try { directAngleFrame(0x35, 1, false, 9001, 1000); } catch (e) { /* 预期包络拒绝 */ }
+      var sum = summarizeFrame(CMD.DIRECT_SPEED, f1.payload);
+      if (sum.indexOf('0xB1') !== 0) throw new Error('摘要异常');
+      return 'B0/B1 解析与摘要通过';
+    });
     add('解析 0x86 应答 ready=1', function () {
       var frames = new FrameDecoder().push(hexToBytes('A586020100BA'));
       if (frames.length !== 1) throw new Error('未解出帧');
@@ -1200,17 +1313,50 @@
       var kfs = [];
       for (var i = 0; i < 11; i++) kfs.push({ dtMs: i * 100, posCdeg: i * 10, tanIn: 0, tanOut: 0 });
       var chunks = trajectoryChunks(0x40, { axis: 0, completionAxisMask: 0x01, continuation: false, keyframes: kfs });
-      if (chunks.length !== 2 || chunks[0].keyframeCount !== 9 || chunks[1].keyframeCount !== 2) {
+      if (chunks.length !== 2 || chunks[0].keyframeCount !== 9 || chunks[1].keyframeCount !== 3) {
         throw new Error('分块错误：' + chunks.map(function (c) { return c.keyframeCount; }).join(','));
       }
       if (chunks[1].seq !== 0x41 || !chunks[1].continuation) throw new Error('续传帧 seq/continuation 错误');
       var head = parseTrajectoryPayload(Array.from(chunks[0].bytes.subarray(3, chunks[0].bytes.length - 1)));
       if (!head || head.blocks[0].keyframes.length !== 9 || head.continuation) throw new Error('首帧解析错误');
       var tail = parseTrajectoryPayload(Array.from(chunks[1].bytes.subarray(3, chunks[1].bytes.length - 1)));
-      if (!tail || tail.blocks[0].keyframes.length !== 2 || !tail.continuation) throw new Error('续传帧解析错误');
-      return '9 + 2 分块与续传帧解析通过';
+      if (!tail || tail.blocks[0].keyframes.length !== 3 || !tail.continuation ||
+          tail.blocks[0].keyframes[0].dtMs !== 0 || tail.blocks[0].keyframes[2].dtMs !== 200) throw new Error('续传帧解析错误');
+      return '9 + 3 分块与时间归零通过';
     });
 
+    /* 三轴同帧、失败回执、容差边界和单点尾段回归。 */
+    add('三轴绝对定位与越界拒绝', function () {
+      var bytes = positionFrame(0x40, [0, 0, 0], {target: [100, -100, 100], durationMs: 1000});
+      var parsed = parseTrajectoryPayload(new FrameDecoder().push(bytes)[0].payload);
+      if (bytes.length !== 62 || parsed.completionAxisMask !== 7 || parsed.blocks.length !== 3 ||
+          parsed.blocks[1].keyframes[1].posCdeg !== -100) throw new Error('三轴帧异常');
+      try { positionFrame(1, [0, 0, 0], {target: [0, 9001, 0], durationMs: 1000}); }
+      catch (err) { return '三轴命令和俯仰上限通过'; }
+      throw new Error('越界未拒绝');
+    });
+    add('解析 0xA8 失败事件', function () {
+      var err = parseMotionError([64, 7, 1, 8, 2]);
+      if (err.seq !== 64 || err.mask !== 7 || err.code !== 8 || err.phase !== 1 || err.cause !== 2 ||
+          parseMotionError([64, 7, 1, 8])) throw new Error('错误事件异常');
+      return err.reason;
+    });
+    add('±0.20° 连续 200 ms 边界', function () {
+      var r = new FeedbackReadiness();
+      var fb = {queueRemainingMs: 0, statusFlags:[17,0], measured:[20,-20,0], target:[0,0,0]};
+      r.observe(fb, 0);
+      r.observe(fb, 100);
+      if (r.observe(fb, 199).settled || !r.observe(fb, 200).settled) throw new Error('时间边界错误');
+      fb.measured[2] = 21;
+      if (r.observe(fb, 215).settled) throw new Error('超差未清零');
+      return '时间和误差边界通过';
+    });
+    add('十个关键帧保留最后一点', function () {
+      var points = Array.from({length:10}, function (_, i) { return {dtMs:i*50,posCdeg:i,tanIn:0,tanOut:0}; });
+      var chunks = trajectoryChunks(255, {axis: 2, keyframes: points});
+      if (chunks[1].seq !== 0 || chunks[1].keyframeCount !== 2 || chunks[1].durationMs !== 50) throw new Error('尾段错误');
+      return '续传和序号回绕通过';
+    });
     var passed = results.filter(function (r) { return r.ok; }).length;
     return { passed: passed, total: results.length, allPassed: passed === results.length, results: results };
   }
@@ -1235,9 +1381,15 @@
     sessionFrame: sessionFrame,
     acTargetFrame: acTargetFrame,
     trackOffsetFrame: trackOffsetFrame,
+    positionFrame: positionFrame,
+    parseMotionError: parseMotionError,
     trajectoryFrame: trajectoryFrame,
     trajectoryChunks: trajectoryChunks,
     trajectoryStopFrame: trajectoryStopFrame,
+    directAngleFrame: directAngleFrame,
+    directSpeedFrame: directSpeedFrame,
+    parseDirectAnglePayload: parseDirectAnglePayload,
+    parseDirectSpeedPayload: parseDirectSpeedPayload,
     completionAxisMask: completionAxisMask,
     FrameDecoder: FrameDecoder,
     parseHeartbeatReply: parseHeartbeatReply,
@@ -1269,12 +1421,11 @@
   'use strict';
 
   var P = window.BleDebugProtocol;
-  /* iPhone 专用页面版本号：1.0.0，面向 Bluefy / WebBLE 的移动端三电机 BLE 调试台。 */
-  var PAGE_VERSION = '1.0.0';
+  /* 三轴同帧定位、逐轴误差与终态关联。 */
+  var PAGE_VERSION = '1.2.1';
   /* 当前环境是否为 iPhone/iPad（用于给出 Bluefy/WebBLE 专用引导）。 */
   var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  /* 网页自身版本号：1.3.0 适配三轴映射（axis2=M2 roll）并新增三电机快捷调试卡片。 */
   var MAX_LOG_LINES = 500;
   var MAX_RAW_BYTES = 260;
   var MAX_TRAJ_ACKS = 30;
@@ -1343,6 +1494,17 @@
     btnTrajStop: byId('btnTrajStop'),
     trajError: byId('trajError'),
     trajAckList: byId('trajAckList'),
+    directAxis: byId('directAxis'),
+    directAngleMode: byId('directAngleMode'),
+    directAngleDeg: byId('directAngleDeg'),
+    directAngleMs: byId('directAngleMs'),
+    btnDirectAngle: byId('btnDirectAngle'),
+    directSpeedRpm: byId('directSpeedRpm'),
+    directSpeedMs: byId('directSpeedMs'),
+    btnDirectSpeed: byId('btnDirectSpeed'),
+    btnDirectStop: byId('btnDirectStop'),
+    directResult: byId('directResult'),
+    directError: byId('directError'),
     rawHex: byId('rawHex'),
     btnRawSend: byId('btnRawSend'),
     rawError: byId('rawError'),
@@ -1354,6 +1516,11 @@
     logBody: byId('logBody'),
     quickStep: byId('quickStep'),
     btnQuickStop: byId('btnQuickStop'),
+    btnPosition: byId('btnPosition'),
+    motionResult: byId('motionResult'),
+    goalMs: byId('goalMs'),
+    goals: [byId('goal0'), byId('goal1'), byId('goal2')],
+    errors: [byId('qErr0'), byId('qErr1'), byId('qErr2')],
     quickHint: byId('quickHint'),
     quickError: byId('quickError'),
     qAx0M: byId('qAx0M'), qAx0Mdeg: byId('qAx0Mdeg'), qAx0T: byId('qAx0T'), qAx0Tdeg: byId('qAx0Tdeg'),
@@ -1381,6 +1548,7 @@
     tx: { queue: [], busy: false, epoch: 0 },
     decoder: new P.FrameDecoder(),
     trajAcks: [],
+    motion: null, /* 每次等待一个请求的全部回执，停止和断连会取消后续分块。 */
     nextSeq: 48
   };
 
@@ -1466,10 +1634,21 @@
     var described = P.describeFrameBytes(bytes);
     return described ? described.summary : '原始字节（非完整/校验未知帧）';
   }
-  async function writeWithRetry(bytes) {
+  /* 运动命令只写一次，避免写入结果不明时重复执行；大帧按 20 B 连续分片。 */
+  async function writeWithRetry(bytes, epoch) {
+    if (bytes[0] === P.SYNC && bytes[1] === P.CMD.TRAJECTORY) {
+      var port = state.writeChar;
+      for (var offset = 0; offset < bytes.length; offset += 20) {
+        if (epoch !== state.tx.epoch || !port || port !== state.writeChar) throw new Error('连接已断开');
+        var part = bytes.slice(offset, offset + 20);
+        if (port.properties.write) await port.writeValueWithResponse(part);
+        else await port.writeValueWithoutResponse(part);
+      }
+      return;
+    }
     var lastError = null;
     for (var attempt = 0; attempt < 5; attempt++) {
-      if (!state.connected || !state.writeChar) throw new Error('连接已断开');
+      if (epoch !== state.tx.epoch || !state.connected || !state.writeChar) throw new Error('连接已断开');
       var char = state.writeChar;
       var props = char.properties || {};
       try {
@@ -1511,7 +1690,7 @@
             continue;
           }
           try {
-            await writeWithRetry(item.bytes);
+            await writeWithRetry(item.bytes, item.epoch);
             log('TX', item.bytes, item.summary || summarizeAny(item.bytes));
             item.resolve();
           } catch (err) {
@@ -1581,6 +1760,7 @@
     state.heartbeat.auto = false;
     state.offset.sent = 0;
     state.trajAcks = [];
+    els.motionResult.textContent = '等待定位指令';
     state.decoder.reset();
     state.feedback.last = null;
     state.feedback.count = 0;
@@ -1703,7 +1883,14 @@
   function handleServerDisconnected() {
     var wasConnected = state.connected;
     var wasGattOnly = state.gattOnly;
+    /* 断连当场终止等待，旧定位结果和旧角度不得用于重连后的指令。 */
     state.tx.epoch++;
+    finishMotion('连接已断开，本次定位结果未知');
+    state.feedback.last = null;
+    state.feedback.timestamps = [];
+    state.feedback.readiness.reset();
+    state.feedback.readinessSnapshot = null;
+    renderFeedback();
     var pending = state.tx.queue.splice(0);
     pending.forEach(function (item) { item.reject(new Error('连接已断开')); });
     state.connected = false;
@@ -1794,6 +1981,8 @@
 
   /* ---------------- 通知接收与分发 ---------------- */
   function handleNotification(event) {
+    /* 同一设备再次连接时忽略旧特征迟到的通知。 */
+    if (event.target !== state.notifyChar) return;
     var value = event.target.value;
     if (!value) return;
     var bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
@@ -1857,12 +2046,40 @@
       }
       case P.CMD.TRAJ_ACK: {
         var ack = P.parseTrajAck(frame.payload);
+        if (ack && state.motion && state.motion.seq === ack.seq) {
+          state.motion.accepted = true;
+          els.motionResult.textContent = '已受理 ' + hex2(ack.seq) + '，等待实测到位';
+          if (state.motion.direct && els.directResult) {
+            els.directResult.className = 'status-line ok-text';
+            els.directResult.textContent = '已受理 ' + hex2(ack.seq) + (ack.durMs ? '，durMs=' + ack.durMs : '，持续运行中');
+          }
+        }
         if (ack) pushTrajAck('0xA1 确认 seq=' + hex2(ack.seq) + ' durMs=' + ack.durMs);
+        break;
+      }
+      case P.CMD.MOTION_ERROR: {
+        var failure = P.parseMotionError(frame.payload);
+        if (failure) {
+          /* 溢出或未使能时撤销页面的使能标志，等待用户显式重新使能。 */
+          if (failure.code === 13 || failure.code === 3) {
+            state.enabled = false;
+            updateBasicUi();
+          }
+          var detail = P.summarizeFrame(frame.cmd, frame.payload);
+          pushTrajAck(detail);
+          if (state.motion && state.motion.seq === failure.seq) finishMotion(detail);
+        }
         break;
       }
       case P.CMD.TRAJ_DONE: {
         var done = P.parseTrajDone(frame.payload);
         if (done) {
+          /* 同一序号的完成位收齐才能宣布成功，重复和无关通知不会推进其它轴。 */
+          var motion = state.motion;
+          if (motion && motion.accepted && motion.seq === done.seq) {
+            motion.done |= done.axisOrMask & motion.mask;
+            if (motion.done === motion.mask) finishMotion('');
+          }
           pushTrajAck('0xA7 完成 seq=' + hex2(done.seq) + ' axisOrMask=' + hex2(done.axisOrMask)
             + '（' + P.axisMaskLabel(done.axisOrMask) + '）');
         }
@@ -1915,10 +2132,10 @@
     if (!snap) {
       els.fbReadiness.textContent = '—';
     } else if (snap.settled) {
-      els.fbReadiness.textContent = '静止就绪（连续 20 帧稳定）';
+      els.fbReadiness.textContent = '三轴误差 ≤ 0.20° 已持续 200 ms';
       els.fbReadiness.className = 'v small ok-text';
     } else if (snap.idleNow) {
-      els.fbReadiness.textContent = '判据累计 ' + snap.consecutive + '/20 帧';
+      els.fbReadiness.textContent = '容差内累计 ' + Math.floor(snap.elapsedMs) + ' / 200 ms';
       els.fbReadiness.className = 'v small warn-text';
     } else {
       els.fbReadiness.textContent = '运动中 / 未满足静止条件';
@@ -2020,6 +2237,11 @@
     if (!state.enabled) return '未发送 0x9A 使能';
     if (state.heartbeat.ready !== 1) return '心跳未就绪（0x86 ready≠1）';
     if (!state.feedback.last) return '尚未收到 0x85 反馈';
+    if (state.sessionOpen || state.offset.running) return '请先关闭跟踪会话与偏移流';
+    if (state.motion) return '正在等待 ' + hex2(state.motion.seq) + ' 的定位结果';
+    var times = state.feedback.timestamps;
+    if (!times.length || performance.now() - times[times.length - 1] > 250) return '位置反馈已过期';
+    if (state.feedback.last.statusByte === 0) return '反馈无效或电机故障';
     return '';
   }
   /* 按当前连接/使能/就绪/反馈状态刷新快捷区文本、禁用态与卡片数值。 */
@@ -2028,6 +2250,9 @@
     var fb = state.feedback.last;
     for (var axis = 0; axis < 3; axis++) {
       var prefix = 'qAx' + axis;
+      var delta = fb ? fb.measured[axis] - fb.target[axis] : 0;
+      els.errors[axis].textContent = fb ? degText(delta) : '—';
+      els.errors[axis].className = 'v small ' + (fb ? (Math.abs(delta) <= 20 ? 'ok-text' : 'warn-text') : '');
       if (fb) {
         els[prefix + 'M'].textContent = String(fb.measured[axis]);
         els[prefix + 'Mdeg'].textContent = degText(fb.measured[axis]);
@@ -2042,7 +2267,11 @@
     }
     var reason = quickGateReason();
     els.quickMoveButtons.forEach(function (btn) { btn.disabled = reason !== ''; });
+    els.btnPosition.disabled = !!reason;
     els.btnQuickStop.disabled = !protocolReady();
+    if (els.btnDirectAngle) els.btnDirectAngle.disabled = reason !== '';
+    if (els.btnDirectSpeed) els.btnDirectSpeed.disabled = reason !== '';
+    if (els.btnDirectStop) els.btnDirectStop.disabled = !protocolReady();
     if (reason) {
       els.quickHint.textContent = '快捷运动不可用：' + reason;
       els.quickHint.className = 'hint warn-text';
@@ -2058,6 +2287,134 @@
   /* 取轨迹面板当前 seq，作为快捷动作与轨迹面板共享序号。 */
   function readSharedSeq() {
     return readInt(els.trajSeq.value, 'seq', 0, 255);
+  }
+  /* 统一释放等待状态。丢回执时结果未知，不靠静止状态或时间猜测成功。 */
+  function finishMotion(error) {
+    var item = state.motion;
+    if (!item) return;
+    clearTimeout(item.timer);
+    state.motion = null;
+    els.motionResult.className = 'status-line ' + (error ? 'warn-text' : 'ok-text');
+    els.motionResult.textContent = error || ('已到位 ' + hex2(item.seq) + ' · ' + P.axisMaskLabel(item.mask));
+    if (item.direct && els.directResult) {
+      els.directResult.className = 'status-line ' + (error ? 'warn-text' : 'ok-text');
+      els.directResult.textContent = error || ('已完成 ' + hex2(item.seq) + ' · ' + P.axisMaskLabel(item.mask));
+    }
+    renderQuickUi();
+    if (error) item.reject(new Error(error));
+    else item.resolve();
+  }
+  /* 发送前登记请求，兼容第一条回执先于 Web Bluetooth 写 Promise 返回的情况。 */
+  function sendMotion(bytes, durationMs, summary) {
+    if (state.motion) return Promise.reject(new Error('已有运动指令，请等待回执或先停止'));
+    var seq = bytes[4];
+    var mask = bytes[5];
+    return new Promise(function (resolve, reject) {
+      var item = { seq:seq, mask:mask, accepted:false, done:0, resolve:resolve, reject:reject };
+      state.motion = item;
+      setSeq(seq + 1);
+      els.motionResult.className = 'status-line';
+      els.motionResult.textContent = '等待受理 ' + hex2(seq);
+      renderQuickUi();
+      item.timer = setTimeout(function () {
+        if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
+      }, durationMs + 4500);
+      sendBytes(bytes, summary).catch(function (err) {
+        if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');
+      });
+    });
+  }
+  function setDirectError(message) {
+    if (els.directError) els.directError.textContent = message || '';
+  }
+  /* 统一发送直接轴控请求（B0/B1）：seq 在 bytes[3]，mask=1<<axis，回执走 A1/A7/A8。 */
+  function sendDirectMotion(bytes, seq, mask, timeoutMs, summary) {
+    if (state.motion) return Promise.reject(new Error('已有运动指令，请等待回执或先停止'));
+    return new Promise(function (resolve, reject) {
+      var item = { seq: seq, mask: mask, direct: true, accepted: false, done: 0, resolve: resolve, reject: reject };
+      state.motion = item;
+      setSeq(seq + 1);
+      els.motionResult.className = 'status-line';
+      els.motionResult.textContent = '等待受理 ' + hex2(seq);
+      if (els.directResult) {
+        els.directResult.className = 'status-line';
+        els.directResult.textContent = '等待受理 ' + hex2(seq);
+      }
+      renderQuickUi();
+      if (timeoutMs > 0) {
+        item.timer = setTimeout(function () {
+          if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
+        }, timeoutMs);
+      }
+      sendBytes(bytes, summary).catch(function (err) {
+        if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');
+      });
+    });
+  }
+  function readAngleDegAsCdeg(raw, name) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(text)) throw new Error(name + ' 请输入角度，最多两位小数');
+    return Math.round(Number(text) * 100);
+  }
+  async function sendDirectAngle() {
+    setDirectError('');
+    try {
+      var reason = quickGateReason();
+      if (reason) throw new Error(reason);
+      var axis = readInt(els.directAxis.value, '轴', 0, 2);
+      var relative = els.directAngleMode.value === 'rel';
+      var valueCdeg = readAngleDegAsCdeg(els.directAngleDeg.value, '角度');
+      var duration = readInt(els.directAngleMs.value, '直接角度时长', 1, 65535);
+      var env = P.ENVELOPE['axis' + axis];
+      var target = relative ? (state.feedback.last.measured[axis] + valueCdeg) : valueCdeg;
+      if (!relative && (valueCdeg < env.min || valueCdeg > env.max)) throw new Error('目标超出该轴包络（' + env.min + '…' + env.max + ' cdeg）');
+      if (relative && (target < env.min || target > env.max)) throw new Error('相对目标超出该轴包络（' + env.min + '…' + env.max + ' cdeg）');
+      var seq = readSharedSeq();
+      var bytes = P.directAngleFrame(seq, axis, relative, valueCdeg, duration);
+      await sendDirectMotion(bytes, seq, 1 << axis, duration + 4500,
+        '0xB0 直接角度 seq=' + hex2(seq) + ' axis' + axis + ' ' + (relative ? '相对' : '绝对')
+        + ' ' + valueCdeg + 'cdeg durMs=' + duration);
+    } catch (err) {
+      setDirectError(err.message);
+    }
+  }
+  async function sendDirectSpeed() {
+    setDirectError('');
+    try {
+      var reason = quickGateReason();
+      if (reason) throw new Error(reason);
+      var axis = readInt(els.directAxis.value, '轴', 0, 2);
+      var rpm = readInt(els.directSpeedRpm.value, 'RPM', -32768, 32767);
+      if (rpm === 0) throw new Error('RPM 不能为 0（停止请用停止帧）');
+      if (axis === 1 && Math.abs(rpm) > 16) throw new Error('axis1（M3）RPM 范围为 ±16');
+      var duration = readInt(els.directSpeedMs.value, '直接速度时长', 0, 65535);
+      var seq = readSharedSeq();
+      var bytes = P.directSpeedFrame(seq, axis, rpm, duration);
+      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 ? duration + 4500 : 0,
+        '0xB1 直接速度 seq=' + hex2(seq) + ' axis' + axis + ' rpm=' + rpm + ' durMs=' + duration
+        + (duration === 0 ? '（持续）' : '（定时）'));
+    } catch (err) {
+      setDirectError(err.message);
+    }
+  }
+  /* 角度输入单位为度，转换到 cdeg 前检查空白值和小数位。 */
+  async function sendPosition() {
+    setQuickError('');
+    try {
+      var reason = quickGateReason();
+      if (reason) throw new Error(reason);
+      var target = els.goals.map(function (field, i) {
+        var raw = field.value.trim();
+        if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw)) throw new Error('axis' + i + ' 请输入角度，最多两位小数');
+        return Math.round(Number(raw) * 100);
+      });
+      var duration = readInt(els.goalMs.value, '计划时长', 1, 65535);
+      var seq = readSharedSeq();
+      var bytes = P.positionFrame(seq, state.feedback.last.measured, { target: target, durationMs: duration });
+      await sendMotion(bytes, duration, '0xA0 三轴定位 seq=' + hex2(seq) + ' cdeg=' + target.join(','));
+    } catch (err) {
+      setQuickError(err.message);
+    }
   }
   /* 发送单轴 0xA0 两关键帧短轨迹：从最近实测位置移动到目标位置，500 ms。 */
   async function sendQuickMove(axis, targetCdeg) {
@@ -2084,8 +2441,11 @@
       return;
     }
     var start = fb.measured[axis];
-    var target = Math.max(env.min, Math.min(env.max, targetCdeg));
-    var clamped = target !== targetCdeg;
+    var target = targetCdeg;
+    if (target < env.min || target > env.max || start < env.min || start > env.max) {
+      setQuickError('起点或目标超出安全范围，未发送');
+      return;
+    }
     if (target === start) {
       setQuickError('目标与当前实测位置相同，未发送轨迹');
       return;
@@ -2097,10 +2457,8 @@
     var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: false, keyframes: keyframes });
     setQuickError('');
     try {
-      await sendBytes(chunks[0].bytes, '0xA0 快捷轨迹 seq=' + hex2(chunks[0].seq) + ' axis' + axis
-        + ' ' + start + '→' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
-      setSeq(seq + 1);
-      log('SYS', null, '快捷调试 axis' + axis + ' 目标 ' + target + ' cdeg' + (clamped ? '（已按包络限幅）' : ''));
+      await sendMotion(chunks[0].bytes, 500, '0xA0 快捷轨迹 seq=' + hex2(seq) + ' axis' + axis
+        + ' ' + start + '→' + target + ' cdeg');
     } catch (err) {
       setQuickError('快捷轨迹发送失败：' + (err && err.message ? err.message : String(err)));
     }
@@ -2126,25 +2484,20 @@
     }
     sendQuickMove(axis, 0);
   }
-  /* 全部停止：发送 4 字节 0xA0 停止帧，清空三轴在途轨迹并保持姿态。 */
+  /* 停止无需等待就绪、最新反馈或有效输入框，防止继续续传与重发跟踪偏移。 */
   async function handleQuickStop() {
-    if (!protocolReady()) {
-      setQuickError('无法停止：未连接或协议未就绪');
-      return;
-    }
-    var seq;
+    if (!protocolReady()) return;
+    stopOffsetStream();
+    stopKeepalive();
+    state.sessionOpen = false;
+    updateSessionUi();
+    finishMotion('已请求停止，未确认到位');
+    var seq = Number(els.trajSeq.value) & 255;
+    setSeq(seq + 1);
     try {
-      seq = readSharedSeq();
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 全部停止 seq=' + hex2(seq));
     } catch (err) {
-      setQuickError(err.message);
-      return;
-    }
-    setQuickError('');
-    try {
-      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 快捷全部停止/清空轨迹 seq=' + hex2(seq));
-      setSeq(seq + 1);
-    } catch (err) {
-      setQuickError('停止帧发送失败：' + (err && err.message ? err.message : String(err)));
+      setQuickError('停止帧发送失败：' + err.message);
     }
   }
 
@@ -2392,56 +2745,31 @@
     els.trajSeq.value = String(v);
     updateSeqHex();
   }
+  /* 自动分段时等待每个序号的终态，停止、异常或断连均中止剩余发送。 */
   async function sendTrajectory() {
-    if (!state.connected) return;
-    var seq;
-    var keyframes;
-    try {
-      seq = readInt(els.trajSeq.value, 'seq', 0, 255);
-      keyframes = readKeyframes();
-      if (keyframes.length === 0) throw new Error('至少需要一个关键帧');
-    } catch (err) {
-      els.trajError.textContent = err.message;
-      return;
-    }
     els.trajError.textContent = '';
-    var axis = Number(els.trajAxis.value);
-    var continuation = els.trajCont.checked;
-    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: continuation, keyframes: keyframes });
-    var sentCount = 0;
-    for (var i = 0; i < chunks.length; i++) {
-      var chunk = chunks[i];
-      var summary = '0xA0 轨迹 seq=' + hex2(chunk.seq) + ' axis' + axis + '×' + chunk.keyframeCount
-        + ' cont=' + (chunk.continuation ? 1 : 0) + (i > 0 ? '（续传分块）' : '');
-      try {
-        await sendBytes(chunk.bytes, summary);
-        sentCount++;
-      } catch (err) {
-        els.trajError.textContent = '轨迹帧发送失败：' + (err && err.message ? err.message : String(err));
-        break;
+    try {
+      var reason = quickGateReason();
+      if (reason) throw new Error(reason);
+      var axis = Number(els.trajAxis.value);
+      var chunks = P.trajectoryChunks(readSharedSeq(), {
+        axis: axis, continuation: els.trajCont.checked, keyframes: readKeyframes()
+      });
+      for (var i = 0; i < chunks.length; i++) {
+        var chunk = chunks[i];
+        await sendMotion(chunk.bytes, chunk.durationMs, '0xA0 轨迹 seq=' + hex2(chunk.seq)
+          + ' axis' + axis + '×' + chunk.keyframeCount + (i ? '（续传）' : ''));
       }
-    }
-    if (sentCount > 0) setSeq(seq + sentCount);
-  }
-  async function sendTrajectoryStop() {
-    if (!state.connected) return;
-    var seq;
-    try {
-      seq = readInt(els.trajSeq.value, 'seq', 0, 255);
     } catch (err) {
       els.trajError.textContent = err.message;
-      return;
     }
-    els.trajError.textContent = '';
-    try {
-      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 轨迹停止/清空 seq=' + hex2(seq));
-      setSeq(seq + 1);
-    } catch (err) {
-      els.trajError.textContent = '停止帧发送失败：' + (err && err.message ? err.message : String(err));
-    }
+  }
+  /* 两处停止按钮共用同一个清理路径。 */
+  async function sendTrajectoryStop() {
+    await handleQuickStop();
   }
 
-  /* ---------------- 原始帧与协议自检 ---------------- */
+  /* 发送用户输入的原始帧。 */
   function sendRawHex() {
     if (!state.connected) {
       els.rawError.textContent = '请先连接设备';
@@ -2517,7 +2845,11 @@
     els.btnRawSend.addEventListener('click', sendRawHex);
     els.btnSelfTest.addEventListener('click', runProtocolSelfTest);
     els.btnLogClear.addEventListener('click', function () { els.logBody.innerHTML = ''; });
+    els.btnPosition.addEventListener('click', sendPosition);
     els.btnQuickStop.addEventListener('click', handleQuickStop);
+    els.btnDirectAngle.addEventListener('click', sendDirectAngle);
+    els.btnDirectSpeed.addEventListener('click', sendDirectSpeed);
+    els.btnDirectStop.addEventListener('click', handleQuickStop);
     els.quickMoveButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (btn.dataset.quickAxis !== undefined) {
