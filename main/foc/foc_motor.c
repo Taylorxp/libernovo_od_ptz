@@ -979,9 +979,11 @@ static bool prv_update_measurement(foc_motor_instance_t* motor, const foc_params
     const float raw_velocity = prv_estimate_velocity(motor);
     const float dt_s = (float)sample_us * 1.0e-6f;
 
+    /* 一阶低通权重为 dt/(tc+dt)；原式误用 tc/(tc+dt)，使实际滤波时间常数仅约 1 ms，
+     * 速度反馈噪声放大后位置保持出现约 35 Hz 抖动（见 BLE 三轴定位实机测试）。 */
     const float tc = params->velocity_lpf_tc_s;
-    const float alpha = (tc > 0.0f) ? (tc / (tc + dt_s)) : 0.0f;
-    if (alpha <= 0.0f) {
+    const float alpha = (tc > 0.0f) ? (dt_s / (tc + dt_s)) : 1.0f;
+    if (alpha >= 1.0f) {
         motor->runtime.velocity_filt = raw_velocity;
     } else {
         motor->runtime.velocity_filt += alpha * (raw_velocity - motor->runtime.velocity_filt);
