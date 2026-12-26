@@ -8,10 +8,12 @@
  *   `M1 PID VEL <p> <i> <d>`、`M1 PID ANG <p> <i> <d>`、`M1 LIMIT <v> <vel_rpm>`、`M1 LPF <tc>`、
  *   `M1 ACCEL <rpm_s>`、`M1 MOTOR <pole_pairs> <supply_v>`、`M1 GET`；M2 同 M1。
  *   M3（YF-80 有刷，TILT，带编码器）：`M3 MODE VELOCITY <rpm>|POSITION <rad>`、`M3 TARGET <v>`、
- *   `M3 FWD <duty>`、`M3 REV <duty>`、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、
+ *   `M3 PID VEL <kp> <ki>`（速度闭环 PI 增益）、`M3 FWD <duty>`、`M3 REV <duty>`、
+ *   `M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、
  *   `M3 ZERO`（空闲态显式清零编码器零参考）、`M3 ENC`（编码器计数/实测位置速度/极性）、
  *   `M3 ENCINV`（翻转编码器极性，运行时）、`M3 GET`；
- *   `M3 SPEED` 已退役并返回提示；FOC 专属命令对 M3 返回错误。位置/速度反馈为编码器实测。
+ *   `M3 SPEED` 已退役并返回提示；FOC 专属命令对 M3 返回错误。位置/速度反馈为编码器实测；
+ *   M3 速度目标与 `TELE id=3`/`M3 GET`/`M3 ENC` 的 `vel` 均使用 RPM，位置仍为 rad。
  * - 全局命令：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、
  *   `PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP`、`TELEM <hz>`、`VER`、`STATS`、`HELP`。
  *   `VER` 返回 `OK VER fw=<固件标识> prot=<0|1> build=<YYYY-MM-DDTHH:MM:SS> commit=<短提交号>`。
@@ -223,28 +225,36 @@ static void prv_reply_params(uint8_t motor_id) {
               (double)params.velocity_ramp_v_s, (unsigned)s_telemetry_hz);
 }
 
+/* 对外速度统一 RPM：有刷控制与遥测内部保持 rad/s，仅在串口输出边界换算。 */
+static double prv_brushed_velocity_rpm(const brushed_telemetry_t* telemetry) {
+    return (double)telemetry->velocity_rad_s * (double)FOC_RAD_S_TO_RPM;
+}
+
 /* 输出电机 3（有刷）参数摘要行，供 M3 GET 与连接后初始同步使用。 */
 static void prv_reply_brushed_params(void) {
-    brushed_telemetry_t telemetry;
+    brushed_telemetry_t telemetry = {0};
     brushed_motor_get_telemetry(&telemetry);
     prv_reply("OK M3 PARAMS state=%d mode=%d dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
-              "curr_off=%.3f cnt=%d enc_ok=%d enc_inv=%d ovc=%.2f fault=%u stop=%s\r\n",
+              "curr_off=%.3f cnt=%d enc_ok=%d enc_inv=%d ovc=%.2f fault=%u stop=%s vp=%.4f vi=%.4f\r\n",
               (int)telemetry.state, (int)telemetry.mode, (int)telemetry.direction,
-              (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
+              (double)telemetry.duty_pct, telemetry.position_rad, prv_brushed_velocity_rpm(&telemetry),
               telemetry.target, (double)telemetry.current_a, (double)telemetry.current_offset_v,
               (int)telemetry.encoder_count, telemetry.encoder_ok ? 1 : 0,
               telemetry.encoder_inverted ? 1 : 0, (double)telemetry.current_limit_a,
-              (unsigned)telemetry.fault_stops, telemetry.stop_reason);
+              (unsigned)telemetry.fault_stops, telemetry.stop_reason,
+              (double)telemetry.velocity_kp, (double)telemetry.velocity_ki);
 }
 
 /* 输出任务栈高水位与堆统计行。 */
 static void prv_reply_stats(void) {
     const uint32_t control_hwm = foc_motor_get_stack_high_water_mark();
     const uint32_t console_hwm = serial_console_get_stack_high_water_mark();
+    const uint32_t brushed_hwm = brushed_motor_get_stack_high_water_mark();
     const uint32_t free_heap = (uint32_t)esp_get_free_heap_size();
     const uint32_t min_free_heap = (uint32_t)esp_get_minimum_free_heap_size();
-    prv_reply("OK STATS foc_hwm=%u console_hwm=%u heap=%u heap_min=%u\r\n", (unsigned)control_hwm,
-              (unsigned)console_hwm, (unsigned)free_heap, (unsigned)min_free_heap);
+    prv_reply("OK STATS foc_hwm=%u console_hwm=%u brushed_hwm=%u heap=%u heap_min=%u\r\n",
+              (unsigned)control_hwm, (unsigned)console_hwm, (unsigned)brushed_hwm,
+              (unsigned)free_heap, (unsigned)min_free_heap);
 }
 
 /* 输出命令帮助说明。 */
@@ -253,8 +263,8 @@ static void prv_reply_help(void) {
     prv_reply("OK HELP (M1/M2 foc): M<n> MODE VELOCITY/POSITION <v> | TARGET <v> | ENABLE/DISABLE | "
               "HEARTBEAT | STOP | ALIGN | PID VEL/ANG <p> <i> <d> | LIMIT <v> <rpm> | LPF <tc> | "
               "ACCEL <rpm_s> | RAMP <v_s> | MOTOR <pole_pairs> <supply_v> | GET\r\n"
-              "OK HELP (M3 brushed): M3 MODE VELOCITY <rpm>/POSITION <rad> | TARGET <v> | FWD/REV <duty> | "
-              "ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ZERO | ENC | ENCINV | GET | "
+              "OK HELP (M3 brushed): M3 MODE VELOCITY <rpm>/POSITION <rad> | TARGET <v> | PID VEL <p> <i> | "
+              "FWD/REV <duty> | ENABLE/DISABLE | STOP | BRAKE | HEARTBEAT | CAL | ZERO | ENC | ENCINV | GET | "
               "PTZ MOVE/VEL/GET/HEARTBEAT/STOP | TELEM <0..%d> | VER | STATS | HELP\r\n",
               FOC_MAX_TELEMETRY_HZ);
 }
@@ -567,7 +577,7 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
     if (strcmp(command, "CAL") == 0) {
         const esp_err_t err = brushed_motor_calibrate_current();
         if (err == ESP_OK) {
-            brushed_telemetry_t telemetry;
+            brushed_telemetry_t telemetry = {0};
             brushed_motor_get_telemetry(&telemetry);
             prv_reply("OK M3 CAL offset=%.3fV\r\n", (double)telemetry.current_offset_v);
         } else {
@@ -594,11 +604,11 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
     }
 
     if (strcmp(command, "ENC") == 0) {
-        brushed_telemetry_t telemetry;
+        brushed_telemetry_t telemetry = {0};
         brushed_motor_get_telemetry(&telemetry);
         prv_reply("OK M3 ENC cnt=%d pos=%.4f vel=%.4f inv=%d enc_ok=%d\r\n",
                   (int)telemetry.encoder_count, telemetry.position_rad,
-                  (double)telemetry.velocity_rad_s, telemetry.encoder_inverted ? 1 : 0,
+                  prv_brushed_velocity_rpm(&telemetry), telemetry.encoder_inverted ? 1 : 0,
                   telemetry.encoder_ok ? 1 : 0);
         return;
     }
@@ -611,13 +621,34 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
         return;
     }
 
+    if (strcmp(command, "PID") == 0) {
+        if ((argc < 4) || (args[1] == NULL) || (args[2] == NULL) || (args[3] == NULL) ||
+            (strcmp(args[1], "VEL") != 0)) {
+            prv_reply("ERR usage: M3 PID VEL <kp> <ki>\r\n");
+            return;
+        }
+        float kp = 0.0f;
+        float ki = 0.0f;
+        if (!prv_parse_float(args[2], &kp) || !prv_parse_float(args[3], &ki)) {
+            prv_reply("ERR invalid velocity pi value\r\n");
+            return;
+        }
+        const esp_err_t err = brushed_motor_set_velocity_pi(kp, ki);
+        if (err == ESP_OK) {
+            prv_reply("OK M3 PID VEL p=%.4f i=%.4f\r\n", (double)kp, (double)ki);
+        } else {
+            prv_reply("ERR velocity pi rejected, code=%d\r\n", (int)err);
+        }
+        return;
+    }
+
     if (strcmp(command, "GET") == 0) {
         prv_reply_brushed_params();
         return;
     }
 
     /* FOC 专属命令对 M3 返回明确错误，便于发现前缀误用。 */
-    if ((strcmp(command, "PID") == 0) || (strcmp(command, "LIMIT") == 0) || (strcmp(command, "LPF") == 0) ||
+    if ((strcmp(command, "LIMIT") == 0) || (strcmp(command, "LPF") == 0) ||
         (strcmp(command, "ACCEL") == 0) || (strcmp(command, "RAMP") == 0) ||
         (strcmp(command, "MOTOR") == 0) || (strcmp(command, "ALIGN") == 0)) {
         prv_reply("ERR command %s not supported by M3 (foc only)\r\n", command);
@@ -962,7 +993,7 @@ static void prv_publish_telemetry_line(uint8_t motor_id) {
 
 /* 输出电机 3（有刷）的一行遥测数据，供网页端解析并绘制曲线。 */
 static void prv_publish_brushed_telemetry_line(void) {
-    brushed_telemetry_t telemetry;
+    brushed_telemetry_t telemetry = {0};
     brushed_motor_get_telemetry(&telemetry);
     const char* mode_name = "d";
     switch (telemetry.mode) {
@@ -1001,7 +1032,7 @@ static void prv_publish_brushed_telemetry_line(void) {
     prv_reply("TELE id=3 t=%u mode=%s state=%s dir=%d duty=%.2f pos=%.4f vel=%.4f tgt=%.4f curr=%.3f "
               "cnt=%d enc=%d inv=%d en=%d drv=%d fault=%u stop=%s\r\n",
               (unsigned)telemetry.timestamp_ms, mode_name, state_name, (int)telemetry.direction,
-              (double)telemetry.duty_pct, telemetry.position_rad, (double)telemetry.velocity_rad_s,
+              (double)telemetry.duty_pct, telemetry.position_rad, prv_brushed_velocity_rpm(&telemetry),
               telemetry.target, (double)telemetry.current_a, (int)telemetry.encoder_count,
               telemetry.encoder_ok ? 1 : 0, telemetry.encoder_inverted ? 1 : 0,
               telemetry.is_enabled ? 1 : 0, telemetry.driver_ok ? 1 : 0,

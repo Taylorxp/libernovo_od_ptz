@@ -7,7 +7,8 @@
  *
  * YF-80 带 180B AB 相增量编码器（ENC_A=GPIO1、ENC_B=GPIO2，PCNT 四倍频，
  * 输出轴 4488 counts/转）：位置与速度遥测全部来自编码器实测；POSITION
- * 模式以实测位置做 P 控制闭环；VELOCITY/DUTY 模式保持占空比开环执行。
+ * 模式以实测位置做 P 控制闭环；VELOCITY 模式以实测输出轴 RPM 做前馈+PI
+ * 闭环并带条件抗饱和/积分分离；DUTY 模式保持占空比开环执行。
  * CURR 电流反馈用于遥测与过流保护；编码器位移同时用于堵转检测。
  */
 
@@ -27,7 +28,7 @@ extern const brushed_hw_config_t g_brushed_hw_config;
 /** 有刷电机控制模式。 */
 typedef enum {
     BRUSHED_MODE_DUTY = 0,     /*!< 直接方向 + 占空比（FWD/REV 命令）。 */
-    BRUSHED_MODE_VELOCITY = 1, /*!< 速度开环：目标为 RPM，按有载 16 RPM 满占空比折算。 */
+    BRUSHED_MODE_VELOCITY = 1, /*!< 速度闭环 PI：目标为输出轴 RPM（±16 RPM），前馈 + 编码器实测反馈。 */
     BRUSHED_MODE_POSITION = 2, /*!< 位置闭环：目标为 rad，编码器实测位置 P 控制。 */
 } brushed_mode_t;
 
@@ -50,12 +51,14 @@ typedef struct {
     int8_t direction;             /*!< 当前方向：-1 反转、0 停止、+1 正转。 */
     float duty_pct;               /*!< 当前占空比，0~97。 */
     double position_rad;          /*!< 编码器实测位置，单位 rad（仅初始化时清零，跨运动保持绝对位置）。 */
-    float velocity_rad_s;         /*!< 编码器实测速度（差分+低通），单位 rad/s。 */
+    float velocity_rad_s;         /*!< 编码器实测速度（实际时间差 50 ms 窗口），单位 rad/s（输出轴）。 */
+    float velocity_kp;            /*!< VELOCITY 速度环比例增益，单位 %/RPM。 */
+    float velocity_ki;            /*!< VELOCITY 速度环积分增益，单位 %/(RPM·s)。 */
     double target;                /*!< 当前目标：速度模式为 RPM，位置模式为 rad，占空比模式为占空比%。 */
     float current_a;              /*!< CURR 换算电流，单位 A。 */
     float current_offset_v;       /*!< CURR 零偏电压，单位 V。 */
     int32_t encoder_count;        /*!< 编码器累计计数（含极性符号）。 */
-    bool encoder_ok;              /*!< 编码器是否初始化成功。 */
+    bool encoder_ok;              /*!< 本拍编码器计数是否有效。 */
     bool encoder_inverted;        /*!< 编码器极性是否处于翻转状态。 */
     float current_limit_a;        /*!< 过流保护阈值，单位 A。 */
     bool driver_ok;               /*!< 底层驱动是否初始化成功。 */
@@ -95,6 +98,26 @@ esp_err_t brushed_motor_set_mode(brushed_mode_t mode, double target);
  * @return 成功返回 `ESP_OK`，未运行返回 `ESP_ERR_INVALID_STATE`。
  */
 esp_err_t brushed_motor_set_target(double target);
+
+/**
+ * @brief 设置 VELOCITY 速度闭环 PI 增益（仅 VELOCITY 模式使用）。
+ *
+ * @param[in] kp 比例增益，范围 0~BRUSHED_VELOCITY_KP_MAX，单位 %/RPM。
+ * @param[in] ki 积分增益，范围 0~BRUSHED_VELOCITY_KI_MAX，单位 %/(RPM·s)。
+ * @return 成功返回 `ESP_OK`；参数非法返回 `ESP_ERR_INVALID_ARG`，未初始化返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t brushed_motor_set_velocity_pi(float kp, float ki);
+
+/**
+ * @brief BLE 轨迹末段下发精定位目标，近端点动后等待惯性消散。
+ *
+ * @param[in] target_rad 上电零参考下的目标角度，单位 rad。
+ * @return 运行中的位置模式且采样有效时返回 ESP_OK，否则拒绝。
+ */
+esp_err_t brushed_motor_set_precision_target(double target_rad);
+
+/** BLE 末段允许的编码器角误差，单位为厘度。 */
+#define BRUSHED_PRECISION_TOLERANCE_CDEG 20
 
 /**
  * @brief 直接占空比命令：设置方向与占空比并进入 DUTY 模式执行。
@@ -163,12 +186,18 @@ uint32_t brushed_motor_get_stack_high_water_mark(void);
 #define BRUSHED_DUTY_LIMIT_PCT 97.0f
 
 /* 有载速度基准：YF-80 有载最大 16 RPM，97% 满占空比对应此速度，
- * 用于 VELOCITY 开环占空比折算、POSITION 目标速度折算与 PTZ tilt 时长估算。 */
+ * 用于 VELOCITY 前馈、POSITION 目标速度折算与 PTZ tilt 时长估算。 */
 #define BRUSHED_MAX_SPEED_RPM 16.0f
 #define BRUSHED_LOADED_FULL_SPEED_RAD_S 1.6755f
 
 /* 空载最大转速 21 RPM 仅作安全上限参考，避免空载时超过规格。 */
 #define BRUSHED_NO_LOAD_MAX_SPEED_RAD_S 2.1991f
+
+/* VELOCITY 速度闭环 PI 默认值（COM3 实机调参）与可调范围（前馈按 16 RPM/97% 折算）。 */
+#define BRUSHED_DEFAULT_VELOCITY_KP 1.2f
+#define BRUSHED_DEFAULT_VELOCITY_KI 50.0f
+#define BRUSHED_VELOCITY_KP_MAX 100.0f
+#define BRUSHED_VELOCITY_KI_MAX 1000.0f
 
 #ifdef __cplusplus
 }

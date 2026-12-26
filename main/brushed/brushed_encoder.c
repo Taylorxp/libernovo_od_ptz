@@ -182,17 +182,24 @@ bool brushed_encoder_is_ready(void) {
     return s_encoder.initialized;
 }
 
-int32_t brushed_encoder_get_count(void) {
+/* 在同一把锁内读取硬件计数与极性，采样错误由位置控制任务统一停机并记录。 */
+esp_err_t brushed_encoder_read_count(int32_t* count) {
+    if (count == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (!s_encoder.initialized || (s_encoder.lock == NULL)) {
-        return 0;
+        return ESP_ERR_INVALID_STATE;
     }
     if (xSemaphoreTake(s_encoder.lock, portMAX_DELAY) != pdTRUE) {
-        return 0;
+        return ESP_ERR_TIMEOUT;
     }
-    int count = 0;
-    (void)pcnt_unit_get_count(s_encoder.unit, &count);
+    int raw = 0;
+    const esp_err_t err = pcnt_unit_get_count(s_encoder.unit, &raw);
+    if (err == ESP_OK) {
+        *count = s_encoder.inverted ? -raw : raw;
+    }
     xSemaphoreGive(s_encoder.lock);
-    return s_encoder.inverted ? (int32_t)(-count) : (int32_t)count;
+    return err;
 }
 
 void brushed_encoder_reset(void) {

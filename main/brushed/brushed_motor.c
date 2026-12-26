@@ -1,11 +1,12 @@
 /**
  * @file brushed_motor.c
- * @brief 有刷电机 3 控制层实现：编码器实测反馈、位置闭环、堵转/过流保护与心跳超时。
+ * @brief 有刷电机 3 控制层实现：编码器实测反馈、位置闭环、速度闭环、堵转/过流保护与心跳超时。
  *
  * 100 Hz 控制任务独占驱动输出；参数、命令与遥测由互斥锁保护。
  * 编码器累计计数仅在初始化时清零，MODE/使能/占空比命令不再重置零参考，
  * 位置遥测与位置目标均为上电后的绝对位置，PTZ/stand 可直接使用绝对角度。
- * 位置与速度遥测来自编码器实测；POSITION 模式按误差换算目标速度后折算占空比。
+ * 位置与速度遥测来自编码器实测（速度用实际时间 + 约 50 ms 滑动窗口）；
+ * VELOCITY 模式以前馈+PI 闭环调节占空比，POSITION 模式按误差换算目标速度后折算占空比。
  */
 
 #include "brushed_motor.h"
@@ -52,8 +53,17 @@ enum {
 
 /* 编码器换算：1 count 对应输出轴弧度（2π/4488）。 */
 #define BRUSHED_ENCODER_RAD_PER_COUNT ((float)(2.0 * M_PI / (double)BRUSHED_ENCODER_COUNTS_PER_REV))
-/* 速度实测一阶低通系数（100Hz 下时间常数约 23ms）。 */
-#define BRUSHED_VELOCITY_LPF_ALPHA 0.3f
+/* 速度实测：实际时间差 + 约 50 ms 滑动窗口，约 0.267 RPM/count（输出轴）。 */
+#define BRUSHED_VELOCITY_WINDOW_US 50000LL
+#define BRUSHED_VELOCITY_MIN_SPAN_US 20000LL
+#define BRUSHED_VELOCITY_SAMPLE_CAPACITY 8U
+/* 速度环积分周期保护范围，防止任务抖动/首拍造成过大积分增量。 */
+#define BRUSHED_VELOCITY_DT_MIN_S 0.001f
+#define BRUSHED_VELOCITY_DT_MAX_S 0.050f
+/* 积分分离阈值：误差大于该值时只由前馈+P 响应，避免正反转阶跃积累大量积分。 */
+#define BRUSHED_VELOCITY_INTEGRAL_ERROR_MAX_RPM 4.0f
+/* 前馈标定系数：有载 16 RPM/97% 名义基准偏高，实机按系数折减，剩余偏差由 PI 补偿。 */
+#define BRUSHED_VELOCITY_FEEDFORWARD_SCALE 0.82f
 
 #define BRUSHED_DEFAULT_CURRENT_LIMIT_A 8.0f
 /* 位置环：误差按比例换算目标速度（1/s），速度限幅到有载满速后再折算占空比；
@@ -68,6 +78,12 @@ enum {
 #define BRUSHED_STALL_MIN_RAD 0.05f
 #define BRUSHED_STALL_MIN_COUNTS \
     ((int32_t)((BRUSHED_STALL_MIN_RAD) / (BRUSHED_ENCODER_RAD_PER_COUNT)))
+
+/** 速度窗口采样点：时间戳与累计计数。 */
+typedef struct {
+    int64_t time_us; /*!< 采样时间，单位 us。 */
+    int32_t count;   /*!< 极性修正后的累计计数。 */
+} brushed_velocity_sample_t;
 
 /** 控制层共享状态，全部字段由互斥锁保护。 */
 typedef struct {
@@ -85,6 +101,9 @@ typedef struct {
     brushed_mode_t request_mode_value;
     double request_mode_target;
     bool request_target;              /*!< 目标更新请求。 */
+    bool request_precision;           /*!< 仅 BLE 末段目标使用精定位。 */
+    bool precision_active;            /*!< 当前目标是否使用点动收尾。 */
+    uint8_t coast_ticks;              /*!< 点动之后剩余滑行拍数。 */
     double request_target_value;
     bool request_duty;                /*!< 直接占空比请求。 */
     int8_t request_duty_dir;
@@ -107,6 +126,17 @@ typedef struct {
     bool encoder_inverted;            /*!< 极性翻转镜像（遥测用）。 */
     bool position_valid;              /*!< 零参考重建后已有一次有效采样。 */
     int32_t encoder_count;            /*!< 最近一次采样累计计数。 */
+    /* 速度测量窗口与 VELOCITY 闭环 PI 状态。 */
+    brushed_velocity_sample_t vel_samples[BRUSHED_VELOCITY_SAMPLE_CAPACITY];
+    uint8_t vel_sample_head;          /*!< 下一写入位置。 */
+    uint8_t vel_sample_count;         /*!< 有效历史样本数。 */
+    int64_t vel_last_sample_us;       /*!< 上一次有效采样时间，用于实际 dt。 */
+    bool velocity_valid;              /*!< 窗口速度是否有效。 */
+    float sample_dt_s;                /*!< 本拍实际采样周期，单位 s。 */
+    float velocity_kp;                /*!< 速度环比例增益。 */
+    float velocity_ki;                /*!< 速度环积分增益。 */
+    float velocity_integral;          /*!< 积分项输出量（占空比 %）。 */
+    int8_t velocity_pi_dir;           /*!< 上次 PI 方向，用于反转复位积分。 */
     int32_t stall_ref_count;          /*!< 堵转窗口起点计数。 */
     int64_t stall_since_us;           /*!< 堵转窗口起点时间。 */
     int64_t last_heartbeat_us;
@@ -124,6 +154,22 @@ static void prv_set_reason(const char* reason) {
                    (reason != NULL) ? reason : "");
 }
 
+/* 复位 VELOCITY 速度环积分与方向记忆（调用方持锁）。 */
+static void prv_reset_velocity_pi_locked(void) {
+    s_brushed.velocity_integral = 0.0f;
+    s_brushed.velocity_pi_dir = 0;
+}
+
+/* 清空速度窗口历史（初始化或显式归零后重新建立，调用方持锁）。 */
+static void prv_reset_velocity_history_locked(void) {
+    s_brushed.vel_sample_head = 0U;
+    s_brushed.vel_sample_count = 0U;
+    s_brushed.vel_last_sample_us = 0;
+    s_brushed.velocity_valid = false;
+    s_brushed.velocity_rad_s = 0.0f;
+    s_brushed.sample_dt_s = 1.0f / (float)BRUSHED_CONTROL_TASK_HZ;
+}
+
 /* 发布遥测快照（调用方持锁）。 */
 static void prv_publish_telemetry(void) {
     brushed_telemetry_t* out = &s_brushed.telemetry;
@@ -135,11 +181,14 @@ static void prv_publish_telemetry(void) {
     out->duty_pct = s_brushed.duty_pct;
     out->position_rad = s_brushed.position_rad;
     out->velocity_rad_s = s_brushed.velocity_rad_s;
+    out->velocity_kp = s_brushed.velocity_kp;
+    out->velocity_ki = s_brushed.velocity_ki;
     out->target = s_brushed.target;
     out->current_a = s_brushed.current_a;
     out->current_limit_a = s_brushed.current_limit_a;
     out->encoder_count = s_brushed.encoder_count;
-    out->encoder_ok = s_brushed.encoder_ok;
+    /* 未取得首个有效样本或 PCNT 读失败时，不允许上层建立零点或判定到位。 */
+    out->encoder_ok = s_brushed.encoder_ok && s_brushed.position_valid;
     out->encoder_inverted = s_brushed.encoder_inverted;
     out->driver_ok = s_brushed.initialized;
     out->fault_stops = s_brushed.fault_stops;
@@ -155,6 +204,7 @@ static void prv_enter_idle_locked(const char* reason) {
     s_brushed.direction = 0;
     s_brushed.duty_pct = 0.0f;
     s_brushed.velocity_rad_s = 0.0f;
+    prv_reset_velocity_pi_locked();
     prv_set_reason(reason);
     prv_publish_telemetry();
 }
@@ -167,10 +217,32 @@ static void prv_enter_fault_locked(const char* reason) {
     s_brushed.direction = 0;
     s_brushed.duty_pct = 0.0f;
     s_brushed.velocity_rad_s = 0.0f;
+    prv_reset_velocity_pi_locked();
     ++s_brushed.fault_stops;
     prv_set_reason(reason);
     prv_publish_telemetry();
     APP_LOGW(TAG, "fault stop: %s, current=%.2fA", reason, (double)s_brushed.current_a);
+}
+
+/* 仅在 BLE 末段使用。接近目标时至多驱动一拍，再滑行三拍，避免惯性造成连续反向纠偏。 */
+static bool prv_position_needs_drive(double error_rad) {
+    const double distance = fabs(error_rad);
+    if (!s_brushed.precision_active) {
+        return distance > (double)BRUSHED_POSITION_DEADBAND_RAD;
+    }
+    const double tolerance = BRUSHED_PRECISION_TOLERANCE_CDEG * M_PI / 18000.0;
+    if (distance <= tolerance) {
+        s_brushed.coast_ticks = 3U;
+        return false;
+    }
+    if (s_brushed.coast_ticks > 0U) {
+        --s_brushed.coast_ticks;
+        return false;
+    }
+    if (distance <= 3.0 * tolerance) {
+        s_brushed.coast_ticks = 3U;
+    }
+    return true;
 }
 
 /* 按当前模式计算本拍输出（调用方持锁）。 */
@@ -185,16 +257,53 @@ static void prv_apply_output_locked(float dt_s) {
             duty = fabsf(duty);
             break;
         case BRUSHED_MODE_VELOCITY: {
-            /* 速度开环：按有载满速 16RPM 对应 97% 占空比折算，目标已在入口钳制到 ±16RPM。 */
-            direction = (s_brushed.target > 0.0) ? 1 : ((s_brushed.target < 0.0) ? -1 : 0);
-            const double frac = fabs(s_brushed.target) / (double)BRUSHED_MAX_SPEED_RPM;
-            duty = (float)(frac * (double)BRUSHED_DUTY_LIMIT_PCT);
+            /* 速度闭环：前馈 + PI，反馈为编码器 50 ms 窗口实测输出轴 RPM；目标已在入口钳制 ±16 RPM。 */
+            if (fabs(s_brushed.target) <= 1.0e-6) {
+                prv_reset_velocity_pi_locked();
+                direction = 0;
+                break;
+            }
+            const int8_t dir = (s_brushed.target > 0.0) ? 1 : -1;
+            if (s_brushed.velocity_pi_dir != dir) {
+                /* 正反转切换时清空旧方向积分，避免残余积分造成反向冲击。 */
+                s_brushed.velocity_integral = 0.0f;
+                s_brushed.velocity_pi_dir = dir;
+            }
+            direction = dir;
+            const double target_rpm = fabs(s_brushed.target);
+            const double feedforward =
+                (target_rpm / (double)BRUSHED_MAX_SPEED_RPM) * (double)BRUSHED_DUTY_LIMIT_PCT *
+                (double)BRUSHED_VELOCITY_FEEDFORWARD_SCALE;
+            const double measured_rpm = (s_brushed.velocity_valid)
+                                            ? (double)s_brushed.velocity_rad_s *
+                                                  (double)FOC_RAD_S_TO_RPM * (double)dir
+                                            : 0.0;
+            const double error_rpm = target_rpm - measured_rpm;
+            const double dt = fmin(fmax((double)dt_s, (double)BRUSHED_VELOCITY_DT_MIN_S),
+                                   (double)BRUSHED_VELOCITY_DT_MAX_S);
+            const double kp = (double)s_brushed.velocity_kp;
+            const double ki = (double)s_brushed.velocity_ki;
+            const double p_term = kp * error_rpm;
+            double integral = (double)s_brushed.velocity_integral;
+            const double candidate = integral + ki * error_rpm * dt;
+            const double candidate_out = feedforward + p_term + candidate;
+            /* 条件积分抗饱和：输出已饱和且误差仍推向饱和方向时冻结积分；
+             * 误差超过分离阈值时也只由前馈+P 响应，避免正反转阶跃积累大量积分。 */
+            const bool saturated_high = (candidate_out > (double)BRUSHED_DUTY_LIMIT_PCT) && (error_rpm > 0.0);
+            const bool saturated_low = (candidate_out < 0.0) && (error_rpm < 0.0);
+            const bool within_integral_band = fabs(error_rpm) <= (double)BRUSHED_VELOCITY_INTEGRAL_ERROR_MAX_RPM;
+            if (!saturated_high && !saturated_low && within_integral_band) {
+                integral = candidate;
+            }
+            integral = fmin(fmax(integral, -(double)BRUSHED_DUTY_LIMIT_PCT), (double)BRUSHED_DUTY_LIMIT_PCT);
+            s_brushed.velocity_integral = (float)integral;
+            duty = (float)fmin(fmax(feedforward + p_term + integral, 0.0), (double)BRUSHED_DUTY_LIMIT_PCT);
             break;
         }
         case BRUSHED_MODE_POSITION: {
             /* 位置环：误差换算目标速度（限幅到有载满速）再折算占空比，死区外保持最小启动占空比。 */
             const double error_rad = s_brushed.target - s_brushed.position_rad;
-            if (fabs(error_rad) > (double)BRUSHED_POSITION_DEADBAND_RAD) {
+            if (prv_position_needs_drive(error_rad)) {
                 direction = (error_rad > 0.0) ? 1 : -1;
                 double speed_rad_s = fabs(error_rad) * (double)BRUSHED_POSITION_KP_PER_S;
                 if (speed_rad_s > (double)BRUSHED_LOADED_FULL_SPEED_RAD_S) {
@@ -219,6 +328,10 @@ static void prv_apply_output_locked(float dt_s) {
     if (duty > BRUSHED_DUTY_LIMIT_PCT) {
         duty = BRUSHED_DUTY_LIMIT_PCT;
     }
+    if (duty <= 0.0f) {
+        /* 零占空比按滑行处理（EN=0），避免 EN=1 双 PWM=0 变成带电刹车。 */
+        direction = 0;
+    }
     s_brushed.duty_pct = duty;
     s_brushed.direction = direction;
 
@@ -230,14 +343,70 @@ static void prv_apply_output_locked(float dt_s) {
         /* 到位或零目标：按停止语义进入滑行（EN=0）。 */
         brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_COAST, 0.0f);
     }
+}
 
-    (void)dt_s; /* 位置/速度由编码器采样提供，本函数不再推算。 */
+/* 采样编码器：更新位置、实际 dt 与滑动窗口速度；失去反馈时清空速度历史。 */
+static void prv_sample_position_locked(int64_t now_us) {
+    int32_t count = 0;
+    if (!s_brushed.encoder_ok || (brushed_encoder_read_count(&count) != ESP_OK)) {
+        s_brushed.position_valid = false;
+        prv_reset_velocity_history_locked();
+        /* 位置闭环和速度闭环都依赖编码器，失反馈时必须立即滑行。 */
+        if ((s_brushed.state == BRUSHED_STATE_RUNNING) &&
+            ((s_brushed.mode == BRUSHED_MODE_POSITION) || (s_brushed.mode == BRUSHED_MODE_VELOCITY))) {
+            prv_enter_fault_locked("encoder unavailable");
+        }
+        return;
+    }
+    s_brushed.encoder_count = count;
+    s_brushed.encoder_inverted = brushed_encoder_is_inverted();
+    const double pos_rad = (double)count * (double)BRUSHED_ENCODER_RAD_PER_COUNT;
+
+    /* 实际采样周期：相邻有效样本时间差；首拍保留标称周期。 */
+    if (s_brushed.vel_sample_count > 0U) {
+        const int64_t dt_us = now_us - s_brushed.vel_last_sample_us;
+        if (dt_us > 0) {
+            const double dt_s = (double)dt_us / 1.0e6;
+            s_brushed.sample_dt_s = (float)fmin(fmax(dt_s, (double)BRUSHED_VELOCITY_DT_MIN_S),
+                                                (double)BRUSHED_VELOCITY_DT_MAX_S);
+        }
+    }
+    s_brushed.vel_last_sample_us = now_us;
+
+    /* 写入环形历史：优先取 age >= 50 ms 的最旧样本，历史不足时使用可用最旧样本。 */
+    const uint8_t cap = (uint8_t)BRUSHED_VELOCITY_SAMPLE_CAPACITY;
+    s_brushed.vel_samples[s_brushed.vel_sample_head] =
+        (brushed_velocity_sample_t){.time_us = now_us, .count = count};
+    s_brushed.vel_sample_head = (uint8_t)((s_brushed.vel_sample_head + 1U) % cap);
+    if (s_brushed.vel_sample_count < cap) {
+        ++s_brushed.vel_sample_count;
+    }
+    if (s_brushed.vel_sample_count >= 2U) {
+        const uint8_t oldest = (uint8_t)((s_brushed.vel_sample_head + cap - s_brushed.vel_sample_count) % cap);
+        uint8_t chosen = oldest;
+        for (uint8_t offset = 0U; (uint8_t)(offset + 1U) < s_brushed.vel_sample_count; ++offset) {
+            const uint8_t index = (uint8_t)((oldest + offset) % cap);
+            if ((now_us - s_brushed.vel_samples[index].time_us) >= BRUSHED_VELOCITY_WINDOW_US) {
+                chosen = index;
+                break;
+            }
+        }
+        const int64_t span_us = now_us - s_brushed.vel_samples[chosen].time_us;
+        if (span_us >= BRUSHED_VELOCITY_MIN_SPAN_US) {
+            const int64_t delta_count = (int64_t)count - (int64_t)s_brushed.vel_samples[chosen].count;
+            const double rad_s =
+                (double)delta_count * (double)BRUSHED_ENCODER_RAD_PER_COUNT * 1.0e6 / (double)span_us;
+            s_brushed.velocity_rad_s = (float)rad_s;
+            s_brushed.velocity_valid = true;
+        }
+    }
+    s_brushed.position_rad = pos_rad;
+    s_brushed.position_valid = true;
 }
 
 /* 控制任务主体：消费命令、执行输出、采样电流/编码器并做保护判断。 */
 static void prv_control_task(void* argument) {
     (void)argument;
-    const float dt_s = 1.0f / (float)BRUSHED_CONTROL_TASK_HZ;
     const int64_t overcurrent_window_us = (int64_t)BRUSHED_OVERCURRENT_WINDOW_MS * 1000LL;
     const int64_t stall_window_us = (int64_t)BRUSHED_STALL_WINDOW_MS * 1000LL;
 
@@ -273,6 +442,9 @@ static void prv_control_task(void* argument) {
                 }
             }
             if (s_brushed.request_stop) {
+                /* STOP 优先于同拍尚未消费的使能与点动，防止刚停下又被旧命令拉起。 */
+                s_brushed.request_enable = false;
+                s_brushed.request_duty = false;
                 s_brushed.request_stop = false;
                 s_brushed.request_brake = false;
                 if (s_brushed.state == BRUSHED_STATE_FAULT) {
@@ -293,6 +465,7 @@ static void prv_control_task(void* argument) {
                 s_brushed.direction = 0;
                 s_brushed.duty_pct = 0.0f;
                 s_brushed.velocity_rad_s = 0.0f;
+                prv_reset_velocity_pi_locked();
                 prv_set_reason("brake");
             } else {
                 s_brushed.request_brake = false;
@@ -300,6 +473,7 @@ static void prv_control_task(void* argument) {
             if (s_brushed.request_duty) {
                 s_brushed.request_duty = false;
                 s_brushed.mode = BRUSHED_MODE_DUTY;
+                prv_reset_velocity_pi_locked();
                 /* 方向语义与驱动注释一致：仅 +1/-1 输出，0 视为停止。 */
                 const double sign = (s_brushed.request_duty_dir > 0)
                                         ? 1.0
@@ -314,6 +488,10 @@ static void prv_control_task(void* argument) {
             if (s_brushed.request_mode) {
                 s_brushed.request_mode = false;
                 if (s_brushed.state != BRUSHED_STATE_FAULT) {
+                    /* 串口、PTZ 和下一条普通轨迹均恢复原有位置控制。 */
+                    s_brushed.precision_active = false;
+                    s_brushed.coast_ticks = 0U;
+                    prv_reset_velocity_pi_locked();
                     s_brushed.mode = s_brushed.request_mode_value;
                     s_brushed.target = s_brushed.request_mode_target;
                     s_brushed.last_heartbeat_us = now_us;
@@ -326,6 +504,11 @@ static void prv_control_task(void* argument) {
             if (s_brushed.request_target) {
                 s_brushed.request_target = false;
                 if (s_brushed.state == BRUSHED_STATE_RUNNING) {
+                    /* 重复刷新同一末段目标不能重置滑行等待。 */
+                    if (s_brushed.precision_active != s_brushed.request_precision) {
+                        s_brushed.coast_ticks = 0U;
+                    }
+                    s_brushed.precision_active = s_brushed.request_precision;
                     s_brushed.target = s_brushed.request_target_value;
                 }
             }
@@ -341,6 +524,7 @@ static void prv_control_task(void* argument) {
                         s_brushed.state = BRUSHED_STATE_RUNNING;
                         s_brushed.output_enabled = true;
                         s_brushed.last_heartbeat_us = now_us;
+                        prv_reset_velocity_pi_locked();
                         /* 使能不再清零编码器，保留上电以来的绝对位置。 */
                         prv_set_reason("running");
                     }
@@ -351,28 +535,15 @@ static void prv_control_task(void* argument) {
                 }
             }
 
-            /* 4) 编码器实测：累计计数 → 实测位置与差分低通速度。
-             * 计数仅初始化/显式归零时清零，position_valid 避免首拍差分尖峰。 */
-            if (s_brushed.encoder_ok) {
-                const int32_t count = brushed_encoder_get_count();
-                s_brushed.encoder_count = count;
-                s_brushed.encoder_inverted = brushed_encoder_is_inverted();
-                const double pos_rad = (double)count * (double)BRUSHED_ENCODER_RAD_PER_COUNT;
-                if (s_brushed.position_valid) {
-                    const float inst_vel = (float)((pos_rad - s_brushed.position_rad) / (double)dt_s);
-                    s_brushed.velocity_rad_s +=
-                        (inst_vel - s_brushed.velocity_rad_s) * BRUSHED_VELOCITY_LPF_ALPHA;
-                }
-                s_brushed.position_rad = pos_rad;
-                s_brushed.position_valid = true;
-            }
+            /* 4) 仅有效计数参与误差和实际时间窗口速度计算。 */
+            prv_sample_position_locked(now_us);
 
             /* 5) 执行输出与堵转检测。 */
             if (s_brushed.state == BRUSHED_STATE_RUNNING) {
                 if ((now_us - s_brushed.last_heartbeat_us) > (int64_t)BRUSHED_HEARTBEAT_TIMEOUT_US) {
                     prv_enter_idle_locked("heartbeat timeout");
                 } else {
-                    prv_apply_output_locked(dt_s);
+                    prv_apply_output_locked(s_brushed.sample_dt_s);
                     /* 堵转检测：占空比持续作用而编码器位移不足 → FAULT（spec 4）。 */
                     if (s_brushed.encoder_ok && (s_brushed.direction != 0) &&
                         (s_brushed.duty_pct >= BRUSHED_STALL_DUTY_PCT)) {
@@ -421,6 +592,9 @@ esp_err_t brushed_motor_init(void) {
     s_brushed.mode = BRUSHED_MODE_DUTY;
     s_brushed.state = BRUSHED_STATE_IDLE;
     s_brushed.current_limit_a = BRUSHED_DEFAULT_CURRENT_LIMIT_A;
+    s_brushed.velocity_kp = BRUSHED_DEFAULT_VELOCITY_KP;
+    s_brushed.velocity_ki = BRUSHED_DEFAULT_VELOCITY_KI;
+    prv_reset_velocity_history_locked();
     /* 编码器初始化失败不阻断电机开环功能，但实测反馈与堵转检测不可用。 */
     const esp_err_t enc_err = brushed_encoder_init();
     s_brushed.encoder_ok = (enc_err == ESP_OK);
@@ -455,6 +629,11 @@ esp_err_t brushed_motor_init(void) {
              (double)BRUSHED_MAX_SPEED_RPM, (double)BRUSHED_DUTY_LIMIT_PCT,
              (double)(BRUSHED_NO_LOAD_MAX_SPEED_RAD_S / FOC_RPM_TO_RAD_S),
              (double)BRUSHED_POSITION_KP_PER_S, (double)BRUSHED_POSITION_MIN_DUTY_PCT);
+    APP_LOGI(TAG, "precision positioning tolerance=%d cdeg, pulse=1 tick coast=3 ticks",
+             BRUSHED_PRECISION_TOLERANCE_CDEG);
+    APP_LOGI(TAG, "velocity closed-loop enabled, window=%lldms kp=%.2f ki=%.2f",
+             (long long)(BRUSHED_VELOCITY_WINDOW_US / 1000LL), (double)s_brushed.velocity_kp,
+             (double)s_brushed.velocity_ki);
     return ESP_OK;
 }
 
@@ -503,24 +682,61 @@ esp_err_t brushed_motor_set_mode(brushed_mode_t mode, double target) {
     return ESP_OK;
 }
 
-esp_err_t brushed_motor_set_target(double target) {
+esp_err_t brushed_motor_set_velocity_pi(float kp, float ki) {
+    if (!isfinite(kp) || !isfinite(ki) || (kp < 0.0f) || (kp > BRUSHED_VELOCITY_KP_MAX) ||
+        (ki < 0.0f) || (ki > BRUSHED_VELOCITY_KI_MAX)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_brushed.initialized || (s_brushed.lock == NULL)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_brushed.velocity_kp = kp;
+    s_brushed.velocity_ki = ki;
+    /* 改参时清空积分，避免旧积分叠加到新参数上产生瞬时冲击。 */
+    s_brushed.velocity_integral = 0.0f;
+    prv_publish_telemetry();
+    xSemaphoreGive(s_brushed.lock);
+    APP_LOGI(TAG, "velocity pi set kp=%.4f ki=%.4f", (double)kp, (double)ki);
+    return ESP_OK;
+}
+
+/* 缓存目标和采样要求，二者必须由控制任务在同一拍消费。 */
+static esp_err_t prv_queue_target(double target, bool precision) {
+    if (!s_brushed.initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!isfinite(target)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
     }
-    const bool running = (s_brushed.state == BRUSHED_STATE_RUNNING);
+    const bool can_position = (s_brushed.mode == BRUSHED_MODE_POSITION) && s_brushed.position_valid;
+    const bool running = (s_brushed.state == BRUSHED_STATE_RUNNING) && (!precision || can_position);
     if (running) {
         /* 运行中速度目标同样限幅到 ±16 RPM，位置目标保持绝对角度。 */
         if (s_brushed.mode == BRUSHED_MODE_VELOCITY) {
             target = prv_clamp_velocity_target(target);
         }
+        s_brushed.request_precision = precision;
         s_brushed.request_target = true;
         s_brushed.request_target_value = target;
     }
     xSemaphoreGive(s_brushed.lock);
     return running ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
+/* 普通在线目标沿用原有死区。 */
+esp_err_t brushed_motor_set_target(double target) {
+    return prv_queue_target(target, false);
+}
+
+/* 精定位参数只影响 BLE 末段，停止后仍为 EN=0。 */
+esp_err_t brushed_motor_set_precision_target(double target_rad) {
+    return prv_queue_target(target_rad, true);
 }
 
 esp_err_t brushed_motor_set_duty(int8_t direction, float duty_pct) {
@@ -625,7 +841,8 @@ esp_err_t brushed_motor_zero_position(void) {
         brushed_encoder_reset();
     }
     s_brushed.position_rad = 0.0;
-    s_brushed.velocity_rad_s = 0.0f;
+    prv_reset_velocity_history_locked();
+    prv_reset_velocity_pi_locked();
     s_brushed.encoder_count = 0;
     s_brushed.stall_ref_count = 0;
     s_brushed.stall_since_us = 0;

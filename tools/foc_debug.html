@@ -239,6 +239,22 @@
   .quick-summary { font-size: 12px; color: var(--ink-secondary); min-height: 36px; }
   .quick-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
   .quick-buttons button { padding: 4px 8px; font-size: 12px; }
+  .quick-summary { white-space: pre-line; }
+  /* 三轴快捷控制台：角度/距离/速度分块，与下方高级参数区分开。 */
+  .qc-block { border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px 8px; margin: 0; min-width: 0; }
+  .qc-block legend { font-size: 11px; font-weight: 600; color: var(--ink-secondary); padding: 0 4px; }
+  .qc-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+  .qc-row label { font-size: 12px; }
+  .qc-row input[type="number"] { width: 82px; padding: 4px 6px; }
+  .qc-row button { padding: 4px 8px; font-size: 12px; }
+  .qc-calc { font-size: 11px; color: var(--ink-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 16px; margin-top: 4px; word-break: break-all; }
+  .qc-calc.warn { color: var(--warning); }
+  .qc-calc.bad { color: var(--critical); }
+  .qc-result { font-size: 12px; color: var(--ink-secondary); margin-top: 4px; white-space: pre-wrap; }
+  .qc-result.ok { color: var(--good); }
+  .qc-result.warn { color: var(--warning); }
+  .qc-result.err { color: var(--critical); }
+  .qc-error { font-size: 11px; color: var(--critical); min-height: 14px; margin-top: 2px; word-break: break-all; }
   @media (max-width: 960px) { .axis-grid { grid-template-columns: 1fr; } .quick-grid { grid-template-columns: 1fr; } }
   @media (max-width: 640px) {
     body { padding: 10px; }
@@ -252,7 +268,7 @@
   <main class="main-col">
   <div>
     <h1>PTZ 三电机串口调试台</h1>
-    <p class="subtitle">同时调试 M1（水平 pan）、M2（横滚 roll）与 M3（俯仰 tilt，YF-80 有刷 + 编码器），支持三电机快捷调试、PTZ 协调运动与 M1/M2 双轴同图曲线（Web Serial，需 Chrome / Edge，115200 波特率）。</p>
+    <p class="subtitle">同时调试 M1（水平 pan）、M2（横滚 roll）与 M3（俯仰 tilt，YF-80 有刷 + 编码器），支持三轴独立角度/距离/速度快捷控制、PTZ 协调运动与 M1/M2 双轴同图曲线（Web Serial，需 Chrome / Edge，115200 波特率）。</p>
   </div>
 
   <section class="card">
@@ -282,10 +298,10 @@
       <span id="ptzStateBadge" class="status-badge" data-state="offline"><span class="dot"></span><span id="ptzStateText">状态未知</span></span>
     </div>
     <div class="field-row">
-      <label>Pan 目标 (rad) <input id="ptzPanTarget" type="number" step="0.05" value="0"></label>
-      <span class="hint" id="ptzPanDeg">0.0°</span>
-      <label>Tilt 目标 (rad) <input id="ptzTiltTarget" type="number" step="0.05" value="0"></label>
-      <span class="hint" id="ptzTiltDeg">0.0°</span>
+      <label>Pan 目标 (°) <input id="ptzPanTarget" type="number" step="0.1" value="0"></label>
+      <span class="hint" id="ptzPanDeg">0.0000 rad</span>
+      <label>Tilt 目标 (°) <input id="ptzTiltTarget" type="number" step="0.1" value="0"></label>
+      <span class="hint" id="ptzTiltDeg">0.0000 rad</span>
       <button id="btnPtzUseCurrent">取当前角度</button>
     </div>
     <div class="field-row">
@@ -314,53 +330,162 @@
 
   <section class="card" id="quickCard">
     <div class="chart-head">
-      <h2 style="margin:0;">三电机快捷调试</h2>
-      <span class="hint">M1 水平 pan · M2 横滚 roll · M3 俯仰 tilt</span>
+      <h2 style="margin:0;">三轴快捷控制台（角度 / 距离 / 速度）</h2>
+      <span class="hint">输入角度统一为度（°），页面自动换算为串口命令的 rad；M3 速度范围 ±16 RPM</span>
     </div>
     <div class="quick-grid">
       <div class="quick-axis" id="quickCardM1">
         <h3><span class="axis-tag-pan">M1 水平 pan</span>（FOC）</h3>
-        <div class="quick-summary" id="quickSummaryM1">状态 - · 模式 - · 位置 - rad · 目标 - · 使能 -</div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-axis="1" data-quick-mode="VELOCITY" data-quick-value="10">速度 +10</button>
-          <button type="button" data-quick-axis="1" data-quick-mode="VELOCITY" data-quick-value="-10">速度 -10</button>
-          <button type="button" data-quick-axis="1" data-quick-mode="VELOCITY" data-quick-value="0">速度 0</button>
-          <button type="button" data-quick-axis="1" data-quick-mode="POSITION" data-quick-value="0">位置 0°</button>
-          <button type="button" data-quick-axis="1" data-quick-mode="POSITION" data-quick-value="1.5708">位置 90°</button>
-          <button type="button" data-quick-axis="1" data-quick-mode="POSITION" data-quick-value="3.1416">位置 180°</button>
-          <button type="button" class="danger" data-quick-stop="1">停止</button>
-        </div>
+        <div class="quick-summary" id="quickSummaryM1">等待遥测…</div>
+        <fieldset class="qc-block">
+          <legend>绝对角度定位（° → rad）</legend>
+          <div class="qc-row">
+            <label>目标角度 ° <input type="number" id="qcM1AbsDeg" step="0.1" value="0"></label>
+            <button type="button" id="qcM1BtnAbs" class="primary">定位到角度</button>
+          </div>
+          <div class="qc-calc" id="qcM1AbsCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>相对距离移动（基于实测角）</legend>
+          <div class="qc-row">
+            <label>距离 ° <input type="number" id="qcM1RelDeg" step="0.1" value="5"></label>
+            <button type="button" id="qcM1BtnRel" class="primary">移动该距离</button>
+          </div>
+          <div class="qc-row">
+            <label>步进 ° <input type="number" id="qcM1StepDeg" step="0.1" min="0.01" value="5"></label>
+            <button type="button" id="qcM1BtnStepNeg">−步进</button>
+            <button type="button" id="qcM1BtnStepPos">+步进</button>
+            <button type="button" id="qcM1BtnHome">回零 0°</button>
+          </div>
+          <div class="qc-calc" id="qcM1RelCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>速度模式（RPM）</legend>
+          <div class="qc-row">
+            <label>目标 RPM <input type="number" id="qcM1Rpm" step="1" value="10"></label>
+            <button type="button" id="qcM1BtnVel">速度模式运行</button>
+          </div>
+          <div class="qc-calc" id="qcM1VelCalc">—</div>
+          <div class="qc-row">
+            <button type="button" id="qcM1BtnEnable" class="primary">使能 ENABLE</button>
+            <button type="button" id="qcM1BtnDisable">关闭输出 DISABLE</button>
+            <button type="button" id="qcM1BtnStop" class="danger">停止 STOP</button>
+          </div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>位置运动限幅（ACCEL / LIMIT，作用于后续位置运动）</legend>
+          <div class="qc-row">
+            <label>速度限幅 RPM <input type="number" id="qcM1QuickVelLimit" step="1" min="1" max="3000" value="382"></label>
+            <label>加速度 RPM/s <input type="number" id="qcM1QuickAccel" step="10" min="1" max="30000" value="60"></label>
+            <button type="button" id="qcM1BtnApplyLimits">应用限幅</button>
+          </div>
+        </fieldset>
+        <div class="qc-result" id="qcM1Result">等待指令</div>
+        <div class="qc-error" id="qcM1Error"></div>
       </div>
+
       <div class="quick-axis" id="quickCardM2">
         <h3><span class="axis-tag-pan" style="color: var(--series-2);">M2 横滚 roll</span>（FOC）</h3>
-        <div class="quick-summary" id="quickSummaryM2">状态 - · 模式 - · 位置 - rad · 目标 - · 使能 -</div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-axis="2" data-quick-mode="VELOCITY" data-quick-value="10">速度 +10</button>
-          <button type="button" data-quick-axis="2" data-quick-mode="VELOCITY" data-quick-value="-10">速度 -10</button>
-          <button type="button" data-quick-axis="2" data-quick-mode="VELOCITY" data-quick-value="0">速度 0</button>
-          <button type="button" data-quick-axis="2" data-quick-mode="POSITION" data-quick-value="0">位置 0°</button>
-          <button type="button" data-quick-axis="2" data-quick-mode="POSITION" data-quick-value="1.5708">位置 90°</button>
-          <button type="button" data-quick-axis="2" data-quick-mode="POSITION" data-quick-value="3.1416">位置 180°</button>
-          <button type="button" class="danger" data-quick-stop="2">停止</button>
-        </div>
+        <div class="quick-summary" id="quickSummaryM2">等待遥测…</div>
+        <fieldset class="qc-block">
+          <legend>绝对角度定位（° → rad）</legend>
+          <div class="qc-row">
+            <label>目标角度 ° <input type="number" id="qcM2AbsDeg" step="0.1" value="0"></label>
+            <button type="button" id="qcM2BtnAbs" class="primary-tilt">定位到角度</button>
+          </div>
+          <div class="qc-calc" id="qcM2AbsCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>相对距离移动（基于实测角）</legend>
+          <div class="qc-row">
+            <label>距离 ° <input type="number" id="qcM2RelDeg" step="0.1" value="5"></label>
+            <button type="button" id="qcM2BtnRel" class="primary-tilt">移动该距离</button>
+          </div>
+          <div class="qc-row">
+            <label>步进 ° <input type="number" id="qcM2StepDeg" step="0.1" min="0.01" value="5"></label>
+            <button type="button" id="qcM2BtnStepNeg">−步进</button>
+            <button type="button" id="qcM2BtnStepPos">+步进</button>
+            <button type="button" id="qcM2BtnHome">回零 0°</button>
+          </div>
+          <div class="qc-calc" id="qcM2RelCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>速度模式（RPM）</legend>
+          <div class="qc-row">
+            <label>目标 RPM <input type="number" id="qcM2Rpm" step="1" value="10"></label>
+            <button type="button" id="qcM2BtnVel">速度模式运行</button>
+          </div>
+          <div class="qc-calc" id="qcM2VelCalc">—</div>
+          <div class="qc-row">
+            <button type="button" id="qcM2BtnEnable" class="primary-tilt">使能 ENABLE</button>
+            <button type="button" id="qcM2BtnDisable">关闭输出 DISABLE</button>
+            <button type="button" id="qcM2BtnStop" class="danger">停止 STOP</button>
+          </div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>位置运动限幅（ACCEL / LIMIT，作用于后续位置运动）</legend>
+          <div class="qc-row">
+            <label>速度限幅 RPM <input type="number" id="qcM2QuickVelLimit" step="1" min="1" max="3000" value="382"></label>
+            <label>加速度 RPM/s <input type="number" id="qcM2QuickAccel" step="10" min="1" max="30000" value="60"></label>
+            <button type="button" id="qcM2BtnApplyLimits">应用限幅</button>
+          </div>
+        </fieldset>
+        <div class="qc-result" id="qcM2Result">等待指令</div>
+        <div class="qc-error" id="qcM2Error"></div>
       </div>
+
       <div class="quick-axis" id="quickCardM3">
         <h3><span class="axis-tag-tilt">M3 俯仰 tilt</span>（YF-80 有刷）</h3>
-        <div class="quick-summary" id="quickSummaryM3">状态 - · 模式 - · 位置 - rad · 占空比 - · 使能 -</div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-m3-kind="POSITION" data-quick-m3-value="0">位置 0</button>
-          <button type="button" data-quick-m3-kind="POSITION" data-quick-m3-value="0.1">位置 +0.1 rad</button>
-          <button type="button" data-quick-m3-kind="POSITION" data-quick-m3-value="-0.1">位置 -0.1 rad</button>
-          <button type="button" data-quick-m3-kind="VELOCITY" data-quick-m3-value="10">速度 +10</button>
-          <button type="button" data-quick-m3-kind="VELOCITY" data-quick-m3-value="-10">速度 -10</button>
-          <button type="button" data-quick-m3-kind="VELOCITY" data-quick-m3-value="0">速度 0</button>
-          <button type="button" data-quick-m3-duty="FWD" data-quick-m3-value="30">正转 30%</button>
-          <button type="button" data-quick-m3-duty="REV" data-quick-m3-value="30">反转 30%</button>
-          <button type="button" class="danger" data-quick-m3-stop="1">停止</button>
-        </div>
+        <div class="quick-summary" id="quickSummaryM3">等待遥测…</div>
+        <fieldset class="qc-block">
+          <legend>绝对角度定位（° → rad）</legend>
+          <div class="qc-row">
+            <label>目标角度 ° <input type="number" id="qcM3AbsDeg" step="0.1" value="0"></label>
+            <button type="button" id="qcM3BtnAbs" class="primary-tilt">定位到角度</button>
+          </div>
+          <div class="qc-calc" id="qcM3AbsCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>相对距离移动（基于实测角）</legend>
+          <div class="qc-row">
+            <label>距离 ° <input type="number" id="qcM3RelDeg" step="0.1" value="5"></label>
+            <button type="button" id="qcM3BtnRel" class="primary-tilt">移动该距离</button>
+          </div>
+          <div class="qc-row">
+            <label>步进 ° <input type="number" id="qcM3StepDeg" step="0.1" min="0.01" value="5"></label>
+            <button type="button" id="qcM3BtnStepNeg">−步进</button>
+            <button type="button" id="qcM3BtnStepPos">+步进</button>
+            <button type="button" id="qcM3BtnHome">回零 0°</button>
+          </div>
+          <div class="qc-calc" id="qcM3RelCalc">—</div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>速度模式（RPM，范围 ±16）</legend>
+          <div class="qc-row">
+            <label>目标 RPM <input type="number" id="qcM3Rpm" step="1" min="-16" max="16" value="2"></label>
+            <button type="button" id="qcM3BtnVel" class="primary-tilt">速度模式运行</button>
+          </div>
+          <div class="qc-calc" id="qcM3VelCalc">—</div>
+          <div class="qc-row">
+            <button type="button" id="qcM3BtnEnable" class="primary-tilt">使能 ENABLE</button>
+            <button type="button" id="qcM3BtnDisable">关闭输出 DISABLE</button>
+            <button type="button" id="qcM3BtnStop" class="danger">停止 STOP</button>
+          </div>
+        </fieldset>
+        <fieldset class="qc-block">
+          <legend>占空比调试（DUTY）</legend>
+          <div class="qc-row">
+            <label>占空比 % <input type="number" id="qcM3Duty" step="1" min="0" max="100" value="30"></label>
+            <button type="button" id="qcM3BtnFwd">正转 FWD</button>
+            <button type="button" id="qcM3BtnRev">反转 REV</button>
+          </div>
+        </fieldset>
+        <div class="qc-result" id="qcM3Result">等待指令</div>
+        <div class="qc-error" id="qcM3Error"></div>
       </div>
     </div>
-    <p class="hint" id="quickStatus">快捷预设未连接时不可用。</p>
+    <p class="hint" id="quickStatus">快捷控制台未连接时不可用。</p>
+    <p class="hint">M1/M2 位置运动按位置轨迹执行，速度由“位置运动限幅”中的速度限幅/加速度决定；M3 位置闭环按固定满速特性收敛，不能单独设置位置运动速度；M3 速度模式为编码器闭环 PI（目标 ±16 RPM）。PI、编码器、归零等专用操作在下方 M3 面板。</p>
   </section>
 
   <section class="axis-grid">
@@ -535,7 +660,7 @@
       <div class="tile"><div class="label">方向</div><div class="value" id="m3TileDir">-</div></div>
       <div class="tile"><div class="label">占空比</div><div class="value"><span id="m3TileDuty">-</span><span class="unit">%</span></div></div>
       <div class="tile"><div class="label">位置</div><div class="value"><span id="m3TilePos">-</span><span class="unit">rad</span></div></div>
-      <div class="tile"><div class="label">速度</div><div class="value"><span id="m3TileVel">-</span><span class="unit">rad/s</span></div></div>
+      <div class="tile"><div class="label">速度</div><div class="value"><span id="m3TileVel">-</span><span class="unit">RPM</span></div></div>
       <div class="tile"><div class="label">目标值</div><div class="value" id="m3TileTarget">-</div></div>
       <div class="tile"><div class="label">电流</div><div class="value"><span id="m3TileCurr">-</span><span class="unit">A</span></div></div>
       <div class="tile"><div class="label">电流限幅</div><div class="value"><span id="m3TileCurrLimit">-</span><span class="unit">A</span></div></div>
@@ -552,7 +677,7 @@
     <div class="field-row">
       <label>模式
         <select id="m3ModeSelect">
-          <option value="VELOCITY">速度开环（RPM）</option>
+          <option value="VELOCITY">速度闭环 PI（RPM）</option>
           <option value="POSITION" selected>位置闭环（rad）</option>
         </select>
       </label>
@@ -560,6 +685,12 @@
       <button id="m3BtnApplyMode" class="primary-tilt">设置模式与目标</button>
       <button id="m3BtnApplyTarget">仅更新目标</button>
       <span class="hint" id="m3ModeNote">M3 编码器仅上电或空闲 ZERO 清零，MODE/使能保持绝对零参考</span>
+    </div>
+    <div class="field-row">
+      <label>速度环 P <input id="m3VelKp" type="number" step="0.1" min="0" max="100" value="1.2"></label>
+      <label>速度环 I <input id="m3VelKi" type="number" step="1" min="0" max="1000" value="50"></label>
+      <button id="m3BtnSetVelPi">下发速度环 PI</button>
+      <span class="hint">仅 VELOCITY 闭环使用（%/RPM、%/(RPM·s)）；改参后清零积分</span>
     </div>
     <div class="field-row">
       <label>占空比 (%) <input id="m3DutyInput" type="number" step="1" min="0" max="100" value="30"></label>
@@ -579,7 +710,7 @@
       <button id="m3BtnEncinv">翻转极性 ENCINV</button>
       <button id="m3BtnGet">读取参数 GET</button>
     </div>
-    <p class="hint">M3 为 YF-80 有刷电机，停止为滑行（无带电保持）；过流 8 A/500 ms、堵转 30%/1 s 触发故障，可用 STOP 恢复；运行中 1.5 s 无心跳自动滑行停机。</p>
+    <p class="hint">M3 为 YF-80 有刷电机，停止为滑行（无带电保持）；VELOCITY 为编码器实测 RPM 闭环 PI（目标 ±16 RPM，编码器失效会故障滑行）；过流 8 A/500 ms、堵转 30%/1 s 触发故障，可用 STOP 恢复；运行中 1.5 s 无心跳自动滑行停机。</p>
   </section>
 
   <section class="axis-grid">
@@ -736,8 +867,8 @@
 (() => {
   'use strict';
 
-  /* 调试网页自身版本号：1.1.0 适配三电机（M1=pan、M2=roll、M3=tilt）并新增三电机快捷调试。 */
-  const PAGE_VERSION = '1.1.0';
+  /* 调试网页自身版本号：1.4.0 三电机（M1=pan、M2=roll、M3=tilt），新增角度/距离/速度快捷控制台与度输入。 */
+  const PAGE_VERSION = '1.4.0';
   /* 采样窗口上限：50 Hz 下约 600 点即 12 秒滚动窗口。 */
   const MAX_SAMPLES = 600;
   /* FOC 双轴电机数量与编号：M1 水平 pan、M2 横滚 roll；M3 有刷 tilt 单独管理。 */
@@ -771,6 +902,8 @@
   const M3_MODE_TEXT = { d: '占空比 DUTY', v: '速度 VEL', p: '位置 POS' };
   const M3_PARAM_STATE = { 0: 'idle', 1: 'run', 2: 'fault' };
   const M3_PARAM_MODE = { 0: 'd', 1: 'v', 2: 'p' };
+  /* M3 VELOCITY 速度环 PI 校验范围，与固件 brushed_motor.h 常量一致。 */
+  const M3_VEL_PI_LIMITS = { kp: [0, 100], ki: [0, 1000] };
   const PTZ_STATE_TEXT = { idle: '空闲 IDLE', moving: '协调运动 MOVING', holding: '位置保持 HOLDING', fault: '故障 FAULT', unknown: '状态未知' };
 
   function createAxisState(id) {
@@ -810,6 +943,8 @@
       encoderInverted: false,
       currentLimitA: null,
       currentOffsetV: null,
+      velocityKp: null,
+      velocityKi: null,
       pending: false,
       pendingDesired: false,
       pendingTimer: null,
@@ -841,6 +976,8 @@
     logLines: [],
     /** 日志是否跟随底部：用户上滑查看历史时置 false，滚回底部附近或清空日志后恢复。 */
     logFollow: true,
+    /** 快捷控制台等待自动使能确认后的成功提示（按轴）。 */
+    quickEnableLabel: { 1: null, 2: null, 3: null },
   };
 
   /* 日志框判定“接近底部”的像素容差，吸收字体/缩放差异并区分用户明显上滑。 */
@@ -900,6 +1037,7 @@
     tileStop: $('m3TileStop'), details: $('m3Details'),
     modeSelect: $('m3ModeSelect'), targetInput: $('m3TargetInput'),
     btnApplyMode: $('m3BtnApplyMode'), btnApplyTarget: $('m3BtnApplyTarget'),
+    velKp: $('m3VelKp'), velKi: $('m3VelKi'), btnSetVelPi: $('m3BtnSetVelPi'),
     dutyInput: $('m3DutyInput'), btnFwd: $('m3BtnFwd'), btnRev: $('m3BtnRev'),
     btnEnable: $('m3BtnEnable'), btnDisable: $('m3BtnDisable'), btnStop: $('m3BtnStop'),
     btnBrake: $('m3BtnBrake'), btnHeartbeat: $('m3BtnHeartbeat'), btnCal: $('m3BtnCal'),
@@ -907,13 +1045,27 @@
     modeNote: $('m3ModeNote'),
   };
 
+  /* 三轴快捷控制台按轴收集独立控件引用。 */
+  function buildQuickConsoleRefs(id) {
+    const p = `qcM${id}`;
+    return {
+      absDeg: $(p + 'AbsDeg'), btnAbs: $(p + 'BtnAbs'), absCalc: $(p + 'AbsCalc'),
+      relDeg: $(p + 'RelDeg'), btnRel: $(p + 'BtnRel'), stepDeg: $(p + 'StepDeg'),
+      btnStepNeg: $(p + 'BtnStepNeg'), btnStepPos: $(p + 'BtnStepPos'), btnHome: $(p + 'BtnHome'),
+      relCalc: $(p + 'RelCalc'), rpm: $(p + 'Rpm'), btnVel: $(p + 'BtnVel'), velCalc: $(p + 'VelCalc'),
+      btnEnable: $(p + 'BtnEnable'), btnDisable: $(p + 'BtnDisable'), btnStop: $(p + 'BtnStop'),
+      quickVelLimit: $(p + 'QuickVelLimit'), quickAccel: $(p + 'QuickAccel'), btnApplyLimits: $(p + 'BtnApplyLimits'),
+      duty: $(p + 'Duty'), btnFwd: $(p + 'BtnFwd'), btnRev: $(p + 'BtnRev'),
+      result: $(p + 'Result'), error: $(p + 'Error'),
+    };
+  }
+
   const quickUi = {
     summaries: { 1: $('quickSummaryM1'), 2: $('quickSummaryM2'), 3: $('quickSummaryM3') },
     status: $('quickStatus'),
-    focPresetButtons: Array.from(document.querySelectorAll('button[data-quick-axis]')),
-    focStopButtons: Array.from(document.querySelectorAll('button[data-quick-stop]')),
-    m3PresetButtons: Array.from(document.querySelectorAll('button[data-quick-m3-kind], button[data-quick-m3-duty]')),
-    m3StopButtons: Array.from(document.querySelectorAll('button[data-quick-m3-stop]')),
+  };
+  const quickConsole = {
+    1: buildQuickConsoleRefs(1), 2: buildQuickConsoleRefs(2), 3: buildQuickConsoleRefs(3),
   };
 
   const els = {
@@ -1047,6 +1199,10 @@
     m3Ui.tileFault.textContent = Number.isFinite(sample.fault) ? String(sample.fault) : '-';
     m3Ui.tileStop.textContent = sample.stop || '-';
     updateM3Details();
+    if (sample.en === 1 && state.quickEnableLabel[M3_ID]) {
+      setQuickCardResult(M3_ID, `已使能：${state.quickEnableLabel[M3_ID]}`, 'ok');
+      state.quickEnableLabel[M3_ID] = null;
+    }
     updateQuickSummaries();
   }
 
@@ -1093,6 +1249,14 @@
     if ('mode' in fields && fields.mode in M3_PARAM_MODE) { m3.mode = M3_PARAM_MODE[fields.mode]; }
     if ('ovc' in fields && Number.isFinite(Number(fields.ovc))) { m3.currentLimitA = Number(fields.ovc); }
     if ('curr_off' in fields && Number.isFinite(Number(fields.curr_off))) { m3.currentOffsetV = Number(fields.curr_off); }
+    if ('vp' in fields && Number.isFinite(Number(fields.vp))) {
+      m3.velocityKp = Number(fields.vp);
+      m3Ui.velKp.value = fields.vp;
+    }
+    if ('vi' in fields && Number.isFinite(Number(fields.vi))) {
+      m3.velocityKi = Number(fields.vi);
+      m3Ui.velKi.value = fields.vi;
+    }
     if ('enc_ok' in fields) { m3.encoderOk = Number(fields.enc_ok) === 1; }
     if ('enc_inv' in fields) { m3.encoderInverted = Number(fields.enc_inv) === 1; }
     if ('cnt' in fields && Number.isFinite(Number(fields.cnt))) { m3Ui.tileCnt.textContent = fields.cnt; }
@@ -1132,24 +1296,29 @@
     m3Ui.details.textContent = '电流零偏 - V · 编码器 - · 驱动 -';
     m3Ui.modeSelect.value = 'POSITION';
     m3Ui.targetInput.value = '0';
+    m3Ui.velKp.value = '1.2';
+    m3Ui.velKi.value = '50';
     m3Ui.dutyInput.value = '30';
     updateQuickSummaries();
   }
 
-  /* 刷新三电机快捷卡片的状态摘要。 */
+  /* 刷新三轴快捷控制台的实时摘要与角度换算提示。 */
   function updateQuickSummaries() {
     const s1 = state.axes[1].lastSample;
     const s2 = state.axes[2].lastSample;
     const s3 = state.m3.lastSample;
     quickUi.summaries[1].textContent = s1
-      ? `状态 ${STATE_TEXT[s1.state] || s1.state} · 模式 ${MODE_TEXT[s1.mode] || s1.mode} · 位置 ${s1.ang.toFixed(3)} rad · 目标 ${s1.tgt.toFixed(3)} · 使能 ${s1.en ? 'ON' : 'OFF'}`
-      : '状态 - · 模式 - · 位置 - rad · 目标 - · 使能 -';
+      ? `状态 ${STATE_TEXT[s1.state] || s1.state} · 模式 ${MODE_TEXT[s1.mode] || s1.mode} · 使能 ${s1.en ? 'ON' : 'OFF'}\n实测 ${(s1.ang * 180 / Math.PI).toFixed(2)}°（${s1.ang.toFixed(4)} rad） · 目标 ${s1.mode === 'p' ? (s1.tgt * 180 / Math.PI).toFixed(2) + '°' : s1.tgt.toFixed(2) + ' RPM'} · 速度 ${s1.vel.toFixed(2)} RPM`
+      : '等待遥测…';
     quickUi.summaries[2].textContent = s2
-      ? `状态 ${STATE_TEXT[s2.state] || s2.state} · 模式 ${MODE_TEXT[s2.mode] || s2.mode} · 位置 ${s2.ang.toFixed(3)} rad · 目标 ${s2.tgt.toFixed(3)} · 使能 ${s2.en ? 'ON' : 'OFF'}`
-      : '状态 - · 模式 - · 位置 - rad · 目标 - · 使能 -';
+      ? `状态 ${STATE_TEXT[s2.state] || s2.state} · 模式 ${MODE_TEXT[s2.mode] || s2.mode} · 使能 ${s2.en ? 'ON' : 'OFF'}\n实测 ${(s2.ang * 180 / Math.PI).toFixed(2)}°（${s2.ang.toFixed(4)} rad） · 目标 ${s2.mode === 'p' ? (s2.tgt * 180 / Math.PI).toFixed(2) + '°' : s2.tgt.toFixed(2) + ' RPM'} · 速度 ${s2.vel.toFixed(2)} RPM`
+      : '等待遥测…';
     quickUi.summaries[3].textContent = s3
-      ? `状态 ${M3_STATE_TEXT[s3.state] || s3.state} · 模式 ${M3_MODE_TEXT[s3.mode] || s3.mode} · 位置 ${s3.pos.toFixed(3)} rad · 占空比 ${s3.duty.toFixed(0)}% · 使能 ${s3.en ? 'ON' : 'OFF'}`
-      : '状态 - · 模式 - · 位置 - rad · 占空比 - · 使能 -';
+      ? `状态 ${M3_STATE_TEXT[s3.state] || s3.state} · 模式 ${M3_MODE_TEXT[s3.mode] || s3.mode} · 使能 ${s3.en ? 'ON' : 'OFF'}\n实测 ${(s3.pos * 180 / Math.PI).toFixed(2)}°（${s3.pos.toFixed(4)} rad） · 目标 ${s3.mode === 'p' ? (s3.tgt * 180 / Math.PI).toFixed(2) + '°' : s3.tgt.toFixed(2) + ' RPM'} · 速度 ${s3.vel.toFixed(2)} RPM · 占空比 ${s3.duty.toFixed(0)}%`
+      : '等待遥测…';
+    updateQuickCalc(1);
+    updateQuickCalc(2);
+    updateQuickCalc(3);
   }
 
   /* 双轴所有控件独立启停：任一轴反馈/使能状态只影响该轴自己的控件。 */
@@ -1212,6 +1381,7 @@
     /* M3 有刷控件：未连接或待确认期间禁用，ENABLE 需驱动就绪且未运行。 */
     const m3 = state.m3;
     [m3Ui.modeSelect, m3Ui.targetInput, m3Ui.dutyInput, m3Ui.btnApplyMode, m3Ui.btnApplyTarget,
+      m3Ui.velKp, m3Ui.velKi, m3Ui.btnSetVelPi,
       m3Ui.btnFwd, m3Ui.btnRev, m3Ui.btnDisable, m3Ui.btnStop, m3Ui.btnBrake, m3Ui.btnHeartbeat,
       m3Ui.btnCal, m3Ui.btnZero, m3Ui.btnEnc, m3Ui.btnEncinv, m3Ui.btnGet].forEach((el) => {
       if (el) { el.disabled = !connected || m3.pending; }
@@ -1221,14 +1391,11 @@
     }
     m3Ui.modeNote.textContent = isM3Running()
       ? `运行中（${M3_MODE_TEXT[m3.mode] || m3.mode}）` : 'M3 编码器仅上电或空闲 ZERO 清零，MODE/使能保持绝对零参考';
-    /* 三电机快捷调试按钮：未连接禁用；M3 待确认期间禁用 M3 快捷按钮。 */
-    quickUi.focPresetButtons.forEach((btn) => { btn.disabled = !connected; });
-    quickUi.focStopButtons.forEach((btn) => { btn.disabled = !connected; });
-    quickUi.m3PresetButtons.forEach((btn) => { btn.disabled = !connected || m3.pending; });
-    quickUi.m3StopButtons.forEach((btn) => { btn.disabled = !connected || m3.pending; });
+    /* 三轴快捷控制台：未连接禁用；各轴待确认期间禁用该轴快捷控件。 */
+    updateQuickConsoleAvailability(connected);
     quickUi.status.textContent = connected
-      ? '快捷预设可用：M1/M2 FOC 未使能时先设置模式，就绪后自动使能；M3 有刷按模式/占空比命令执行并自动续心跳。'
-      : '快捷预设未连接时不可用。';
+      ? '快捷控制台可用：M1/M2 位置运动按限幅/加速度执行，未使能时先设置模式，就绪后自动使能；M3 速度范围 ±16 RPM，位置环速度不可单独设置。'
+      : '快捷控制台未连接时不可用。';
   }
 
   function setConnected(connected) {
@@ -1630,6 +1797,11 @@
     const dir = Number.isFinite(sample.dir) ? (sample.dir > 0 ? '+1' : '-1') : '-';
     u.tileDetails.textContent =
       `磁状态 ${mag} · 传感器 ${sp} · 采样 ${cnt} · 读失败 ${err} · 保护停机 ${fault} · 采样年龄 ${age} · 跟踪误差 ${terr} · 方向 ${dir}`;
+    if (sample.en === 1 && state.quickEnableLabel[id]) {
+      setQuickCardResult(id, `已使能：${state.quickEnableLabel[id]}`, 'ok');
+      state.quickEnableLabel[id] = null;
+    }
+    updateQuickSummaries();
     syncDialFromTarget(id);
     /* 停机且用户未编辑目标、没有待确认 MODE 命令时，用设备端目标回显保持一致。 */
     const pendingModeSync = Array.from(state.pendingCommands.values())
@@ -1778,10 +1950,10 @@
   }
 
   function updatePtzDegreeHints() {
-    const panRad = Number(els.ptzPanTarget.value);
-    const tiltRad = Number(els.ptzTiltTarget.value);
-    els.ptzPanDeg.textContent = Number.isFinite(panRad) ? (panRad * 180 / Math.PI).toFixed(1) + '°' : '非法';
-    els.ptzTiltDeg.textContent = Number.isFinite(tiltRad) ? (tiltRad * 180 / Math.PI).toFixed(1) + '°' : '非法';
+    const panDeg = Number(els.ptzPanTarget.value);
+    const tiltDeg = Number(els.ptzTiltTarget.value);
+    els.ptzPanDeg.textContent = Number.isFinite(panDeg) ? (panDeg * Math.PI / 180).toFixed(4) + ' rad' : '非法';
+    els.ptzTiltDeg.textContent = Number.isFinite(tiltDeg) ? (tiltDeg * Math.PI / 180).toFixed(4) + ' rad' : '非法';
   }
 
   function handleLine(line) {
@@ -2599,6 +2771,8 @@
     u.targetSlider.max = isPosition ? '6.28' : String(maxVel);
     clampTargetToDeviceLimit(id, notify);
     refreshTargetHint(id);
+    syncQuickMotionLimitInputs(id);
+    updateQuickCalc(id);
   }
 
   function clampTargetToDeviceLimit(id, notify = false) {
@@ -2867,14 +3041,16 @@
 
   /* PTZ 协调命令：参数校验、发送、应答解析与状态更新。 */
   function sendPtzMove() {
-    const pan = Number(els.ptzPanTarget.value);
-    const tilt = Number(els.ptzTiltTarget.value);
+    const panDeg = Number(els.ptzPanTarget.value);
+    const tiltDeg = Number(els.ptzTiltTarget.value);
     const velRaw = els.ptzVelocity.value === '' ? 0 : Number(els.ptzVelocity.value);
     const accRaw = els.ptzAccel.value === '' ? 0 : Number(els.ptzAccel.value);
-    if (!Number.isFinite(pan) || !Number.isFinite(tilt)) {
-      setActionStatus('PTZ 目标角度非法，未发送', true);
+    if (!Number.isFinite(panDeg) || !Number.isFinite(tiltDeg)) {
+      setActionStatus('PTZ 目标角度（°）非法，未发送', true);
       return;
     }
+    const pan = panDeg * Math.PI / 180;
+    const tilt = tiltDeg * Math.PI / 180;
     if (!Number.isFinite(velRaw) || !Number.isFinite(accRaw) || velRaw < 0 || accRaw < 0) {
       setActionStatus('PTZ 速度/加速度必须为非负数，未发送', true);
       return;
@@ -2937,10 +3113,10 @@
       setActionStatus('尚未取得两轴有效角度，无法填入目标', true);
       return;
     }
-    els.ptzPanTarget.value = Number(pan).toFixed(4);
-    els.ptzTiltTarget.value = Number(tilt).toFixed(4);
+    els.ptzPanTarget.value = (Number(pan) * 180 / Math.PI).toFixed(2);
+    els.ptzTiltTarget.value = (Number(tilt) * 180 / Math.PI).toFixed(2);
     updatePtzDegreeHints();
-    setActionStatus(`已填入当前角度：pan=${Number(pan).toFixed(4)} rad, tilt=${Number(tilt).toFixed(4)} rad`, false);
+    setActionStatus(`已填入当前角度：pan=${(Number(pan) * 180 / Math.PI).toFixed(2)}°（${Number(pan).toFixed(4)} rad）, tilt=${(Number(tilt) * 180 / Math.PI).toFixed(2)}°（${Number(tilt).toFixed(4)} rad）`, false);
   }
   /* ---------------- M3 有刷命令与三电机快捷调试 ---------------- */
   /* 统一发送 M3 前缀命令并匹配 OK M3 ... / ERR ... 应答。 */
@@ -2984,6 +3160,36 @@
     sendM3Command(`MODE ${mode} ${target}`, {
       kind: 'M3_MODE',
       onErr: (line) => { setNotice(`M3 MODE 被拒绝：${line}`, 'fault'); },
+    });
+  }
+
+  /* 读取并校验 M3 速度环 PI 输入（与固件范围一致）。 */
+  function readM3VelPi(quiet) {
+    const kp = Number(m3Ui.velKp.value);
+    const ki = Number(m3Ui.velKi.value);
+    const kpOk = Number.isFinite(kp) && kp >= M3_VEL_PI_LIMITS.kp[0] && kp <= M3_VEL_PI_LIMITS.kp[1];
+    const kiOk = Number.isFinite(ki) && ki >= M3_VEL_PI_LIMITS.ki[0] && ki <= M3_VEL_PI_LIMITS.ki[1];
+    if (!kpOk || !kiOk) {
+      if (!quiet) { setActionStatus('M3 速度环 PI 超出范围或非法，未发送', true); }
+      return null;
+    }
+    return { kp, ki };
+  }
+
+  /* 下发 M3 速度环 PI 参数（仅 VELOCITY 闭环使用）。 */
+  function sendM3VelocityPi(quiet = false) {
+    if (!state.connected || state.m3.pending) { return false; }
+    const gains = readM3VelPi(quiet);
+    if (!gains) { return false; }
+    return sendM3Command(`PID VEL ${gains.kp} ${gains.ki}`, {
+      quiet,
+      kind: 'M3_VEL_PI',
+      onOk: (line) => {
+        state.m3.velocityKp = gains.kp;
+        state.m3.velocityKi = gains.ki;
+        if (!quiet) { setNotice(line, 'ok'); }
+      },
+      onErr: (line) => { setNotice(`M3 速度环 PI 被拒绝：${line}`, 'fault'); },
     });
   }
 
@@ -3046,105 +3252,389 @@
     });
   }
 
-  /* M1/M2 快捷预设：未使能先 MODE，就绪后补发 ENABLE；运行中同模式仅更新 TARGET。 */
-  function handleQuickFocPreset(btn) {
-    if (!state.connected) { return; }
-    const id = Number(btn.dataset.quickAxis);
-    const mode = btn.dataset.quickMode;
-    let value = Number(btn.dataset.quickValue);
-    if (![1, 2].includes(id) || !Number.isFinite(value) || !['VELOCITY', 'POSITION'].includes(mode)) {
-      return;
+  /* ---------------- 三轴快捷控制台：角度/距离/速度（仅页面换算，不改串口协议） ---------------- */
+  function quickDegToRad(deg) { return deg * Math.PI / 180; }
+  function quickRadToDeg(rad) { return rad * 180 / Math.PI; }
+  function quickReadNumber(el) {
+    const text = String(el && el.value != null ? el.value : '').trim();
+    if (!/^[+-]?\d+(?:\.\d+)?$/.test(text)) { return null; }
+    const value = Number(text);
+    return Number.isFinite(value) ? value : null;
+  }
+  function quickSigned(value, digits) {
+    return (value > 0 ? '+' : '') + value.toFixed(digits);
+  }
+  function setQuickCardResult(id, text, cls = '') {
+    const el = quickConsole[id].result;
+    if (!el) { return; }
+    el.textContent = text;
+    el.className = 'qc-result ' + cls;
+  }
+  function setQuickCardError(id, message) {
+    const el = quickConsole[id].error;
+    if (el) { el.textContent = message || ''; }
+  }
+  function quickGuard(id, fn) {
+    setQuickCardError(id, '');
+    try {
+      fn();
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err);
+      setQuickCardError(id, message);
+      setQuickCardResult(id, '未发送：' + message, 'err');
     }
-    if (mode === 'VELOCITY') {
-      const maxVel = deviceVelocityLimit(id);
-      value = Math.max(-maxVel, Math.min(maxVel, value));
+  }
+  /* 刷新某轴快捷卡片的角度/距离/速度换算提示。 */
+  function updateQuickCalc(id) {
+    const q = quickConsole[id];
+    if (!q) { return; }
+    const isM3 = id === M3_ID;
+    const sample = isM3 ? state.m3.lastSample : (state.axes[id].lastSample ? state.axes[id].lastSample : null);
+    const currentRad = isM3 ? (sample && Number.isFinite(sample.pos) ? sample.pos : null) :
+      (sample && Number.isFinite(sample.ang) ? sample.ang : null);
+    const currentDeg = currentRad === null ? null : quickRadToDeg(currentRad);
+    const absDeg = quickReadNumber(q.absDeg);
+    if (absDeg === null) {
+      q.absCalc.textContent = '输入目标角度（°）后显示目标 rad 与相对当前角度';
+      q.absCalc.className = 'qc-calc';
+    } else if (currentDeg === null) {
+      q.absCalc.textContent = `目标 ${quickDegToRad(absDeg).toFixed(4)} rad · 等待遥测实测角度`;
+      q.absCalc.className = 'qc-calc';
+    } else {
+      q.absCalc.textContent = `目标 ${quickDegToRad(absDeg).toFixed(4)} rad · 相对当前 ${quickSigned(absDeg - currentDeg, 2)}°`;
+      q.absCalc.className = 'qc-calc';
     }
+    const relDeg = quickReadNumber(q.relDeg);
+    if (relDeg === null) {
+      q.relCalc.textContent = '输入相对距离（°，可为负）';
+      q.relCalc.className = 'qc-calc';
+    } else if (currentDeg === null) {
+      q.relCalc.textContent = '等待遥测实测角度后计算目标';
+      q.relCalc.className = 'qc-calc';
+    } else {
+      const targetDeg = currentDeg + relDeg;
+      q.relCalc.textContent = `目标 ${targetDeg.toFixed(2)}°（${quickDegToRad(targetDeg).toFixed(4)} rad） · 位移 ${quickSigned(relDeg, 2)}°`;
+      q.relCalc.className = 'qc-calc';
+    }
+    const rpm = quickReadNumber(q.rpm);
+    const limit = isM3 ? 16 : deviceVelocityLimit(id);
+    if (rpm === null) {
+      q.velCalc.textContent = `输入速度（RPM，范围 ±${limit}）`;
+      q.velCalc.className = 'qc-calc';
+    } else if (Math.abs(rpm) > limit) {
+      q.velCalc.textContent = isM3
+        ? `目标 ${rpm} RPM 超出 M3 范围 ±16 RPM`
+        : `目标 ${rpm} RPM 超出当前速度限幅 ±${limit} RPM（发送时会夹紧到限幅）`;
+      q.velCalc.className = 'qc-calc warn';
+    } else {
+      q.velCalc.textContent = `目标 ${rpm} RPM ≈ ${quickSigned(rpm * 6, 1)}°/s（1 RPM = 6°/s）` +
+        (isM3 ? '；M3 上限 ±16 RPM' : `；当前速度限幅 ±${limit} RPM`);
+      q.velCalc.className = 'qc-calc';
+    }
+  }
+  /* 位置运动限幅与下方高级参数区字段保持同步。 */
+  function syncQuickMotionLimitInputs(id) {
+    if (id === M3_ID) { return; }
+    const q = quickConsole[id];
+    const velEl = axisField(id, 'velLimit');
+    const accelEl = axisField(id, 'accelInput');
+    if (velEl && document.activeElement !== q.quickVelLimit) { q.quickVelLimit.value = velEl.value; }
+    if (accelEl && document.activeElement !== q.quickAccel) { q.quickAccel.value = accelEl.value; }
+  }
+  /* 快捷控制台按钮可用性：与下方高级区独立的连接/待确认约束。 */
+  function updateQuickConsoleAvailability(connected) {
+    MOTOR_IDS.forEach((id) => {
+      const q = quickConsole[id];
+      const a = state.axes[id];
+      const disabled = !connected || a.pending;
+      [q.absDeg, q.btnAbs, q.relDeg, q.btnRel, q.stepDeg, q.btnStepNeg, q.btnStepPos, q.btnHome,
+        q.rpm, q.btnVel, q.btnEnable, q.btnDisable, q.btnStop].forEach((el) => {
+        if (el) { el.disabled = disabled; }
+      });
+      const limitDisabled = !connected || (a.enabled && !isAxisFeedbackFresh(id));
+      [q.quickVelLimit, q.quickAccel, q.btnApplyLimits].forEach((el) => {
+        if (el) { el.disabled = limitDisabled; }
+      });
+    });
+    const q3 = quickConsole[M3_ID];
+    const m3 = state.m3;
+    const disabled3 = !connected || m3.pending;
+    [q3.absDeg, q3.btnAbs, q3.relDeg, q3.btnRel, q3.stepDeg, q3.btnStepNeg, q3.btnStepPos, q3.btnHome,
+      q3.rpm, q3.btnVel, q3.btnEnable, q3.btnDisable, q3.btnStop, q3.duty, q3.btnFwd, q3.btnRev].forEach((el) => {
+      if (el) { el.disabled = disabled3; }
+    });
+  }
+  function readQuickFocAngle(id) {
+    const a = state.axes[id];
+    if (!a.lastSample || !Number.isFinite(a.lastSample.ang) || !isAxisFeedbackFresh(id)) {
+      throw new Error(`等待 M${id} 有效遥测角度（请确认遥测已开启且反馈有效）`);
+    }
+    return a.lastSample.ang;
+  }
+  function readQuickM3Angle() {
+    const m3 = state.m3;
+    if (!m3.lastSample || !Number.isFinite(m3.lastSample.pos) || !isM3Fresh()) {
+      throw new Error('等待 M3 有效遥测位置（请确认遥测已开启且编码器有效）');
+    }
+    return m3.lastSample.pos;
+  }
+  /* M1/M2 通用模式+目标下发：未使能先 MODE 并在就绪后自动使能；运行中同模式仅发 TARGET。 */
+  function quickFocApplyMode(id, mode, value, label) {
+    if (!state.connected) { throw new Error('未连接串口'); }
     const a = state.axes[id];
     const u = axisUi[id];
+    if (a.pending) { throw new Error(`M${id} 有待确认操作，请稍候`); }
+    if (!Number.isFinite(value)) { throw new Error('目标数值非法'); }
+    state.quickEnableLabel[id] = null;
+    let applied = value;
+    if (mode === 'VELOCITY') {
+      const limit = deviceVelocityLimit(id);
+      applied = Math.max(-limit, Math.min(limit, value));
+    }
     a.lastTargetEditAt = Date.now();
     if (a.enabled) {
-      if (mode !== a.mode) {
-        setNotice(`M${id} 运行中不能切换模式，请先停止再选择新预设。`, 'fault');
-        return;
+      if (a.mode !== mode) {
+        throw new Error(`M${id} 运行中不能切换模式，请先点击“停止 STOP”`);
       }
-      u.targetInput.value = String(value);
-      refreshTargetHint(id);
-      sendLiveTarget(id, true);
+      u.modeSelect.value = mode;
+      a.selectedMode = mode;
+      syncTargetControls(id, mode, applied);
+      setQuickCardResult(id, `已发送 TARGET，等待应答（${label}）`, '');
+      sendCommand(motorCommand(id, `TARGET ${applied}`), {
+        kind: 'TARGET',
+        onOk: () => setQuickCardResult(id, `已受理：${label}` + (applied !== value ? `（已按限幅夹紧到 ${applied}）` : ''), 'ok'),
+        onErr: (line) => {
+          setQuickCardError(id, `M${id} TARGET 被拒绝：${line}`);
+          setQuickCardResult(id, 'TARGET 失败', 'err');
+        },
+      });
       return;
     }
     u.modeSelect.value = mode;
     a.selectedMode = mode;
-    syncTargetControls(id, mode, value);
-    sendCommand(motorCommand(id, `MODE ${mode} ${value}`), {
+    syncTargetControls(id, mode, applied);
+    setQuickCardResult(id, `已发送 MODE ${mode}，等待应答（${label}）`, '');
+    sendCommand(motorCommand(id, `MODE ${mode} ${applied}`), {
       kind: 'MODE',
       onOk: () => {
         if (isAxisReady(id)) {
-          setNotice(`M${id} 快捷预设已设置模式与目标，正在请求使能…`, 'info');
+          state.quickEnableLabel[id] = label;
+          setQuickCardResult(id, `已设置模式与目标，正在请求使能…（${label}）`, '');
           requestEnable(id, true);
         } else {
-          setNotice(`M${id} 已设置模式与目标，但该轴尚未就绪，未自动使能。`, 'info');
+          setQuickCardResult(id, `已设置${label}，但该轴尚未就绪，未自动使能。`, 'warn');
         }
       },
-      onErr: () => {
+      onErr: (line) => {
         a.selectedMode = a.mode;
         u.modeSelect.value = a.mode;
         syncTargetControls(id, a.mode, a.mode === 'POSITION' ? 0 : 10);
+        setQuickCardError(id, `M${id} MODE 被拒绝：${line}`);
+        setQuickCardResult(id, 'MODE 失败', 'err');
       },
     });
   }
-
-  /* M3 快捷预设：位置/速度走 MODE(+ENABLE)/TARGET，占空比直接 FWD/REV。 */
-  function handleQuickM3Preset(btn) {
-    if (!state.connected || state.m3.pending) { return; }
-    if (btn.dataset.quickM3Duty) {
-      const duty = Number(btn.dataset.quickM3Value);
-      if (!Number.isFinite(duty) || duty < 0 || duty > 100) {
-        setActionStatus('M3 快捷占空比非法，未发送', true);
-        return;
-      }
-      sendM3Command(`${btn.dataset.quickM3Duty} ${duty}`, {
-        kind: 'M3_DUTY',
-        onErr: (line) => { setNotice(`M3 占空比预设被拒绝：${line}`, 'fault'); },
-      });
-      return;
-    }
-    const mode = btn.dataset.quickM3Kind;
-    const value = Number(btn.dataset.quickM3Value);
-    if (!Number.isFinite(value) || !['POSITION', 'VELOCITY'].includes(mode)) { return; }
+  /* M3 通用模式+目标下发：未运行时 MODE 后自动 ENABLE；运行中同模式仅 TARGET。 */
+  function quickM3ApplyMode(mode, value, label) {
+    if (!state.connected) { throw new Error('未连接串口'); }
     const m3 = state.m3;
+    if (m3.pending) { throw new Error('M3 有待确认操作，请稍候'); }
+    if (!Number.isFinite(value)) { throw new Error('目标数值非法'); }
     const activeMode = m3.mode === 'v' ? 'VELOCITY' : (m3.mode === 'p' ? 'POSITION' : 'DUTY');
     if (isM3Running() && activeMode === mode) {
+      setQuickCardResult(M3_ID, `已发送 M3 TARGET，等待应答（${label}）`, '');
       sendM3Command(`TARGET ${value}`, {
         kind: 'M3_TARGET',
-        onErr: (line) => { setNotice(`M3 TARGET 被拒绝：${line}`, 'fault'); },
+        onOk: () => setQuickCardResult(M3_ID, `已受理：${label}`, 'ok'),
+        onErr: (line) => {
+          setQuickCardError(M3_ID, `M3 TARGET 被拒绝：${line}`);
+          setQuickCardResult(M3_ID, 'TARGET 失败', 'err');
+        },
       });
       return;
     }
     setM3Pending(true);
     m3Ui.modeSelect.value = mode;
     m3Ui.targetInput.value = String(value);
+    setQuickCardResult(M3_ID, `已发送 M3 MODE ${mode}，等待应答（${label}）`, '');
     sendM3Command(`MODE ${mode} ${value}`, {
       kind: 'M3_MODE',
       onOk: () => {
         if (isM3Ready()) {
           sendM3Command('ENABLE', {
             kind: 'M3_ENABLE',
-            onOk: () => { clearM3Pending(); },
-            onErr: (line) => { clearM3Pending(); setNotice(`M3 ENABLE 被拒绝：${line}`, 'fault'); },
+            onOk: () => { clearM3Pending(); setQuickCardResult(M3_ID, `已设置并已使能：${label}`, 'ok'); },
+            onErr: (line) => { clearM3Pending(); setQuickCardError(M3_ID, `M3 ENABLE 被拒绝：${line}`); setQuickCardResult(M3_ID, 'ENABLE 失败', 'err'); },
           });
         } else {
           clearM3Pending();
-          setNotice('M3 已设置模式与目标，但驱动未就绪或故障，未自动使能。', 'fault');
+          setQuickCardResult(M3_ID, `已设置${label}，但 M3 驱动未就绪或故障，未自动使能。`, 'warn');
         }
       },
-      onErr: (line) => { clearM3Pending(); setNotice(`M3 MODE 被拒绝：${line}`, 'fault'); },
+      onErr: (line) => {
+        clearM3Pending();
+        setQuickCardError(M3_ID, `M3 MODE 被拒绝：${line}`);
+        setQuickCardResult(M3_ID, 'MODE 失败', 'err');
+      },
     });
   }
-
-  /* M3 快捷停止：滑行停机并清除待确认。 */
-  function handleQuickM3Stop() {
-    if (!state.connected || state.m3.pending) { return; }
-    requestM3Stop('STOP');
+  function quickHandleAbs(id) {
+    const deg = quickReadNumber(quickConsole[id].absDeg);
+    if (deg === null) { throw new Error('目标角度请输入数字（°）'); }
+    const rad = quickDegToRad(deg);
+    const label = `目标角度 ${deg.toFixed(2)}°（${rad.toFixed(4)} rad）`;
+    if (id === M3_ID) { quickM3ApplyMode('POSITION', rad, label); }
+    else { quickFocApplyMode(id, 'POSITION', rad, label); }
+  }
+  function quickHandleRel(id, deltaDeg) {
+    if (!Number.isFinite(deltaDeg) || deltaDeg === 0) { throw new Error('相对距离不能为 0'); }
+    const currentRad = id === M3_ID ? readQuickM3Angle() : readQuickFocAngle(id);
+    const targetRad = currentRad + quickDegToRad(deltaDeg);
+    const label = `相对移动 ${quickSigned(deltaDeg, 2)}° → 目标 ${quickRadToDeg(targetRad).toFixed(2)}°`;
+    if (id === M3_ID) { quickM3ApplyMode('POSITION', targetRad, label); }
+    else { quickFocApplyMode(id, 'POSITION', targetRad, label); }
+  }
+  function quickHandleStep(id, dir) {
+    const stepDeg = quickReadNumber(quickConsole[id].stepDeg);
+    if (stepDeg === null || stepDeg <= 0) { throw new Error('步进角度需为大于 0 的数字（°）'); }
+    quickHandleRel(id, dir * stepDeg);
+  }
+  function quickHandleHome(id) {
+    if (id === M3_ID) { quickM3ApplyMode('POSITION', 0, '目标角度 0.00°（0.0000 rad）'); }
+    else { quickFocApplyMode(id, 'POSITION', 0, '目标角度 0.00°（0.0000 rad）'); }
+  }
+  function quickHandleVel(id) {
+    const rpm = quickReadNumber(quickConsole[id].rpm);
+    if (rpm === null) { throw new Error('速度请输入数字（RPM）'); }
+    if (id === M3_ID) {
+      if (Math.abs(rpm) > 16) { throw new Error('M3 速度范围 ±16 RPM'); }
+      quickM3ApplyMode('VELOCITY', rpm, `速度 ${rpm} RPM`);
+    } else {
+      quickFocApplyMode(id, 'VELOCITY', rpm, `速度 ${rpm} RPM`);
+    }
+  }
+  function quickHandleEnable(id) {
+    if (!state.connected) { throw new Error('未连接串口'); }
+    if (id === M3_ID) {
+      const m3 = state.m3;
+      if (m3.pending) { throw new Error('M3 有待确认操作，请稍候'); }
+      if (!isM3Ready()) { throw new Error('M3 驱动未就绪或处于故障态，不能使能'); }
+      if (isM3Running()) { throw new Error('M3 已在运行'); }
+      requestM3Enable();
+      setQuickCardResult(M3_ID, '已发送 M3 ENABLE，等待状态确认', '');
+      return;
+    }
+    const a = state.axes[id];
+    if (a.pending) { throw new Error(`M${id} 有待确认操作，请稍候`); }
+    if (!isAxisReady(id)) { throw new Error(`M${id} 尚未就绪（FOC/磁状态/反馈），不能使能`); }
+    if (a.enabled) { throw new Error(`M${id} 已使能`); }
+    if (a.selectedMode !== a.mode) { throw new Error(`M${id} 模式尚未生效，请先设置模式与目标`); }
+    requestEnable(id);
+    setQuickCardResult(id, '已发送 ENABLE，等待状态确认', '');
+  }
+  function quickHandleDisable(id, commandText) {
+    if (!state.connected) { throw new Error('未连接串口'); }
+    state.quickEnableLabel[id] = null;
+    if (id === M3_ID) {
+      if (state.m3.pending) { throw new Error('M3 有待确认操作，请稍候'); }
+      requestM3Stop(commandText);
+      setQuickCardResult(M3_ID, `已发送 M3 ${commandText}`, '');
+      return;
+    }
+    if (state.axes[id].pending) { throw new Error(`M${id} 有待确认操作，请稍候`); }
+    requestStop(id, commandText, 'STOP');
+    setQuickCardResult(id, `已发送 M${id} ${commandText}`, '');
+  }
+  function quickHandleM3Duty(direction) {
+    if (!state.connected) { throw new Error('未连接串口'); }
+    if (state.m3.pending) { throw new Error('M3 有待确认操作，请稍候'); }
+    const duty = quickReadNumber(quickConsole[M3_ID].duty);
+    if (duty === null || duty < 0 || duty > 100) { throw new Error('占空比需在 0–100 之间'); }
+    m3Ui.dutyInput.value = String(duty);
+    sendM3Command(`${direction} ${duty}`, {
+      kind: 'M3_DUTY',
+      onOk: () => setQuickCardResult(M3_ID, `已受理：${direction} ${duty}%`, 'ok'),
+      onErr: (line) => {
+        setQuickCardError(M3_ID, `M3 ${direction} 被拒绝：${line}`);
+        setQuickCardResult(M3_ID, '占空比失败', 'err');
+      },
+    });
+  }
+  function applyQuickMotionLimits(id) {
+    const q = quickConsole[id];
+    const vel = quickReadNumber(q.quickVelLimit);
+    const accel = quickReadNumber(q.quickAccel);
+    if (vel === null || vel < 1 || vel > 3000) { throw new Error('速度限幅需为 1–3000 RPM'); }
+    if (accel === null || accel < 1 || accel > 30000) { throw new Error('加速度需为 1–30000 RPM/s'); }
+    const velEl = axisField(id, 'velLimit');
+    const accelEl = axisField(id, 'accelInput');
+    velEl.value = String(vel);
+    accelEl.value = String(accel);
+    if (readValidated(id, 'voltLimit') === null) { throw new Error(`M${id} 电压限幅非法，无法下发 LIMIT`); }
+    sendLimits(id, false);
+    sendAcceleration(id, false);
+    setQuickCardResult(id, `已发送速度限幅 ${vel} RPM / 加速度 ${accel} RPM/s`, '');
+  }
+  function bindQuickConsole() {
+    MOTOR_IDS.forEach((id) => {
+      const q = quickConsole[id];
+      q.btnAbs.addEventListener('click', () => quickGuard(id, () => quickHandleAbs(id)));
+      q.btnRel.addEventListener('click', () => quickGuard(id, () => {
+        const relDeg = quickReadNumber(q.relDeg);
+        if (relDeg === null) { throw new Error('相对距离请输入数字（°）'); }
+        quickHandleRel(id, relDeg);
+      }));
+      q.btnStepNeg.addEventListener('click', () => quickGuard(id, () => quickHandleStep(id, -1)));
+      q.btnStepPos.addEventListener('click', () => quickGuard(id, () => quickHandleStep(id, 1)));
+      q.btnHome.addEventListener('click', () => quickGuard(id, () => quickHandleHome(id)));
+      q.btnVel.addEventListener('click', () => quickGuard(id, () => quickHandleVel(id)));
+      q.btnEnable.addEventListener('click', () => quickGuard(id, () => quickHandleEnable(id)));
+      q.btnDisable.addEventListener('click', () => quickGuard(id, () => quickHandleDisable(id, 'DISABLE')));
+      q.btnStop.addEventListener('click', () => quickGuard(id, () => quickHandleDisable(id, 'STOP')));
+      q.btnApplyLimits.addEventListener('click', () => quickGuard(id, () => applyQuickMotionLimits(id)));
+      [q.absDeg, q.relDeg, q.stepDeg, q.rpm].forEach((el) => {
+        el.addEventListener('input', () => { setQuickCardError(id, ''); updateQuickCalc(id); });
+      });
+      [q.quickVelLimit, q.quickAccel].forEach((el) => {
+        el.addEventListener('input', () => {
+          const key = el === q.quickVelLimit ? 'velLimit' : 'accelInput';
+          const target = axisField(id, key);
+          if (target) { target.value = el.value; }
+          setQuickCardError(id, '');
+        });
+      });
+    });
+    const q3 = quickConsole[M3_ID];
+    q3.btnAbs.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleAbs(M3_ID)));
+    q3.btnRel.addEventListener('click', () => quickGuard(M3_ID, () => {
+      const relDeg = quickReadNumber(q3.relDeg);
+      if (relDeg === null) { throw new Error('相对距离请输入数字（°）'); }
+      quickHandleRel(M3_ID, relDeg);
+    }));
+    q3.btnStepNeg.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleStep(M3_ID, -1)));
+    q3.btnStepPos.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleStep(M3_ID, 1)));
+    q3.btnHome.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleHome(M3_ID)));
+    q3.btnVel.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleVel(M3_ID)));
+    q3.btnEnable.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleEnable(M3_ID)));
+    q3.btnDisable.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleDisable(M3_ID, 'DISABLE')));
+    q3.btnStop.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleDisable(M3_ID, 'STOP')));
+    q3.btnFwd.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleM3Duty('FWD')));
+    q3.btnRev.addEventListener('click', () => quickGuard(M3_ID, () => quickHandleM3Duty('REV')));
+    [q3.absDeg, q3.relDeg, q3.stepDeg, q3.rpm, q3.duty].forEach((el) => {
+      el.addEventListener('input', () => {
+        if (el === q3.duty) { m3Ui.dutyInput.value = el.value; }
+        setQuickCardError(M3_ID, '');
+        updateQuickCalc(M3_ID);
+      });
+    });
+  }
+  function initQuickConsole() {
+    MOTOR_IDS.forEach((id) => {
+      syncQuickMotionLimitInputs(id);
+      updateQuickCalc(id);
+    });
+    quickConsole[M3_ID].duty.value = m3Ui.dutyInput.value;
+    updateQuickCalc(M3_ID);
   }
 
   function setupCanvases() {
@@ -3400,6 +3890,7 @@
       });
       ['voltLimit', 'velLimit'].forEach((key) => {
         axisField(id, key).addEventListener('input', () => {
+          syncQuickMotionLimitInputs(id);
           if (!state.connected) { return; }
           if (readValidated(id, 'voltLimit') === null || readValidated(id, 'velLimit') === null) {
             setActionStatus(`M${id} 限幅超出范围或非法，未发送`, true);
@@ -3409,6 +3900,7 @@
         });
       });
       axisField(id, 'accelInput').addEventListener('input', () => {
+        syncQuickMotionLimitInputs(id);
         if (!state.connected) { return; }
         if (readValidated(id, 'accelInput') === null) {
           setActionStatus(`M${id} 加速度超出范围或非法，未发送`, true);
@@ -3439,6 +3931,7 @@
     /* M3 有刷电机控制与三电机快捷调试按钮事件。 */
     m3Ui.btnApplyMode.addEventListener('click', sendM3Mode);
     m3Ui.btnApplyTarget.addEventListener('click', sendM3Target);
+    m3Ui.btnSetVelPi.addEventListener('click', () => sendM3VelocityPi(false));
     m3Ui.btnFwd.addEventListener('click', () => sendM3Duty('FWD'));
     m3Ui.btnRev.addEventListener('click', () => sendM3Duty('REV'));
     m3Ui.btnEnable.addEventListener('click', requestM3Enable);
@@ -3482,18 +3975,7 @@
     m3Ui.btnGet.addEventListener('click', () => {
       sendM3Command('GET', { kind: 'M3_GET' });
     });
-    quickUi.focPresetButtons.forEach((btn) => {
-      btn.addEventListener('click', () => handleQuickFocPreset(btn));
-    });
-    quickUi.focStopButtons.forEach((btn) => {
-      btn.addEventListener('click', () => requestStop(Number(btn.dataset.quickStop), 'STOP', 'STOP'));
-    });
-    quickUi.m3PresetButtons.forEach((btn) => {
-      btn.addEventListener('click', () => handleQuickM3Preset(btn));
-    });
-    quickUi.m3StopButtons.forEach((btn) => {
-      btn.addEventListener('click', handleQuickM3Stop);
-    });
+    bindQuickConsole();
   }
 
   /* 每 50 ms 刷新图表，约每 500 ms 刷新双轴数据表与统计。 */
@@ -3555,6 +4037,7 @@
   updatePtzDegreeHints();
   updatePtzUi();
   resetM3View();
+  initQuickConsole();
   updateControlAvailability();
   renderAll();
 })();

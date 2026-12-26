@@ -42,11 +42,12 @@ esp_err_t brushed_encoder_init(void);
 bool brushed_encoder_is_ready(void);
 
 /**
- * @brief 读取累计计数（含极性符号）。
+ * @brief 读取带极性符号的累计计数，失败时不把零当作有效位置。
  *
- * @return 上次 reset 以来的累计计数；未初始化返回 0。
+ * @param[out] count 自上次归零以来的计数，仅成功时写入。
+ * @return ESP_OK 表示采样有效，否则返回驱动或状态错误。
  */
-int32_t brushed_encoder_get_count(void);
+esp_err_t brushed_encoder_read_count(int32_t* count);
 
 /** 清零累计计数，重建零参考。 */
 void brushed_encoder_reset(void);
