@@ -88,9 +88,9 @@ flowchart LR
 | 1 | 0 | 0 | 刹车 |
 
 - PWM 频率 8 kHz（资料推荐 5–10 kHz），占空比范围 0–97%（硬限幅，不允许 100%）。
-- 控制任务 100 Hz；支持 DUTY（直接占空比）、VELOCITY（按满速 21 RPM 开环折算占空比）、POSITION（编码器实测位置 P 闭环，Kp=200 %/rad，死区 0.005 rad，到位后滑行）三种模式。
-- 编码器：180B AB 双相增量磁性霍尔，集电极开路 + 内部上拉，3 PPR × 374 减速比 × PCNT 四倍频 = **4488 counts/转**（输出轴约 0.08°/count）；毛刺滤波 1 µs。
-- 增量编码器无绝对零点：每次进入执行（使能 / `MODE` / `FWD` / `REV`）时清零累计计数重建零参考；`M3 ENCINV` 可在运行时翻转极性，不持久化。
+- 控制任务 100 Hz；支持 DUTY（直接占空比）、VELOCITY（编码器实测 RPM 闭环 PI：前馈×0.82 标定 + PI，默认 Kp=1.2、Ki=50.0，目标钳制 ±16 RPM，条件抗饱和 + 4 RPM 积分分离，输出 0~97%）、POSITION（编码器实测位置 P 闭环，Kp=8 /s，普通死区 0.005 rad，BLE 轨迹末段 ±0.20°，到位后滑行）三种模式。VELOCITY 速度反馈为实际采样时间 + 约 50 ms 滑动窗口（约 0.267 RPM/count）；目标 0/正反转/停止/关闭输出/故障/模式切换时滑行并复位积分；VELOCITY/POSITION 运行中编码器失效进入 `encoder unavailable` 故障滑行，DUTY 仍可开环。对外速度统一用 RPM（`M3 MODE VELOCITY`/`TARGET`、`TELE id=3`/`M3 GET`/`M3 ENC` 的 `vel`、调试网页速度磁贴），位置与角度仍用 rad；内部位置/速度环保持 rad/s。
+- 编码器：180B AB 双相增量磁性霍尔，集电极开路 + 内部上拉，3 PPR × 374 减速比 × PCNT 四倍频 = **4488 counts/转**（输出轴约 0.08°/count）；毛刺滤波 1 µs。COM3 实机（默认 `Kp=1.2/Ki=50.0`，前馈×0.82，输出轴 RPM，100 Hz 遥测）速度闭环稳态误差 ≤0.06 RPM，阶跃首次进入 ±10% 稳态带约 0.063~0.091 s、≤0.17 s 内完全保持，瞬态过冲 0.70~1.56 RPM、无持续振荡。
+- 增量编码器无绝对零点：上电初始化或空闲态显式 `M3 ZERO` 时清零，运行与重新使能保留计数；`M3 ENCINV` 可在运行时翻转极性，不持久化。
 - 电流采样：0–3.48 V ↔ 0–10 A 线性换算并扣除零偏；12 dB 衰减下约 8.9 A 以上饱和。
 
 ## 4. 控制通道
@@ -99,16 +99,16 @@ flowchart LR
 
 - 物理接口：ESP32-S3 内置 USB Serial/JTAG（`sdkconfig`：`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`，无 UART 控制台）。
 - 任务：`serial_console` 10 ms 轮询，栈 4096 字节，优先级 5；命令以 `\r`/`\n` 结尾，大小写敏感；固件返回 `OK ...` / `ERR ...`；日志非阻塞输出并补齐 CRLF。
-- 遥测：`TELEM <0..100>` 开启/关闭，输出 `TELE id=1/2/3 ...` 行。
+- 遥测：`TELEM <0..100>` 开启/关闭，输出 `TELE id=1/2/3 ...` 行；三路速度字段 `vel` 与速度目标统一为 RPM（位置字段为 rad）。
 
 **命令分组（`main/debug/serial_console.c`）**
 
 | 分组 | 命令 |
 | --- | --- |
 | FOC（M1 / M2） | `M<n> MODE VELOCITY|POSITION <v>`、`TARGET <v>`、`ENABLE` / `DISABLE`、`HEARTBEAT`、`STOP`、`ALIGN`、`PID VEL|ANG <p> <i> <d>`、`LIMIT <v> <rpm>`、`LPF <tc>`、`ACCEL <rpm_s>`、`RAMP <v_s>`、`MOTOR <pole_pairs> <supply_v>`、`GET` |
-| 有刷（M3） | `M3 MODE VELOCITY <rpm>|POSITION <rad>`、`TARGET <v>`、`FWD/REV <duty>`、`ENABLE` / `DISABLE`、`STOP`、`BRAKE`、`HEARTBEAT`、`CAL`、`ENC`、`ENCINV`、`GET`；`M3 SPEED` 已退役 |
+| 有刷（M3） | `M3 MODE VELOCITY <rpm>|POSITION <rad>`、`TARGET <v>`、`PID VEL <kp> <ki>`（速度环 PI，Kp 0~100、Ki 0~1000）、`FWD/REV <duty>`、`ENABLE` / `DISABLE`、`STOP`、`BRAKE`、`HEARTBEAT`、`CAL`、`ZERO`、`ENC`、`ENCINV`、`GET`（含 `vp`/`vi`）；`M3 SPEED` 已退役 |
 | PTZ 协调 | `PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`、`PTZ VEL <pan_rpm> <tilt_rpm>`、`PTZ GET`、`PTZ HEARTBEAT`、`PTZ STOP` |
-| 全局 | `TELEM <0..100>`、`VER`、`STATS`、`HELP` |
+| 全局 | `TELEM <0..100>`、`VER`、`STATS`（含 `foc_hwm`/`console_hwm`/`brushed_hwm`/`heap`/`heap_min`）、`HELP` |
 
 - PTZ 协调流程占用期间，单轴运动命令被拒绝，只允许查询、心跳与 `STOP`（`STOP` 会中止 PTZ 流程）。
 - 任意合法 `M1/M2/M3/PTZ` 命令均刷新对应电机心跳；运行中超过 1.5 s 无心跳触发保护停机。
@@ -124,12 +124,12 @@ flowchart LR
 | Write（RX） | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` | 主机 → 固件 |
 | Notify（TX） | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` | 固件 → 主机 |
 
-- 任务：`stand` 周期任务 5 ms 节拍（栈 3072 字节，优先级 3），其中 100 Hz 推进伺服/轨迹，每 3 拍上报一次 `0x85` 反馈（约 66 Hz）；RX 环形缓冲 256 字节。
+- 任务：`stand` 周期任务 5 ms 节拍（栈 3072 字节，优先级 3），每拍推进伺服/轨迹，每 3 拍上报一次 `0x85` 反馈（约 66 Hz）；RX 环形缓冲 256 字节。
 - 连接参数：请求 15–30 ms 连接间隔（12–24 × 1.25 ms），支撑 66 Hz 通知。
 - 帧格式：`[0xA5][cmd:u8][len:u8][payload:len][crc8:u8]`，CRC-8/MAXIM（多项式 0x8C、初值 0x00、无最终异或）。
-- 主要命令：`0x86` 心跳/ready 查询、`0x9A` 协议使能锁存、`0x81` 跟踪会话开关 / `'AC'` 目标、`0xA6` 偏移流伺服、`0xA0` 关键帧轨迹（含 4 字节停止帧）；固件上报 `0x85` 反馈、`0x86` 应答、`0x9B` AC 回显、`0xA1` 轨迹确认、`0xA7` 轨迹完成。
+- 主要命令：`0x86` 心跳/ready 查询、`0x9A` 协议使能锁存、`0x81` 跟踪会话开关 / `'AC'` 目标、`0xA6` 偏移流伺服、`0xA0` 关键帧轨迹（含 4 字节停止帧）、`0xB0` 直接角度（三轴通用，绝对/相对，合成 2 关键帧复用 A0）、`0xB1` 直接速度（三轴通用，定时/持续，M3 用 VELOCITY 闭环/FOC 用速度模式）；固件上报 `0x85` 反馈、`0x86` 应答、`0x9B` AC 回显、`0xA1` 轨迹确认、`0xA7` 整组同时达标后逐轴完成、`0xA8` 拒绝或失败。
 - 完整字段定义、坐标系与验收用例见 `docs/PTZ_STAND_BLE_2AXIS.md`。
-- 断连行为：立即停止在途轨迹与伺服，M1/M2 保持当前位置闭环，M3 滑行（无带电保持）；清除会话与陈目标，恢复广播。
+- 断连行为：立即停止在途轨迹、`0xB0` 直接角度与伺服，并停止 `0xB1` 直接速度（M3 滑行、FOC 停机）；M1/M2 保持位置，M3 无带电保持；清除会话、陈目标与直接速度事件，恢复广播。
 
 ## 5. 轴映射与运动包络
 
@@ -138,11 +138,11 @@ flowchart LR
 | 串口 PTZ | pan（水平） | M1（FOC，motor_id=0） | — | 由 FOC 限幅 |
 | 串口 PTZ | tilt（俯仰） | M3（YF-80 有刷，位置闭环） | — | 编码器实测 |
 | BLE 协议 | axis0 yaw | M1（FOC pan） | −1（`offX > 0` 驱动 yaw 负向） | ±9,000 cdeg（±90°） |
-| BLE 协议 | axis1 pitch | M3（有刷 tilt） | +1（`offY > 0` 抬头） | −1,200…+600 cdeg |
+| BLE 协议 | axis1 pitch | M3（有刷 tilt） | +1（`offY > 0` 抬头） | −4,500…+9,000 cdeg（−45°…+90°） |
 | BLE 协议 | axis2 roll | M2（FOC roll） | +1（直接映射） | −10,000…+9,000 cdeg |
 
-- BLE 角度单位为厘度（`cdeg`，100 cdeg = 1°），角速度 `cdps`；零点为对齐完成后（M1/M2）或进入执行时刻（M3，增量编码器）的当前机械位置。
-- `0xA6` 伺服外环：死区 700 cdeg，增益 2.5 cdps/cdeg，速度帽 3,800 cdps；`0xA0` 轨迹切线饱和 ±6,000 cdps，Hermite 插值。
+- BLE 角度单位为厘度（`cdeg`，100 cdeg = 1°），角速度 `cdps`；零点为对齐完成后（M1/M2）或上电后首个有效采样时刻（M3，增量编码器）的当前机械位置。
+- `0xA6` 伺服外环：死区 700 cdeg，增益 2.5 cdps/cdeg，速度帽 3,800 cdps；`0xA0` 轨迹切线饱和 ±6,000 cdps，Hermite 插值，整组误差同时 ≤0.20° 持续 200 ms 才报告到位。
 - 串口 `PTZ MOVE` 要求 pan（M1）与 tilt（M3）同时就绪，按公共总时长协调到达；任一轴故障或反馈失效时另一轴联动停止。
 
 ## 6. 任务与节拍
@@ -152,7 +152,7 @@ flowchart LR
 | `foc_motor` 控制任务 | 1 kHz（1 ms） | 10 | 4096 B | M1/M2 FOC 电流/速度/位置环、对齐与保护 |
 | `brushed_motor` 控制任务 | 100 Hz（10 ms） | 9 | 4096 B | M3 电流采样、编码器反馈、位置闭环与保护 |
 | `serial_console` | 10 ms 轮询 | 5 | 4096 B | USB 文本命令解析、参数下发、遥测输出 |
-| `stand`（BLE 运控） | 5 ms | 3 | 3072 B | RX 解帧、100 Hz 伺服/轨迹、66 Hz `0x85` 上报、事件通知 |
+| `stand`（BLE 运控） | 5 ms | 3 | 3072 B | RX 解帧、5 ms 伺服/轨迹、66 Hz `0x85` 上报、事件通知 |
 | NimBLE Host | 事件驱动 | — | — | GAP/GATT、广播、连接与通知 |
 
 ## 7. 上电默认状态与安全保护
@@ -161,7 +161,7 @@ flowchart LR
 
 - M1/M2：EN 输出低电平（驱动器关闭），PWM 占空比清零；初始化后自动执行对齐，对齐完成前保持停止、等待显式使能。
 - M3：EN 输出低电平（滑行），PWM1/PWM2 占空比为 0；编码器引脚配置内部上拉。
-- BLE：启动后开始广播；未收到 `0x9A` 使能锁存前忽略 `0xA6`/`0xA0`。
+- BLE：启动后开始广播；需先订阅 Notify。未使能时忽略 `0xA6`，`0xA0` 定位请求返回 `0xA8` 拒绝，停止帧仍生效。
 
 **保护与停机条件**
 
@@ -169,7 +169,7 @@ flowchart LR
 | --- | --- | --- |
 | M1 / M2 | 运行中 > 1.5 s 无心跳 | 停止输出 |
 | M1 / M2 | 超速、编码器采样间隔超限、角度跳变超限、磁状态无效、I2C 连续失败等 | 故障停机并上报停止原因 |
-| M3 | 电流 > 8.0 A 持续 500 ms | 故障停机（滑行），电流回落后 `M3 STOP` 或重新使能恢复 |
+| M3 | 电流 > 8.0 A 持续 500 ms | 故障停机（滑行），电流回落后 `M3 STOP` 清故障再使能 |
 | M3 | 占空比 ≥ 30% 持续 1 s 且位移 < 0.05 rad | 堵转故障停机（滑行），`M3 STOP` 恢复 |
 | M3 | 运行中 > 1.5 s 无心跳 | 滑行停机 |
 | PTZ 协调 | 任一轴故障或反馈失效 | 停止另一轴，编排进入 FAULT，等待 `PTZ STOP` |
