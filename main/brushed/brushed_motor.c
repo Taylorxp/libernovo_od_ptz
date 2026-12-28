@@ -302,13 +302,15 @@ static void prv_apply_output_locked(float dt_s) {
             break;
         }
         case BRUSHED_MODE_POSITION: {
-            /* 位置环：误差换算目标速度（限幅到有载满速）再折算占空比，死区外保持最小启动占空比。 */
+            /* 位置环：误差换算目标速度（限幅到运行时速度限幅）再折算占空比，死区外保持最小启动占空比。 */
             const double error_rad = s_brushed.target - s_brushed.position_rad;
             if (prv_position_needs_drive(error_rad)) {
                 direction = (error_rad > 0.0) ? 1 : -1;
+                const double speed_limit_rad_s =
+                    (double)s_brushed.velocity_limit_rpm * (double)FOC_RPM_TO_RAD_S;
                 double speed_rad_s = fabs(error_rad) * (double)BRUSHED_POSITION_KP_PER_S;
-                if (speed_rad_s > (double)BRUSHED_LOADED_FULL_SPEED_RAD_S) {
-                    speed_rad_s = (double)BRUSHED_LOADED_FULL_SPEED_RAD_S;
+                if (speed_rad_s > speed_limit_rad_s) {
+                    speed_rad_s = speed_limit_rad_s;
                 }
                 duty = (float)((speed_rad_s / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S) *
                                (double)BRUSHED_DUTY_LIMIT_PCT);

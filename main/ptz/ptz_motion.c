@@ -247,8 +247,17 @@ esp_err_t ptz_motion_move_to(const ptz_move_command_t* command) {
     }
 
     plan.target_rad[PTZ_AXIS_TILT] = command->tilt_rad;
-    move_times[PTZ_AXIS_TILT] =
-        fabs(command->tilt_rad - tilt_position_rad) / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S;
+    float tilt_limit_rpm = BRUSHED_MAX_SPEED_RPM;
+    (void)brushed_motor_get_velocity_limit_rpm(&tilt_limit_rpm);
+    double tilt_speed_rpm = (double)tilt_limit_rpm;
+    if (tilt_speed_rpm > (double)BRUSHED_MAX_SPEED_RPM) {
+        tilt_speed_rpm = (double)BRUSHED_MAX_SPEED_RPM;
+    }
+    if (!(tilt_speed_rpm > 0.0)) {
+        tilt_speed_rpm = (double)BRUSHED_MAX_SPEED_RPM;
+    }
+    const double tilt_speed_rad_s = tilt_speed_rpm * (double)FOC_RPM_TO_RAD_S;
+    move_times[PTZ_AXIS_TILT] = fabs(command->tilt_rad - tilt_position_rad) / tilt_speed_rad_s;
     if (move_times[PTZ_AXIS_TILT] > common_time_s) {
         common_time_s = move_times[PTZ_AXIS_TILT];
     }

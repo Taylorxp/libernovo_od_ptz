@@ -768,23 +768,61 @@ static uint32_t prv_seconds_to_ms_sat(double seconds) {
     return (uint32_t)ceil(ms);
 }
 
-/* 估算一组（已饱和切线的）关键帧在当前轴物理限幅下的最短到位时间。 */
-static uint32_t prv_block_min_duration_ms(const stand_axis_t* axis, const stand_keyframe_t* points, uint8_t count) {
+/* 取当前轴速度限幅换算的切线限幅（cdps，1 RPM = 600 cdeg/s）。 */
+static double prv_axis_tangent_limit_cdps(const stand_axis_t* axis);
+
+/* 把关键帧切线饱和到当前轴速度限幅对应的 i32 cdps。 */
+static int32_t prv_clamp_tangent_i32(int32_t value, double limit_cdps);
+
+/* 估算一组关键帧在当前轴物理限幅下的最短到位时间。 */
+static uint32_t prv_block_min_duration_ms(const stand_axis_t* axis, const stand_keyframe_t* raw_points,
+                                          uint8_t count) {
     if (count < 2U) {
         return 0U;
     }
-    /* 按分段直线距离累加（切线弧长影响有限，验收超时已额外留 3000 ms）。 */
+    /* 按当前轴切线限幅饱和后采样 Hermite 曲线，计入弧长/超调，避免低估实际运动时间。 */
+    const double tangent_limit = prv_axis_tangent_limit_cdps(axis);
+    stand_keyframe_t points[STAND_TRAJECTORY_KEYFRAME_CAPACITY];
+    if (count > (uint8_t)STAND_TRAJECTORY_KEYFRAME_CAPACITY) {
+        count = (uint8_t)STAND_TRAJECTORY_KEYFRAME_CAPACITY;
+    }
+    for (uint8_t i = 0U; i < count; ++i) {
+        points[i] = raw_points[i];
+        points[i].tangent_in = prv_clamp_tangent_i32(points[i].tangent_in, tangent_limit);
+        points[i].tangent_out = prv_clamp_tangent_i32(points[i].tangent_out, tangent_limit);
+    }
     double distance_cdeg = 0.0;
     for (uint8_t i = 0U; i + 1U < count; ++i) {
-        distance_cdeg += fabs((double)points[i + 1U].position_cdeg - (double)points[i].position_cdeg);
+        const double t0 = (double)points[i].delta_ms;
+        const double t1 = (double)points[i + 1U].delta_ms;
+        if (!(t1 > t0)) {
+            continue;
+        }
+        const int samples = 16;
+        double previous = prv_hermite_position(points, count, t0);
+        for (int s = 1; s <= samples; ++s) {
+            const double t = t0 + (t1 - t0) * (double)s / (double)samples;
+            const double position = prv_hermite_position(points, count, t);
+            distance_cdeg += fabs(position - previous);
+            previous = position;
+        }
     }
     const double distance_rad = distance_cdeg * STAND_CDEG_TO_RAD;
-    if (distance_rad <= 0.0) {
+    if (!(distance_rad > 0.0)) {
         return 0U;
     }
     if (axis->is_brushed) {
-        /* M3 位置模式按有载满速估算，速度参考不随 0xB2 限幅变化。 */
-        return prv_seconds_to_ms_sat(distance_rad / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S);
+        /* M3 位置模式按运行时速度限幅估算，但不超过 16 RPM 保守基准。 */
+        float brushed_limit_rpm = BRUSHED_MAX_SPEED_RPM;
+        (void)brushed_motor_get_velocity_limit_rpm(&brushed_limit_rpm);
+        double speed_rpm = (double)brushed_limit_rpm;
+        if (speed_rpm > (double)BRUSHED_MAX_SPEED_RPM) {
+            speed_rpm = (double)BRUSHED_MAX_SPEED_RPM;
+        }
+        if (!(speed_rpm > 0.0)) {
+            speed_rpm = (double)BRUSHED_MAX_SPEED_RPM;
+        }
+        return prv_seconds_to_ms_sat(distance_rad / (speed_rpm * (double)FOC_RPM_TO_RAD_S));
     }
     foc_params_t params = {0};
     foc_motor_get_params(axis->motor_id, &params);

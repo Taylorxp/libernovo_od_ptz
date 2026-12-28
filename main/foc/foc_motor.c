@@ -1166,9 +1166,17 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
         motor->runtime.uq_v = foc_pid_update(&motor->velocity_pid,
                                              (float)velocity_reference - motor->runtime.velocity_filt, dt_s);
     } else {
-        /* 位置模式跟踪带速度/加速度限幅的轨迹，位置误差以双精度求差后送入位置环。 */
+        /* 位置模式：轨迹速度前馈 + 位置环修正，避免长行程高速时 P 控制滞后过大。 */
         const float angle_error = (float)(motor->runtime.motion.trajectory_rad - motor->runtime.control_angle);
-        const float velocity_target = foc_pid_update(&motor->angle_pid, angle_error, dt_s);
+        const float angle_correction = foc_pid_update(&motor->angle_pid, angle_error, dt_s);
+        const float velocity_limit_rad_s = params->velocity_limit_rpm * FOC_RPM_TO_RAD_S;
+        const float velocity_ff = (float)(velocity_reference * motor->runtime.position_time_scale);
+        float velocity_target = velocity_ff + angle_correction;
+        if (velocity_target > velocity_limit_rad_s) {
+            velocity_target = velocity_limit_rad_s;
+        } else if (velocity_target < -velocity_limit_rad_s) {
+            velocity_target = -velocity_limit_rad_s;
+        }
         motor->runtime.uq_v = foc_pid_update(&motor->velocity_pid,
                                              velocity_target - motor->runtime.velocity_filt, dt_s);
     }
