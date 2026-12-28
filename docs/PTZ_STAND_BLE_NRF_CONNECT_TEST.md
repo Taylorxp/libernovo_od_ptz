@@ -1,10 +1,10 @@
 # 三轴支架 BLE 功能测试指南（iPhone 13 Pro + nRF Connect）
 
-本文档给出现场使用 **iPhone 13 Pro + App Store 的 nRF Connect for Mobile** 连接 `OD-PTZ`，逐项测试三轴支架 BLE 线协议与运控功能（对应 `docs/PTZ_STAND_BLE_2AXIS.md`）的操作步骤、测试帧与预期结果。
+本文档给出现场使用 **iPhone 13 Pro + App Store 的 nRF Connect for Mobile** 连接 `OD-PTZ`，逐项测试三轴支架 BLE 线协议与运控功能（对应 `docs/PTZ_STAND_BLE_3AXIS.md`）的操作步骤、测试帧与预期结果。
 
 > 说明：只有标为主机写入的帧用于下发，T11 第 4 步的 CRC 故意错误，其余完整示例均包含 CRC-8/MAXIM 校验字节；nRF Connect 写入时选择 **HEX** 格式，空格可省略（例如 `A5 86 00 46` 输入为 `A5860046`）。
 >
-> **重要（多圈协议 v2 破坏性变更）**：当前固件已升级为 v2（角度 `i32 cdeg`、时长 `u32 ms`，0xA0 关键帧 16 B、0xA1 9 B、0xA6 11 B、0xB0 11 B、0xB1 8 B、0x85 35 B，新增 0xB2/0xB3，移除软件安全包络）。本文件中历史抓包与 T 系列帧向量多为 v1（int16 cdeg/uint16 ms）格式，**仅作历史记录，不可直接用于当前固件**；请使用 `tools/ble_debug.html` / `tools/ble_debug_ios.html` 2.0.0 自检向量或按 `docs/PTZ_STAND_BLE_2AXIS.md` §4 重新生成。
+> **重要（多圈协议 v2 破坏性变更）**：当前固件已升级为 v2（角度 `i32 cdeg`、时长 `u32 ms`，0xA0 关键帧 16 B、0xA1 9 B、0xA6 11 B、0xB0 11 B、0xB1 8 B、0x85 35 B，新增 0xB2/0xB3，移除软件安全包络）。本文件中历史抓包与 T 系列帧向量多为 v1（int16 cdeg/uint16 ms）格式，**仅作历史记录，不可直接用于当前固件**；请使用 `tools/ble_debug.html` / `tools/ble_debug_ios.html` 2.0.0 自检向量或按 `docs/PTZ_STAND_BLE_3AXIS.md` §4 重新生成。
 
 ---
 
@@ -156,7 +156,7 @@
 1. 先确认 T2 收到 ready=1。
 2. 写入 `A59A0101F0`（无应答）。
 3. 观察 `…0003` 持续收到 39 字节通知（v2 开头 `A5 85 23`，35 B payload），约每 15 ms 一帧（66 Hz）。
-4. 任取一帧按 `docs/PTZ_STAND_BLE_2AXIS.md` 4.6 节解析：
+4. 任取一帧按 `docs/PTZ_STAND_BLE_3AXIS.md` 4.6 节解析：
    - 字节 0..2：`A5 85 15`；
    - 3..8：三轴实测；9..14：三轴当前目标，按 M1/M3/M2 排列；
    - 15..16：`queueRemainingMs`（静止为 0）；

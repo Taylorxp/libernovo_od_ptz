@@ -1,5 +1,17 @@
 # 当前状态
 
+## 2026-12-28 BLE 协议文档改名三轴 + 面向 App 端接入整理（纯文档）
+
+- 改名：`docs/PTZ_STAND_BLE_2AXIS.md` → `docs/PTZ_STAND_BLE_3AXIS.md`（git mv，保留历史），代码实现与文档均为三轴（axis0/M1、axis1/M3 有刷、axis2/M2），同步全部引用：`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`、`main/stand/stand_frame.h`、`main/stand/stand_motion.h`、`State/current.md`。
+- 面向手机 App 端接入整理（该文档将交付 App 开发）：
+  - 修正事实性错误：§7 参数表 A1 时长饱和值 65535（v1 残留）→ UINT32_MAX（与 `stand_motion.c` 一致）；§4.6 标题反馈率 ~57–68 Hz → 66 Hz；§4.5 A1/A7 的「9/5 字节」明确为 payload 长度（整帧 13/9 字节）；§4.1 心跳请求补全已验证 CRC（`A5 86 00 46`）。
+  - 新增 §0 快速接入流程（扫描 0xFEF5/OD-PTZ → 协商 MTU → 订阅 Notify → 0x86 心跳 → 0x9A 使能 → 运动命令回执链 → 先停后断）。
+  - 附录 A：CRC-8/MAXIM Swift/Kotlin 参考实现，附校验向量（与文档既有样例帧互验通过）；附录 B：固件实现入口（原 §6）；附录 C：M3 串口标定（原 §7.1，标注不属于 BLE 协议）。
+  - §4.5 新增完整 A0 三轴字节级样例（110 B，含 A1/A7 预期回执，hex 经脚本解码 + CRC 校验）。
+  - seq 复用规则改为可执行表述（收到该 seq 的 A7/A8 后才可复用）；章节重编号 0–8 + 附录，交叉引用已同步。
+- 验证：CRC 算法经文档 10 条历史「已校验」样例帧反推全部通过；新增 A0 样例帧结构与 CRC 脚本校验通过；全文无「两轴/双轴」残留。
+- 未编译/未烧录（纯 Markdown/头文件注释改动）。
+
 ## 2026-12-28 ble_debug.html 新增 baby-charge 动作编排（仅网页，未烧录）
 
 - 改动（仅 `tools/ble_debug.html`，PAGE_VERSION 2.0.0→2.1.0，无固件改动）：
@@ -38,7 +50,7 @@
   - `main/foc/foc_motor.c`：位置模式速度目标改为 `velocity_reference * position_time_scale` 前馈 + `angle_pid` 修正，并限幅到 `±velocity_limit_rpm` 对应 rad/s，再送入速度环 PID；保留 200° 外部扰动等保护。
   - `main/brushed/brushed_motor.c`：M3 `BRUSHED_MODE_POSITION` 加速度上限由固定 `BRUSHED_LOADED_FULL_SPEED_RAD_S` 改为运行时 `velocity_limit_rpm` 换算 rad/s（默认 16、最大 21 RPM），占空比仍按 16 RPM/97% 基准折算并硬限 97%。
   - `main/stand/stand_motion.c`：`prv_block_min_duration_ms()` 对关键帧 Hermite 曲线按 16 点/段采样弧长（先按轴切线限幅饱和），FOC 估算时间同步覆盖超调/往返；M3 估算改用运行时速度限幅与 16 RPM 取小值；`ptz_motion.c` tilt 时间估算同步使用该限速。
-  - `docs/PTZ_STAND_BLE_2AXIS.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`：同步 M3 位置限速、A1 估算与 FOC 位置前馈说明。
+  - `docs/PTZ_STAND_BLE_3AXIS.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`：同步 M3 位置限速、A1 估算与 FOC 位置前馈说明。
 - 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8f870 = 587,888 B；`idf.py -p COM3 flash` 写入并 `Hash of data verified`。注：烧录后硬复位时未及时打开串口读取，触发已有启动对齐日志阻塞问题导致 M1/M2 `encoder_measurement_gap`，通过串口持续读取下执行 `M1/M2 STOP + ALIGN` 恢复正常。
 - 实机验证（真实 BLE，COM3 串口日志同步监控）：
   - axis2 `0xB0` 绝对 1080000 cdeg（10800°）、duration=1000 ms：A1 `durMs=11855`，约 11.49 s 后 A7 到位，实测 1079991 cdeg（误差在 20 cdeg 死区内），无 fault；`TELE id=2` 显示 trajectory 与角度差约 0.0015 rad；回 0 cdeg 同样 A7（11.43 s），无 fault。
@@ -56,7 +68,7 @@
 - 改动：
   - `main/stand/stand_motion.c`：`stand_segment_t` 增加 `min_duration_ms`；新增 `prv_block_min_duration_ms()`（FOC 按当前 `velocity_limit_rpm`/`acceleration_rpm_s` 调用 `foc_motion_estimate_duration()`，M3 按 `BRUSHED_LOADED_FULL_SPEED_RAD_S` 估算）；`0xA1 durMs` 改为 `max(计划最长段, 物理最短估算)+900 ms`；`prv_check_group()` 超时判定改为 `max(计划最长段, 活动轴物理最短估算)+3000 ms`。
   - `tools/ble_debug.html`/`tools/ble_debug_ios.html`：收到 `0xA1` 时按 `ack.durMs` 延长客户端回执定时器；桌面端轴卡“按计划时长”低于物理最短估算时显示警告。
-  - `docs/PTZ_STAND_BLE_2AXIS.md`：同步 A1 预计时长与超时判定说明。
+  - `docs/PTZ_STAND_BLE_3AXIS.md`：同步 A1 预计时长与超时判定说明。
 - 编译/烧录：`idf.py build` 成功（`build/od_ptz.bin` 0x8f6b0 = 587,440 B）；设备重新插拔后 `idf.py -p COM3 flash` 写入并 `Hash of data verified`。
 - 实机验证（真实 BLE，Windows + bleak）：
   - 复现场景：`0xB2 axis0 limit=1` → `0xB0 axis0 3600 cdeg duration=1000 ms`：A1 `durMs=6902`（原 1900），约 6.83 s 后 A7 到位（实测 3595 cdeg），不再 A8 超时；恢复 382 RPM 并回零成功。
@@ -80,7 +92,7 @@
   - `main/brushed/brushed_motor.h/.c`：新增运行时限幅 `velocity_limit_rpm`（默认 16、范围 1~21）与 `brushed_motor_set/get_velocity_limit_rpm()`；`prv_clamp_velocity_target()` 改用运行时限幅，调低限幅时同步收敛当前/排队速度目标；前馈仍按 16 RPM/97% 标定基准。
   - `tools/ble_debug.html` 与 `tools/ble_debug_ios.html` 升至 2.0.0：协议核心 v2、解除旧包络/i16/u16 输入限制、多圈角度与 u32 时长输入、新增 0xB2 设置限幅 UI 与 0xB3 回执显示；桌面自检 49/49、iOS 自检 48/48 通过且脚本语法检查通过。
   - `tools/stand_frame_test.c`：更新为新格式 CRC 向量与解析/边界测试（多圈 720°、i32 极值拒绝、u32 长时长、B2/B3、三轴 110 B 帧等），`stand_frame_test: all checks passed`。
-  - 文档同步：`docs/PTZ_STAND_BLE_2AXIS.md`（v2 布局、0xB2/0xB3、MTU≥43、兼容说明）、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`（标注旧 v1 向量仅历史）、`AGENTS.md`、`State/pitfalls.md`、`State/current.md`。
+  - 文档同步：`docs/PTZ_STAND_BLE_3AXIS.md`（v2 布局、0xB2/0xB3、MTU≥43、兼容说明）、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`（标注旧 v1 向量仅历史）、`AGENTS.md`、`State/pitfalls.md`、`State/current.md`。
 - 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8f390 = 586,640 B；`idf.py -p COM3 flash` 写入 586,640 B，`Hash of data verified`；启动后 `M3 GET` `enc_ok=1 enc_inv=1`。
 - 真实 BLE 验证（Windows + bleak 2.1.1，OD-PTZ，MTU=256，临时脚本 `od_ptz_ble_v2_test.py`，14/14 通过）：
   - `0xB2` axis1 limit=10 回 `0xB3`（limit=10），随后 `0xB1` 11 RPM 回 A8 RANGE；`0xB2` limit=22 回 A8 RANGE；恢复 16；`0xB2` axis0 limit=300/382 均回 B3；`0xB1` rpm=0 回 A8 RANGE。
@@ -112,7 +124,7 @@
 - 需求：有刷电机 M3（axis1/pitch/tilt）作为升降，理论角度 0~90°，现放宽软件安全包络为 −45°…+90°。
 - `main/stand/stand_motion.c`：axis1 `min_cdeg` −1200→−4500、`max_cdeg` 600→9000（−45°…+90°），注释同步；A0 关键帧、0xB0 直接角度校验与 0xA6 伺服限幅共用该包络；M3 后端位置/速度限幅（±16 RPM、8 A/堵转保护）未改。
 - `tools/ble_debug.html`（1.6.1）与 `tools/ble_debug_ios.html`（1.2.1）：`ENVELOPE.axis1` 改为 −4500…9000，三轴绝对定位俯仰输入 min/max 改为 −45…90，包络提示文案同步，自检越界样例 601→9001。
-- 文档同步：`AGENTS.md`、`docs/PTZ_STAND_BLE_2AXIS.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`（T6 与故障排查表）。
+- 文档同步：`AGENTS.md`、`docs/PTZ_STAND_BLE_3AXIS.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`（T6 与故障排查表）。
 - 验证：两页内联脚本 `node --check` 通过，协议自检桌面 41/41、iPhone 40/40（allPassed）；`tools/stand_frame_test.c` 运行 `all checks passed`；ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8ed00 = 584,960 B（与上一版一致）；`idf.py -p COM3 flash` 写入 584,960 B，`Hash of data verified`。未做实机新范围运动验证。
 - 遗留风险：−45°…+90° 尚未实机标定机械余量，首次测试建议从小角度逐步增大并留意堵转/过流保护；0xB1 持续速度仍不受角度包络限制。
 
@@ -147,7 +159,7 @@
   - 第二轮按用户要求减小阶跃瞬态过冲：前馈标定系数改为 0.85，未启用占空比变化率限制；瞬态过冲由约 1~3 RPM 降至 ≤1.6 RPM。第三轮按用户要求“进一步加快响应”：在 100 Hz 遥测下对比多组增益（1.0/30、1.2/50、1.5/35、1.5/50、1.2/60 等）后，默认增益调整为 `Kp=1.2`、`Ki=50.0`、前馈系数调整为 0.82；上升时间 t50 约 0.045~0.070 s、t90 约 0.063~0.091 s，瞬态过冲 0.70~1.56 RPM（仍 ≤1.6 RPM），全部阶跃 ≤0.17 s 完全保持在 ±10% 带内。
 - `main/debug/serial_console.c`：新增 `M3 PID VEL <kp> <ki>`（成功 `OK M3 PID VEL p=... i=...`，非法返回 ERR 且不改增益）；`OK M3 PARAMS` 追加 `vp/vi`；HELP 更新；`OK STATS` 追加 `brushed_hwm`（复用既有栈高水位接口）；M3 遥测局部变量零初始化，修复启动时电机尚未初始化导致首行 `OK M3 PARAMS` 打印未初始化垃圾值。
 - `tools/foc_debug.html`：M3 控制卡新增速度环 P/I 输入与「下发速度环 PI」按钮，连接后从 `M3 GET` 的 `vp/vi` 回填；输入按 0~100 / 0~1000 校验，发送 `M3 PID VEL <p> <i>`，断连/待确认禁用；`PAGE_VERSION` 升至 1.3.0，M3 模式文案改为“速度闭环 PI（RPM）”。
-- 文档同步：`doc/FOC_DEBUG_GUIDE.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_2AXIS.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`。
+- 文档同步：`doc/FOC_DEBUG_GUIDE.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_3AXIS.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`。
 - 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8e1a0 = 582,048 B（此前 580,192 B，+1,856 B）；`idf.py -p COM3 flash` 写入 582,048 B，`Hash of data verified`。复位启动日志确认 `[brushed_enc] encoder ready, enc_a=IO1 enc_b=IO2, 4488 counts/rev`、`[brushed_motor] brushed motor ready, pwm=8000Hz encoder=1(4488 counts/rev) ovc=8.0A/500ms stall=30%/1000ms`、`velocity closed-loop enabled, window=50ms kp=1.20 ki=50.00`；启动后 `M3 GET` 显示 `state=0 mode=0 dir=0 duty=0.00 pos=0.0000 vel=0.0000 enc_ok=1 enc_inv=1 stop=ok vp=1.2000 vi=50.0000`。
 - 参数命令验证：`M3 PID VEL 2 40` → `OK M3 PID VEL p=2.0000 i=40.0000`，`M3 GET` 回读 `vp=2.0000 vi=40.0000`；`M3 PID VEL 101 0`、`0 1001`、`-1 0` 返回 `ERR velocity pi rejected, code=258`，`abc 1` 返回 `ERR invalid velocity pi value`，`M3 PID ANG 1 2` 返回使用错误；随后恢复默认 `1.2 50` 并回读确认 `vp=1.2000 vi=50.0000`。
 - 实机速度测试（COM3，`TELEM 100`，默认 Kp=1.2/Ki=50.0，前馈×0.82，持续 `M3 HEARTBEAT`，安全监测 |pos|≤0.60 rad；最终固件日志 `m3_accept_final5.log`）：
@@ -169,7 +181,7 @@
 ## 2026-12-26 有刷电机 M3 对外运动速度统一使用 RPM（COM3 编译烧录并实测）
 
 - 需求：有刷电机 M3 的运动速度统一用 RPM 表示，与 M1/M2 保持一致。
-- 改动：`main/debug/serial_console.c` 新增 `prv_brushed_velocity_rpm()`，将 `M3 GET`/`M3 PARAMS`、`M3 ENC` 与 `TELE id=3` 的 `vel` 由内部 rad/s 换算为 RPM（`velocity_rad_s * FOC_RAD_S_TO_RPM`）；有刷控制/遥测内部仍保持 rad/s，位置与角度保持 rad，`M3 MODE VELOCITY`/`TARGET` 目标本就为 RPM。`tools/foc_debug.html` 的 M3 速度磁贴单位由 `rad/s` 改为 `RPM`，`PAGE_VERSION` 升至 1.2.0；同步 `doc/FOC_DEBUG_GUIDE.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_2AXIS.md`。
+- 改动：`main/debug/serial_console.c` 新增 `prv_brushed_velocity_rpm()`，将 `M3 GET`/`M3 PARAMS`、`M3 ENC` 与 `TELE id=3` 的 `vel` 由内部 rad/s 换算为 RPM（`velocity_rad_s * FOC_RAD_S_TO_RPM`）；有刷控制/遥测内部仍保持 rad/s，位置与角度保持 rad，`M3 MODE VELOCITY`/`TARGET` 目标本就为 RPM。`tools/foc_debug.html` 的 M3 速度磁贴单位由 `rad/s` 改为 `RPM`，`PAGE_VERSION` 升至 1.2.0；同步 `doc/FOC_DEBUG_GUIDE.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_3AXIS.md`。
 - 验证：ESP-IDF v6.0.3 编译成功（`build/od_ptz.bin` 0x8da60 = 580,192 B），COM3 烧录哈希校验通过；复位后三轴 `idle/ready`、M3 静止 `vel=0.0000`；`M3 FWD 25` 约 0.3 s 点动期间 `TELE id=3` 的 `vel` 为 4.2~4.6 RPM（25% 占空比对应 25/97×16≈4.12 RPM，与实测位置 0.1428 rad 约 0.45 rad/s 换算一致），停止后位置模式回零并 `M3 ZERO`，随后再次复位使设备处于干净 `idle / en=0`。`foc_debug.html` 内联脚本 `node --check` 通过。
 
 ## 2026-12-25 BLE 三轴按实测角度验收（已实现，COM3 实机验收通过；修复 FOC 速度 LPF）
@@ -178,7 +190,7 @@
 - `stand_frame` 增加完整帧结构检查、分批解码游标和 `0xA8`。`stand_motion` 先按组校验与预留回执，A1 全部提交后启动。最长计划时间加 3000 ms 仍未达标则整组失败。中止、超时、反馈错误、替换等带原 seq 和掩码报告。`0x85` 新增等待稳定及无效状态。A6 只处理跟踪偏移，只有 0x81 刷新会话保活。
 - `brushed_encoder_read_count()` 区分零和读失败。`prv_position_needs_drive()` 仅对 BLE 末段使用 ±0.20° 容差及近端一拍点动、三拍滑行。保留普通目标的 0.005 rad 死区。M3 在使能、切换模式和重连时沿用本次上电计数，本次按用户确认的基准实施，未修改 AGENTS.md。运行中不要混用 USB 运动控制或改变编码器基准。
 - `stand_ble` 断连或退订清残帧与旧回执，RX 溢出终止在途请求、上报 A8 并撤销使能。短事件数组从 8×260 B 改为 32×15 B，轴段关键帧从 6×24×8 B 改为 6×9×8 B，解码帧从 8×257 B 改为 1×257 B。三项缓冲合计减少 4119 B，尚未扣除新增状态、锁和对齐开销。无新增任务、堆申请或任务栈扩容，沿用内部 RAM 的 stand 3072 B、M3 4096 B 和 RX 环 256 B。stand → 分发 → A0 校验或替换 → 轴快照路径，局部轴块 74 B、事件 15 B，去掉原 259 B 局部整帧。实际最深栈及静态占用需看构建和设备统计。
-- 桌面网页 1.4.0、iPhone 网页 1.1.0 已支持三轴同帧、误差、受理/到位/失败、停止和断连清理。同步 `docs/PTZ_STAND_BLE_2AXIS.md` §4.5、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md` T13 和硬件说明。原 nRF T10 的大角度测试已换为 +1°。
+- 桌面网页 1.4.0、iPhone 网页 1.1.0 已支持三轴同帧、误差、受理/到位/失败、停止和断连清理。同步 `docs/PTZ_STAND_BLE_3AXIS.md` §4.5、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md` T13 和硬件说明。原 nRF T10 的大角度测试已换为 +1°。
 - 离线验证：两页内联脚本语法及协议自检各 35/35，模拟 BLE 覆盖 62 B 分片、错序号/重复 A7、收齐三轴、A8、超限、旧反馈、停止和断连。两份文档 86 处正常完整帧 CRC 通过，T11 故意损坏帧除外。独立时间交集模型 118800 组含回绕通过。使用 pycparser 在移除预处理指令并补类型占位后检查改动的 C/H 语法，未做编译或链接。
 - 实机验证（2026-12-25，ESP-IDF v6.0.3 编译、COM3 烧录哈希校验通过，BLE 客户端 `OD-PTZ`）：首次测试 M1 yaw 在回到 0 cdeg 后间歇出现约 35 Hz 位置抖动/振荡，yaw 单轴 5 轮测试 3/20 次 A8 超时（reason=8, cause=1），pitch/roll 与三轴联动通过。根因为 `main/foc/foc_motor.c` 的 `prv_update_measurement()` 速度 LPF 权重写成 `tc/(tc+dt)`（tc=0.01 s 实际仅约 1.1 ms，应为 `dt/(tc+dt)`）；运行时 `M1 LPF 0.0001` 等效验证 yaw 20/20 通过后，将代码修正为 `dt/(tc+dt)` 并重新编译烧录。修复后完整测试 81 个动作（起始回零、三轴各 5 轮 ±10°/±5°/±10° 往返与回零、三轴联动 5 轮往返与回零）81/81 成功、0 次 A8；到位及 1.5 s 驻留最大绝对误差均 ≤20 cdeg（yaw 最大 20、pitch 19、roll 11；1 s 最大 yaw 11、pitch 19、roll 9；最终最大 yaw 11、pitch 19、roll 7）。5 s 驻留复测（联动 1 轮 + 回零）最大误差 ≤20 cdeg，最终 yaw 7、pitch 13、roll 2 cdeg。M3 存在持续约 -8 至 -19 cdeg 的稳态残差但均在 ±0.20° 内。测试结束已串口停止三轴：`M1/M2/M3 idle en=0`，`STATS foc_hwm=2528 console_hwm=2220 heap=8613951 heap_min=8577556`。带载/不同速度及长时老化仍未验证。
 
@@ -226,7 +238,7 @@
 - `main/debug/serial_console.c`：新增 `M3 ZERO`（空闲态显式清零编码器零参考），HELP 与文件头注释同步。
 - `main/ptz/ptz_motion.c`：tilt 轴时长估算与注释改用有载 16 RPM 基准。
 - `main/stand/stand_motion.c/.h`：仅同步有刷轴为编码器位置闭环的描述注释。
-- `docs/PTZ_STAND_BLE_2AXIS.md`：同步 16/21 RPM 基准、位置环参数、编码器默认极性/零位语义、`M3 ZERO` 与标定步骤。
+- `docs/PTZ_STAND_BLE_3AXIS.md`：同步 16/21 RPM 基准、位置环参数、编码器默认极性/零位语义、`M3 ZERO` 与标定步骤。
 - 资源影响：无新增任务、队列或动态内存分配，RAM 基本不变。
 - 验证情况：ESP-IDF v6.0.3 编译成功（`build/od_ptz.bin` 0x8c870 = 575,600 字节，应用分区剩余 85%），`idf.py -p COM3 flash` 写入并哈希校验通过。COM3 实机验证：
   - 启动日志：`brushed motor ready, pwm=8000Hz encoder=1(4488 counts/rev)`、`speed baseline=16.0RPM at 97% duty (no_load=21.0RPM), pos_kp=8.0/s min_duty=25%`、axis1 零位 0.0000 rad；`M3 CAL` 日志校准 `curr offset=0.170~0.181V`，`M3 GET` 显示 `enc_ok=1 enc_inv=1`。
@@ -284,7 +296,7 @@
 
 - 根因：`main/stand/stand_motion.c` 使能轴闭环后只下发位置目标，未刷新 `foc_motor` 心跳；FOC 层 1.5 s 心跳超时保护会在 BLE 运动约 1.5 s 后将电机停回 `idle`，而 `stand_motion` 仍保留 `output_enabled=true`，导致后续 `0xA6`/`0xA0` 运动命令不再重新使能，表现为上电对齐、使能并下发运动指令后电机运行异常。
 - 修复：`stand_motion_tick()` 在轴 `output_enabled` 且 FOC 处于 `RUNNING` 时每 5 ms 调用 `foc_motor_heartbeat(motor_id)` 续期（断连/会话超时保持姿态期间同样保持）；FOC 回 `IDLE` 且超过 50 ms 使能过渡宽限时清除 `output_enabled`，使后续运动命令可重新使能。`stand_axis_t` 新增 `enable_request_us` 记录使能请求时刻。
-- 文档：`docs/PTZ_STAND_BLE_2AXIS.md` 补充 FOC 心跳续期与外部停机后重新使能说明。
+- 文档：`docs/PTZ_STAND_BLE_3AXIS.md` 补充 FOC 心跳续期与外部停机后重新使能说明。
 - 验证情况：主机侧 `tools/stand_frame_test.c` 全部通过；新增主机仿真（stub `foc_motor` 模拟 1.5 s 心跳超时）验证修复前 4 s 内停机、修复后 T8/T10/A6 持续运行且无心跳超时；实机 COM11 通过临时串口注入帧验证 T2/T3/T8/T10/A6（0x86 ready=1、轨迹 1 s/2 s 执行完成、外部 `M1 STOP` 后重新使能、A6 伺服越过 1.5 s 并在会话超时后保持姿态）；临时注入代码已移除，最终固件重新编译烧录 COM11 并完成上电对齐与串口使能/运动回归。
 
 ## 2026-12-24 新增 BLE 网页调试台（Comet change: ble-debug-web-tool）
@@ -296,7 +308,7 @@
 
 ## 2026-12-24 两轴支架 BLE 线协议与运控实现（Comet change: two-axis-stand-firmware）
 
-- 新增 `docs/PTZ_STAND_BLE_2AXIS.md`：从参考包整理两电机硬件（M1=pan/axis0 符号取反、M2=tilt/axis1、无 roll 忽略并上报 0）的 BLE NUS 线协议与运控实现规范，覆盖 GATT UUID、帧格式与 CRC-8/MAXIM、`0x86/0x9A/0x81/0xA6/0xA0/0xA1/0xA7/0x85` 全部命令、伺服与轨迹参数、断连/超时保持策略及非目标。
+- 新增 `docs/PTZ_STAND_BLE_3AXIS.md`：从参考包整理两电机硬件（M1=pan/axis0 符号取反、M2=tilt/axis1、无 roll 忽略并上报 0）的 BLE NUS 线协议与运控实现规范，覆盖 GATT UUID、帧格式与 CRC-8/MAXIM、`0x86/0x9A/0x81/0xA6/0xA0/0xA1/0xA7/0x85` 全部命令、伺服与轨迹参数、断连/超时保持策略及非目标。
 - 新增 `main/stand/stand_frame.h/.c`：零依赖纯协议编解码（组包/增量解帧/各命令解析与组包，接口按 ≤3 入参规范使用结构体）。
 - 新增 `main/stand/stand_motion.h/.c`：轴映射（axis0=-pan、axis1=+tilt、axis2 忽略）、A6 100 Hz 位置积分外环（死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3800 cdps；速度指令 `v = axis_sign × 2.5 × off`，即 offX>0 驱动 axis0 负向、offY>0 增大 axis1 正向/抬头）、A0 Hermite 关键帧轨迹（切线饱和 ±6000 cdps、续传排队、0xA1/0xA7）、1 s 会话看门狗（清会话与陈目标并保持姿态）、断连保持位置闭环并钉住当前实测目标、0x85 反馈组装（roll=0、mcuClock 341 ticks/ms）。
 - 新增 `docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`：iPhone 13 Pro + nRF Connect 连接与测试指南（扫描/连接/订阅 Notify/HEX 写入/日志导出、T1–T12 测试用例与全部测试帧及预期应答、记录表、本轮构建烧录记录、排查表）。

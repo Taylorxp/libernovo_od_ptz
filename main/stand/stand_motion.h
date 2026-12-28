@@ -11,7 +11,7 @@
  * M2(FOC roll)，直接映射。
  * 本层不创建任务：handle_frame 由 stand 任务解帧后调用，tick 与反馈组装由
  * stand_ble 的周期任务调用，内部用互斥锁保护共享状态。
- * 行为与参数见 docs/PTZ_STAND_BLE_2AXIS.md。
+ * 行为与参数见 docs/PTZ_STAND_BLE_3AXIS.md。
  */
 
 #include <stdbool.h>

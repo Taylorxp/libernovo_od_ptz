@@ -8,7 +8,7 @@
  *
  * 多圈协议 v2：角度统一为 int32 cdeg（0.01°），时长统一为 uint32 ms，
  * 不再兼容旧版 int16 cdeg / uint16 ms 线格式。本层不依赖 ESP-IDF 头文件，
- * 可在 PC 主机侧编译测试；字节布局与语义见 docs/PTZ_STAND_BLE_2AXIS.md。
+ * 可在 PC 主机侧编译测试；字节布局与语义见 docs/PTZ_STAND_BLE_3AXIS.md。
  */
 
 #include <stdbool.h>
