@@ -305,7 +305,7 @@
   </section>
 
   <section class="panel" id="panel-feedback">
-    <h2>0x85 实时反馈 <span class="tag">21 B · ~66 Hz</span></h2>
+    <h2>0x85 实时反馈 <span class="tag">35 B · ~66 Hz</span></h2>
     <table class="feed-table">
       <thead>
         <tr>
@@ -403,7 +403,7 @@
       <label>偏航 ° <input type="number" id="goal0" min="-90" max="90" step="0.01" placeholder="−90 … 90"></label>
       <label>俯仰 ° <input type="number" id="goal1" min="-45" max="90" step="0.01" placeholder="−45 … 90"></label>
       <label>横滚 ° <input type="number" id="goal2" min="-100" max="90" step="0.01" placeholder="−100 … 90"></label>
-      <label>计划时长 ms <input type="number" id="goalMs" min="1" max="65535" step="1" value="1000"></label>
+      <label>计划时长 ms <input type="number" id="goalMs" min="1" max="4294967295" step="1" value="1000"></label>
       <button type="button" id="btnPosition" class="primary" disabled>三轴一起定位</button>
     </div>
     <div class="hint">三轴同时进入 ±0.20° 并稳定 200 ms 后才算到位。M3 到位后滑行。请配套使用支持 0xA8 的固件。</div>
@@ -433,7 +433,7 @@
   </section>
 
   <section class="panel" id="panel-offset">
-    <h2>0xA6 跟踪偏移流 <span class="tag">7 B payload</span></h2>
+    <h2>0xA6 跟踪偏移流 <span class="tag">11 B payload</span></h2>
     <div class="row">
       <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
       <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
@@ -442,8 +442,8 @@
     </div>
     <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
     <div class="row">
-      <label>offsetX（cdeg）<input id="offsetX" type="number" min="-32768" max="32767" value="800"></label>
-      <label>offsetY（cdeg）<input id="offsetY" type="number" min="-32768" max="32767" value="0"></label>
+      <label>offsetX（cdeg）<input id="offsetX" type="number" min="-2147483648" max="2147483647" value="800"></label>
+      <label>offsetY（cdeg）<input id="offsetY" type="number" min="-2147483648" max="2147483647" value="0"></label>
       <label>observation <input id="offsetObs" type="number" min="0" max="255" value="0" readonly></label>
       <label><input id="chkObsAuto" type="checkbox" checked> 自动递增</label>
     </div>
@@ -463,7 +463,7 @@
     </div>
     <div class="status-line">周期发送：<strong id="offsetStreamState">未运行</strong></div>
     <div id="offsetError" class="error-text"></div>
-    <div class="hint">axis0 包络 ±9,000 cdeg（±90°），axis1 包络 −4,500…+9,000 cdeg（−45°…+90°），axis2 包络 −10,000…+9,000 cdeg；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
+    <div class="hint">多圈协议 v2 已移除软件安全包络，偏移为 i32 cdeg（支持多圈）；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
   </section>
 
   <section class="panel" id="panel-direct">
@@ -483,17 +483,22 @@
         <option value="rel">相对增量</option>
       </select></label>
       <label>角度 ° <input id="directAngleDeg" type="number" step="0.01" value="0"></label>
-      <label>时长 ms <input id="directAngleMs" type="number" min="1" max="65535" step="1" value="1000"></label>
+      <label>时长 ms <input id="directAngleMs" type="number" min="1" max="4294967295" step="1" value="1000"></label>
       <button id="btnDirectAngle" type="button" class="primary" disabled>发送直接角度（0xB0）</button>
     </div>
     <h3>0xB1 直接速度</h3>
     <div class="row">
       <label>RPM <input id="directSpeedRpm" type="number" step="1" value="5"></label>
-      <label>时长 ms（0=持续） <input id="directSpeedMs" type="number" min="0" max="65535" step="1" value="1000"></label>
+      <label>时长 ms（0=持续） <input id="directSpeedMs" type="number" min="0" max="4294967295" step="1" value="1000"></label>
       <button id="btnDirectSpeed" type="button" class="primary" disabled>发送直接速度（0xB1）</button>
       <button id="btnDirectStop" type="button" class="danger" disabled>停止全部（0xA0 停止帧）</button>
     </div>
-    <div class="hint">0xB0 绝对目标基于本次上电零点、遵守各轴包络（axis0 ±90°，axis1 −45°…+90°，axis2 −100°…+90°）；相对为目标=受理时实测角+增量。0xB1 目标 RPM：axis1（M3）±16，axis0/2 受 FOC 速度限幅；时长 0 为持续运行，需用停止帧/0x81 关闭/断连停止。A1 受理、A7 完成、A8 拒绝/失败会显示在日志与下方 0xA1/0xA7/0xA8 回执区。</div>
+    <h3>0xB2 设置速度限幅</h3>
+    <div class="row">
+      <label>限幅 RPM <input id="directLimitRpm" type="number" min="1" max="3000" step="1" value="16"></label>
+      <button id="btnDirectLimit" type="button" class="primary" disabled>设置速度限幅（0xB2）</button>
+    </div>
+    <div class="hint">多圈协议 v2：角度 i32 cdeg（支持多圈，无软件包络），时长 u32 ms。0xB1 目标 RPM：axis1（M3）默认限幅 ±16、上限 ±21（可用 0xB2 调整）；axis0/2 默认 ±382、上限 3000（可用 0xB2 调整）。定时时长 0 为持续运行。A1 受理、A7 完成、A8 拒绝/失败显示在日志与回执区；0xB2 成功回 0xB3 回执。</div>
     <div class="status-line" role="status" id="directResult">等待直接轴控指令</div>
     <div id="directError" class="error-text"></div>
   </section>
@@ -597,7 +602,9 @@
     ENABLE: 0x9A,
     AC_ECHO: 0x9B,
     DIRECT_ANGLE: 0xB0,
-    DIRECT_SPEED: 0xB1
+    DIRECT_SPEED: 0xB1,
+    SPEED_LIMIT: 0xB2,
+    SPEED_LIMIT_ACK: 0xB3
   });
   var UUID = Object.freeze({
     SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
@@ -615,11 +622,14 @@
   var MAX_PAYLOAD_BYTES = 255;
   var MAX_FRAME_BYTES = 259;
   var MAX_KEYFRAMES_PER_BLOCK = 9;
-  /* 软件安全包络（cdeg）：axis0=M1 水平 ±90°，axis1=M3 俯仰 −45°…+90°，axis2=M2 横滚 −100°…+90°。 */
+  /* 多圈协议 v2：移除软件安全包络，仅保留 i32 cdeg 可表示范围（约 ±2147 万°）。 */
+  var PROTOCOL_CDEG_MIN = -2147483648;
+  var PROTOCOL_CDEG_MAX = 2147483647;
+  var MAX_DURATION_MS = 4294967295;
   var ENVELOPE = Object.freeze({
-    axis0: Object.freeze({ min: -9000, max: 9000 }),
-    axis1: Object.freeze({ min: -4500, max: 9000 }),
-    axis2: Object.freeze({ min: -10000, max: 9000 })
+    axis0: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX }),
+    axis1: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX }),
+    axis2: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX })
   });
   /* 0x85 为实时观察值，只有匹配请求的完整 A7 才表示定位成功。 */
   var READINESS = Object.freeze({ holdToleranceCdeg: 20, settleMs: 200, maxFrameGapMs: 100 });
@@ -641,6 +651,18 @@
   }
   function u32At(bytes, offset) {
     return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+  }
+  function i32At(bytes, offset) { return u32At(bytes, offset) | 0; }
+  function le32u(value) {
+    var v = value >>> 0;
+    return [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  }
+  function le32s(value) { return le32u(value); }
+  function isI32(value) {
+    return Number.isInteger(value) && value >= PROTOCOL_CDEG_MIN && value <= PROTOCOL_CDEG_MAX;
+  }
+  function isValidDuration(value, allowZero) {
+    return Number.isInteger(value) && value >= (allowZero ? 0 : 1) && value <= MAX_DURATION_MS;
   }
   function hexByte(value) {
     return '0x' + (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
@@ -698,10 +720,11 @@
     return buildFrame(CMD.SESSION, [0x01, 0x00, isSwitch ? 0x01 : 0x00, 0x00, 0x41, 0x43]
       .concat(le16s(fieldA), le16s(fieldB)));
   }
-  /** 0xA6 7 B 跟踪偏移流：[flags:u16][offsetX:i16][offsetY:i16][observation:u8]。 */
+  /** 0xA6 11 B 跟踪偏移流：[flags:u16][offsetX:i32 cdeg][offsetY:i32 cdeg][observation:u8]。 */
   function trackOffsetFrame(flags, offsetX, offsetY, observation) {
+    if (!isI32(offsetX) || !isI32(offsetY)) throw new Error('A6 偏移超出 i32 cdeg 范围');
     return buildFrame(CMD.TRACK_OFFSET, le16u(flags)
-      .concat(le16s(offsetX), le16s(offsetY), [observation & 0xff]));
+      .concat(le32s(offsetX), le32s(offsetY), [observation & 0xff]));
   }
   /** 按轴 ID 集合生成完成位掩码（bit i ↔ 轴 i）。 */
   function completionAxisMask(axes) {
@@ -718,7 +741,9 @@
     var payload = [0x01, seq, mask, options.continuation ? 0x01 : 0x00, options.axis & 0xff, options.keyframes.length & 0xff];
     for (var i = 0; i < options.keyframes.length; i++) {
       var kf = options.keyframes[i];
-      payload = payload.concat(le16u(kf.dtMs), le16s(kf.posCdeg), le16s(kf.tanIn), le16s(kf.tanOut));
+      if (!isValidDuration(kf.dtMs, true)) throw new Error('关键帧 dtMs 超出 u32 范围');
+      if (!isI32(kf.posCdeg) || !isI32(kf.tanIn) || !isI32(kf.tanOut)) throw new Error('关键帧角度/切线超出 i32 范围');
+      payload = payload.concat(le32u(kf.dtMs), le32s(kf.posCdeg), le32s(kf.tanIn), le32s(kf.tanOut));
     }
     return buildFrame(CMD.TRAJECTORY, payload);
   }
@@ -726,13 +751,12 @@
   function positionFrame(seq, start, options) {
     var payload = [1, seq & 255, 7, 0];
     var ms = options.durationMs;
-    if (!Number.isInteger(ms) || ms < 1 || ms > 65535) throw new Error('运动时长应为 1…65535 ms');
+    if (!isValidDuration(ms, false)) throw new Error('运动时长应为 1…4294967295 ms');
     for (var axis = 0; axis < 3; axis++) {
-      var env = ENVELOPE['axis' + axis];
       payload.push(axis, 2);
       [start[axis], options.target[axis]].forEach(function (pos, index) {
-        if (!Number.isInteger(pos) || pos < env.min || pos > env.max) throw new Error('axis' + axis + ' 角度越界');
-        payload = payload.concat(le16u(index ? ms : 0), le16s(pos), [0, 0, 0, 0]);
+        if (!isI32(pos)) throw new Error('axis' + axis + ' 角度超出 i32 cdeg 范围');
+        payload = payload.concat(le32u(index ? ms : 0), le32s(pos), le32s(0), le32s(0));
       });
     }
     return buildFrame(CMD.TRAJECTORY, payload);
@@ -747,8 +771,9 @@
       throw new Error('每段需 2 至 9 个关键帧');
     }
     points.forEach(function (p, i) {
+      if (!isValidDuration(p.dtMs, true)) throw new Error('关键帧 dtMs 超出 u32 范围');
       if (i === 0 ? p.dtMs !== 0 : p.dtMs <= points[i - 1].dtMs) throw new Error('时间应从 0 开始严格递增');
-      if (p.posCdeg < env.min || p.posCdeg > env.max) throw new Error('关键帧 ' + (i + 1) + ' 位置超出安全范围');
+      if (!isI32(p.posCdeg)) throw new Error('关键帧 ' + (i + 1) + ' 位置超出 i32 cdeg 范围');
     });
     var frames = [];
     for (var start = 0; start < points.length - 1; start += max - 1) {
@@ -769,35 +794,42 @@
   function trajectoryStopFrame(seq) {
     return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
   }
-  /** 0xB0 直接角度帧（7 B payload）：[seq][axisId][flags][value:i16 cdeg][durationMs:u16]。 */
+  /** 0xB0 直接角度帧（11 B payload）：[seq][axisId][flags][value:i32 cdeg][durationMs:u32]。 */
   function directAngleFrame(seq, axisId, relative, valueCdeg, durationMs) {
     if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
-    if (!Number.isInteger(valueCdeg) || valueCdeg < -32768 || valueCdeg > 32767) throw new Error('角度值超出 i16 cdeg 范围');
-    if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 65535) throw new Error('直接角度时长应为 1..65535 ms');
-    if (!relative) {
-      var env = ENVELOPE['axis' + axisId];
-      if (valueCdeg < env.min || valueCdeg > env.max) throw new Error('axis' + axisId + ' 绝对目标超出包络');
-    }
+    if (!isI32(valueCdeg)) throw new Error('角度值超出 i32 cdeg 范围');
+    if (!isValidDuration(durationMs, false)) throw new Error('直接角度时长应为 1..4294967295 ms');
     return buildFrame(CMD.DIRECT_ANGLE, [seq & 0xff, axisId, relative ? 0x01 : 0x00]
-      .concat(le16s(valueCdeg), le16u(durationMs)));
+      .concat(le32s(valueCdeg), le32u(durationMs)));
   }
-  /** 0xB1 直接速度帧（6 B payload）：[seq][axisId][rpm:i16][durationMs:u16]。 */
+  /** 0xB1 直接速度帧（8 B payload）：[seq][axisId][rpm:i16][durationMs:u32]。 */
   function directSpeedFrame(seq, axisId, rpm, durationMs) {
     if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
     if (!Number.isInteger(rpm) || rpm === 0 || rpm < -32768 || rpm > 32767) throw new Error('RPM 需为非 0 的 i16 整数');
-    if (!Number.isInteger(durationMs) || durationMs < 0 || durationMs > 65535) throw new Error('时长应为 0..65535 ms（0=持续）');
-    return buildFrame(CMD.DIRECT_SPEED, [seq & 0xff, axisId].concat(le16s(rpm), le16u(durationMs)));
+    if (!isValidDuration(durationMs, true)) throw new Error('时长应为 0..4294967295 ms（0=持续）');
+    return buildFrame(CMD.DIRECT_SPEED, [seq & 0xff, axisId].concat(le16s(rpm), le32u(durationMs)));
+  }
+  /** 0xB2 速度限幅配置帧（4 B payload）：[seq][axisId][limitRpm:u16]。 */
+  function speedLimitFrame(seq, axisId, limitRpm) {
+    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
+    if (!Number.isInteger(limitRpm) || limitRpm < 1 || limitRpm > 65535) throw new Error('速度限幅需为 1..65535 RPM 的整数');
+    return buildFrame(CMD.SPEED_LIMIT, [seq & 0xff, axisId].concat(le16u(limitRpm)));
+  }
+  /** 解析 0xB2/0xB3 payload：[seq][axisId][limitRpm:u16]。 */
+  function parseSpeedLimitPayload(payload) {
+    if (!payload || payload.length !== 4 || payload[1] > 2) return null;
+    return { seq: payload[0], axisId: payload[1], limitRpm: u16At(payload, 2) };
   }
   /** 解析 0xB0 payload；长度/轴/flags 非法返回 null。 */
   function parseDirectAnglePayload(payload) {
-    if (!payload || payload.length !== 7 || payload[1] > 2 || (payload[2] & 0xfe) !== 0) return null;
+    if (!payload || payload.length !== 11 || payload[1] > 2 || (payload[2] & 0xfe) !== 0) return null;
     return { seq: payload[0], axisId: payload[1], relative: (payload[2] & 0x01) !== 0,
-      valueCdeg: i16At(payload, 3), durationMs: u16At(payload, 5) };
+      valueCdeg: i32At(payload, 3), durationMs: u32At(payload, 7) };
   }
   /** 解析 0xB1 payload；长度/轴非法返回 null。 */
   function parseDirectSpeedPayload(payload) {
-    if (!payload || payload.length !== 6 || payload[1] > 2) return null;
-    return { seq: payload[0], axisId: payload[1], rpm: i16At(payload, 2), durationMs: u16At(payload, 4) };
+    if (!payload || payload.length !== 8 || payload[1] > 2) return null;
+    return { seq: payload[0], axisId: payload[1], rpm: i16At(payload, 2), durationMs: u32At(payload, 4) };
   }
 
   /**
@@ -874,15 +906,15 @@
       trailer: payload[10]
     };
   }
-  /** 解析 0x85 21 B 反馈 payload（三轴实测/目标、queueRemainingMs、statusFlags、mcuClock、reserved）。 */
+  /** 解析 0x85 35 B 多圈反馈 payload（三轴 i32 实测/目标、u32 queueRemainingMs、statusFlags、mcuClock、reserved）。 */
   function parseFeedback(payload) {
-    if (!payload || payload.length !== 21) return null;
-    var measured = [i16At(payload, 0), i16At(payload, 2), i16At(payload, 4)];
-    var target = [i16At(payload, 6), i16At(payload, 8), i16At(payload, 10)];
-    var queueRemainingMs = u16At(payload, 12);
-    var statusFlags = [payload[14], payload[15]];
-    var mcuClock = u32At(payload, 16);
-    var reserved = payload[20];
+    if (!payload || payload.length !== 35) return null;
+    var measured = [i32At(payload, 0), i32At(payload, 4), i32At(payload, 8)];
+    var target = [i32At(payload, 12), i32At(payload, 16), i32At(payload, 20)];
+    var queueRemainingMs = u32At(payload, 24);
+    var statusFlags = [payload[28], payload[29]];
+    var mcuClock = u32At(payload, 30);
+    var reserved = payload[34];
     var idleFlags = statusFlags[0] === 17 || statusFlags[0] === 33;
     return {
       measured: measured,
@@ -897,10 +929,10 @@
       idle: queueRemainingMs === 0 && idleFlags
     };
   }
-  /** 解析 0xA1 确认 payload：[seq] 00 00 [durMs:u16] 00 00。 */
+  /** 解析 0xA1 确认 payload：[seq] 00 00 [durMs:u32] 00 00。 */
   function parseTrajAck(payload) {
-    if (!payload || payload.length !== 7) return null;
-    return { seq: payload[0], durMs: u16At(payload, 3) };
+    if (!payload || payload.length !== 9) return null;
+    return { seq: payload[0], durMs: u32At(payload, 3) };
   }
   /** 解析 0xA7 完成 payload：[seq] 00 00 [axisOrMask] 00。 */
   function parseTrajDone(payload) {
@@ -932,19 +964,19 @@
       var axis = payload[offset];
       var count = payload[offset + 1];
       offset += 2;
-      if (offset + count * 8 > payload.length) {
+      if (offset + count * 16 > payload.length) {
         result.truncated = true;
         break;
       }
       var keyframes = [];
       for (var i = 0; i < count; i++) {
         keyframes.push({
-          dtMs: u16At(payload, offset),
-          posCdeg: i16At(payload, offset + 2),
-          tanIn: i16At(payload, offset + 4),
-          tanOut: i16At(payload, offset + 6)
+          dtMs: u32At(payload, offset),
+          posCdeg: i32At(payload, offset + 4),
+          tanIn: i32At(payload, offset + 8),
+          tanOut: i32At(payload, offset + 12)
         });
-        offset += 8;
+        offset += 16;
       }
       result.blocks.push({ axis: axis, keyframes: keyframes });
     }
@@ -989,9 +1021,9 @@
           : ('0x9B 长度异常（' + p.length + ' B）');
       }
       case CMD.TRACK_OFFSET: {
-        if (p.length !== 7) return '0xA6 偏移长度异常（' + p.length + ' B）';
-        return '0xA6 跟踪偏移 flags=' + hexWord(u16At(p, 0)) + ' offsetX=' + i16At(p, 2)
-          + ' offsetY=' + i16At(p, 4) + ' obs=' + p[6];
+        if (p.length !== 11) return '0xA6 偏移长度异常（' + p.length + ' B）';
+        return '0xA6 跟踪偏移 flags=' + hexWord(u16At(p, 0)) + ' offsetX=' + i32At(p, 2)
+          + ' offsetY=' + i32At(p, 6) + ' obs=' + p[10];
       }
       case CMD.TRAJECTORY: {
         var parsed = parseTrajectoryPayload(p);
@@ -1042,6 +1074,18 @@
           ? ('0xB1 直接速度 seq=' + hexByte(ds.seq) + ' axis' + ds.axisId + ' rpm=' + ds.rpm
             + ' durMs=' + ds.durationMs + (ds.durationMs === 0 ? '（持续）' : '（定时）'))
           : ('0xB1 直接速度长度/字段异常（' + p.length + ' B）');
+      }
+      case CMD.SPEED_LIMIT: {
+        var sl = parseSpeedLimitPayload(p);
+        return sl
+          ? ('0xB2 设置速度限幅 seq=' + hexByte(sl.seq) + ' axis' + sl.axisId + ' limit=' + sl.limitRpm + 'RPM')
+          : ('0xB2 速度限幅长度/字段异常（' + p.length + ' B）');
+      }
+      case CMD.SPEED_LIMIT_ACK: {
+        var sla = parseSpeedLimitPayload(p);
+        return sla
+          ? ('0xB3 速度限幅回执 seq=' + hexByte(sla.seq) + ' axis' + sla.axisId + ' limit=' + sla.limitRpm + 'RPM')
+          : ('0xB3 速度限幅回执长度/字段异常（' + p.length + ' B）');
       }
       default:
         return '0x' + (cmd & 0xff).toString(16).toUpperCase().padStart(2, '0') + ' 未知命令（' + p.length + ' B）';
@@ -1127,29 +1171,31 @@
     add('组包 0x81 AC 目标', function () {
       return expectHex(acTargetFrame(false, -13314, -12282), 'A5 81 0A 01 00 00 00 41 43 FE CB 06 D0 D3');
     });
-    add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 07 02 00 20 03 00 00 00 FE'); });
-    add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 07 02 00 E0 FC 00 00 00 37'); });
-    add('组包 0xA6 yaw +500', function () { return expectHex(trackOffsetFrame(0x02, 500, 0, 0), 'A5 A6 07 02 00 F4 01 00 00 00 B8'); });
-    add('组包 0xA6 pitch +1000', function () { return expectHex(trackOffsetFrame(0x08, 0, 1000, 0), 'A5 A6 07 08 00 00 00 E8 03 00 B2'); });
-    add('组包 0xA6 pitch -1000', function () { return expectHex(trackOffsetFrame(0x08, 0, -1000, 0), 'A5 A6 07 08 00 00 00 18 FC 00 BE'); });
-    add('组包 0xA6 lease=0 +800', function () { return expectHex(trackOffsetFrame(0x00, 800, 0, 0), 'A5 A6 07 00 00 20 03 00 00 00 84'); });
+    add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 0B 02 00 20 03 00 00 00 00 00 00 00 B6'); });
+    add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 0B 02 00 E0 FC FF FF 00 00 00 00 00 4C'); });
+    add('组包 0xA6 yaw +500', function () { return expectHex(trackOffsetFrame(0x02, 500, 0, 0), 'A5 A6 0B 02 00 F4 01 00 00 00 00 00 00 00 5F'); });
+    add('组包 0xA6 pitch +1000', function () { return expectHex(trackOffsetFrame(0x08, 0, 1000, 0), 'A5 A6 0B 08 00 00 00 00 00 E8 03 00 00 00 3F'); });
+    add('组包 0xA6 pitch -1000', function () { return expectHex(trackOffsetFrame(0x08, 0, -1000, 0), 'A5 A6 0B 08 00 00 00 00 00 18 FC FF FF 00 21'); });
+    add('组包 0xA6 lease=0 +800', function () { return expectHex(trackOffsetFrame(0x00, 800, 0, 0), 'A5 A6 0B 00 00 20 03 00 00 00 00 00 00 00 05'); });
+    add('组包 0xA6 多圈 offsetY=72000', function () { return expectHex(trackOffsetFrame(0x08, 0, 72000, 0), 'A5 A6 0B 08 00 00 00 00 00 40 19 01 00 00 BA'); });
+    add('组包 0xA6 多圈 offsetX=-108000', function () { return expectHex(trackOffsetFrame(0x02, -108000, 0, 0), 'A5 A6 0B 02 00 20 5A FE FF 00 00 00 00 00 AF'); });
     add('组包 0xA0 axis0 seq=0x30', function () {
       return expectHex(trajectoryFrame({
         seq: 0x30, completionAxisMask: 0x01, continuation: false, axis: 0,
         keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 1000, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 16 01 30 01 00 00 02 00 00 00 00 00 00 00 00 E8 03 E8 03 00 00 00 00 50');
+      }), 'A5 A0 26 01 30 01 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 81');
     });
     add('组包 0xA0 axis1 seq=0x31', function () {
       return expectHex(trajectoryFrame({
         seq: 0x31, completionAxisMask: 0x02, continuation: false, axis: 1,
         keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: -400, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 16 01 31 02 00 01 02 00 00 00 00 00 00 00 00 E8 03 70 FE 00 00 00 00 C6');
+      }), 'A5 A0 26 01 31 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 70 FE FF FF 00 00 00 00 00 00 00 00 7D');
     });
     add('组包 0xA0 axis1 seq=0x34', function () {
       return expectHex(trajectoryFrame({
         seq: 0x34, completionAxisMask: 0x02, continuation: false, axis: 1,
         keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 400, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 16 01 34 02 00 01 02 00 00 00 00 00 00 00 00 E8 03 90 01 00 00 00 00 4F');
+      }), 'A5 A0 26 01 34 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 90 01 00 00 00 00 00 00 00 00 00 00 97');
     });
     add('组包 0xA0 往返 seq=0x33', function () {
       return expectHex(trajectoryFrame({
@@ -1159,42 +1205,70 @@
           { dtMs: 1000, posCdeg: 500, tanIn: 0, tanOut: 0 },
           { dtMs: 2000, posCdeg: 0, tanIn: 0, tanOut: 0 }
         ]
-      }), 'A5 A0 1E 01 33 01 00 00 03 00 00 00 00 00 00 00 00 E8 03 F4 01 00 00 00 00 D0 07 00 00 00 00 00 00 55');
+      }), 'A5 A0 36 01 33 01 00 00 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 F4 01 00 00 00 00 00 00 00 00 00 00 D0 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 A0');
     });
     add('组包 0xA0 续传 seq=0x35', function () {
       return expectHex(trajectoryFrame({
         seq: 0x35, completionAxisMask: 0x01, continuation: true, axis: 0,
         keyframes: [{ dtMs: 0, posCdeg: 1000, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 2000, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 16 01 35 01 01 00 02 00 00 E8 03 00 00 00 00 E8 03 D0 07 00 00 00 00 FB');
+      }), 'A5 A0 26 01 35 01 01 00 02 00 00 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 D0 07 00 00 00 00 00 00 00 00 00 00 34');
+    });
+    add('组包 0xA0 多圈 720° seq=0x36', function () {
+      return expectHex(trajectoryFrame({
+        seq: 0x36, completionAxisMask: 0x02, continuation: false, axis: 1,
+        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 2000, posCdeg: 72000, tanIn: 0, tanOut: 0 }]
+      }), 'A5 A0 26 01 36 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 D0 07 00 00 40 19 01 00 00 00 00 00 00 00 00 00 C5');
     });
     add('组包 0xA0 停止 seq=0x32', function () { return expectHex(trajectoryStopFrame(0x32), 'A5 A0 04 00 32 00 00 63'); });
     add('组包 0xB0 直接角度 绝对 axis1', function () {
-      return expectHex(directAngleFrame(0x31, 1, false, 300, 1000), 'A5 B0 07 31 01 00 2C 01 E8 03 8B');
+      return expectHex(directAngleFrame(0x31, 1, false, 300, 1000), 'A5 B0 0B 31 01 00 2C 01 00 00 E8 03 00 00 E8');
     });
     add('组包 0xB0 直接角度 相对 axis0', function () {
-      return expectHex(directAngleFrame(0x32, 0, true, -200, 500), 'A5 B0 07 32 00 01 38 FF F4 01 64');
+      return expectHex(directAngleFrame(0x32, 0, true, -200, 500), 'A5 B0 0B 32 00 01 38 FF FF FF F4 01 00 00 64');
+    });
+    add('组包 0xB0 直接角度 多圈 720°', function () {
+      return expectHex(directAngleFrame(0x33, 1, false, 72000, 2000), 'A5 B0 0B 33 01 00 40 19 01 00 D0 07 00 00 72');
+    });
+    add('组包 0xB0 直接角度 u32 长时长', function () {
+      return expectHex(directAngleFrame(0x34, 2, false, -36000, 100000000), 'A5 B0 0B 34 02 00 60 73 FF FF 00 E1 F5 05 CD');
     });
     add('组包 0xB1 直接速度 M3 持续', function () {
-      return expectHex(directSpeedFrame(0x33, 1, -10, 0), 'A5 B1 06 33 01 F6 FF 00 00 B6');
+      return expectHex(directSpeedFrame(0x33, 1, -10, 0), 'A5 B1 08 33 01 F6 FF 00 00 00 00 06');
     });
     add('组包 0xB1 直接速度 M1 定时', function () {
-      return expectHex(directSpeedFrame(0x34, 0, 100, 1500), 'A5 B1 06 34 00 64 00 DC 05 E0');
+      return expectHex(directSpeedFrame(0x34, 0, 100, 1500), 'A5 B1 08 34 00 64 00 DC 05 00 00 DB');
     });
-    add('解析 0xB0/0xB1 与摘要', function () {
-      var f0 = new FrameDecoder().push(directAngleFrame(0x32, 0, true, -200, 500))[0];
+    add('组包 0xB1 直接速度 u32 长定时', function () {
+      return expectHex(directSpeedFrame(0x35, 1, 16, 100000000), 'A5 B1 08 35 01 10 00 00 E1 F5 05 F2');
+    });
+    add('组包 0xB2 设置速度限幅', function () {
+      return expectHex(speedLimitFrame(0x36, 1, 20), 'A5 B2 04 36 01 14 00 FA');
+    });
+    add('组包 0xB2 FOC 3000 RPM', function () {
+      return expectHex(speedLimitFrame(0x37, 0, 3000), 'A5 B2 04 37 00 B8 0B 5D');
+    });
+    add('解析 0xB0/0xB1/0xB2 与摘要', function () {
+      var f0 = new FrameDecoder().push(directAngleFrame(0x32, 0, true, -36000, 500))[0];
       var f1 = new FrameDecoder().push(directSpeedFrame(0x33, 1, -10, 0))[0];
+      var f2 = new FrameDecoder().push(speedLimitFrame(0x36, 1, 20))[0];
       var da = parseDirectAnglePayload(f0.payload);
       var ds = parseDirectSpeedPayload(f1.payload);
-      if (!da || da.seq !== 0x32 || da.axisId !== 0 || !da.relative || da.valueCdeg !== -200 || da.durationMs !== 500) {
+      var sl = parseSpeedLimitPayload(f2.payload);
+      if (!da || da.seq !== 0x32 || da.axisId !== 0 || !da.relative || da.valueCdeg !== -36000 || da.durationMs !== 500) {
         throw new Error('B0 解析异常');
       }
       if (!ds || ds.seq !== 0x33 || ds.axisId !== 1 || ds.rpm !== -10 || ds.durationMs !== 0) {
         throw new Error('B1 解析异常');
       }
-      try { directAngleFrame(0x35, 1, false, 9001, 1000); } catch (e) { /* 预期包络拒绝 */ }
+      if (!sl || sl.seq !== 0x36 || sl.axisId !== 1 || sl.limitRpm !== 20) throw new Error('B2 解析异常');
+      var rejected = false;
+      try { directAngleFrame(0x35, 1, false, 2147483648, 1000); } catch (e) { rejected = true; }
+      if (!rejected) throw new Error('超出 i32 角度未拒绝');
       var sum = summarizeFrame(CMD.DIRECT_SPEED, f1.payload);
       if (sum.indexOf('0xB1') !== 0) throw new Error('摘要异常');
-      return 'B0/B1 解析与摘要通过';
+      var sum2 = summarizeFrame(CMD.SPEED_LIMIT_ACK, f2.payload);
+      if (sum2.indexOf('0xB3') !== 0) throw new Error('B3 摘要异常');
+      return 'B0/B1/B2/B3 解析与摘要通过';
     });
     add('解析 0x86 应答 ready=1', function () {
       var frames = new FrameDecoder().push(hexToBytes('A586020100BA'));
@@ -1218,7 +1292,7 @@
       return 'AC isSwitch=0 fieldA=-13314 fieldB=-12282';
     });
     add('解析 0xA1 确认', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A5A1073000006C0700004F'));
+      var frames = new FrameDecoder().push(hexToBytes('A5A1093000006C070000000033'));
       var ack = frames.length === 1 ? parseTrajAck(frames[0].payload) : null;
       if (!ack || ack.seq !== 0x30 || ack.durMs !== 1900) throw new Error(JSON.stringify(ack));
       return 'seq=0x30 durMs=1900';
@@ -1229,9 +1303,9 @@
       if (!done || done.seq !== 0x30 || done.axisOrMask !== 1) throw new Error(JSON.stringify(done));
       return 'seq=0x30 axisOrMask=0x01';
     });
-    add('解析 0x85 21 B 反馈', function () {
-      var payload = [0x9C, 0xFF, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x01, 0x00, 0x00, 0x00, 0x00,
-        0x11, 0x00, 0x08, 0x34, 0x05, 0x00, 0x00];
+    add('解析 0x85 35 B 多圈反馈', function () {
+      var payload = [156, 255, 255, 255, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 17, 0, 8, 52, 5, 0, 0];
       var fb = parseFeedback(payload);
       if (!fb) throw new Error('解析返回 null');
       if (fb.measured[0] !== -100 || fb.measured[1] !== 200 || fb.measured[2] !== 0) throw new Error('measured 错误');
@@ -1289,15 +1363,16 @@
       if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差后应清零');
       return '20 帧稳定判定通过';
     });
-    add('解析 0x85 三轴非零反馈', function () {
-      var payload = [0x9C, 0xFF, 0xC8, 0x00, 0x88, 0x13, 0x00, 0x00, 0x2C, 0x01, 0x88, 0x13,
-        0x00, 0x00, 0x11, 0x00, 0x08, 0x34, 0x05, 0x00, 0x00];
+    add('解析 0x85 三轴多圈反馈', function () {
+      var payload = [100, 0, 0, 0, 96, 115, 255, 255, 136, 19, 0, 0, 200, 0, 0, 0, 96, 115, 255, 255, 136, 19, 0, 0,
+        0, 0, 0, 0, 17, 0, 8, 52, 5, 0, 0];
       var fb = parseFeedback(payload);
       if (!fb) throw new Error('解析返回 null');
-      if (fb.measured[2] !== 5000 || fb.target[2] !== 5000) throw new Error('axis2 字段错误');
-      return 'axis2 实测/目标 5000 cdeg 解析正确';
+      if (fb.measured[0] !== 100 || fb.measured[1] !== -36000 || fb.measured[2] !== 5000) throw new Error('measured 字段错误');
+      if (fb.target[1] !== -36000 || fb.target[2] !== 5000) throw new Error('target 字段错误');
+      return '三轴 i32 多圈实测/目标解析正确';
     });
-    add('三轴静止就绪判据与 axis2 包络', function () {
+    add('三轴静止就绪判据与多圈目标', function () {
       var readiness = new FeedbackReadiness();
       function makeSample(m0, t0, m2, t2) {
         return { measured: [m0, 100, m2], target: [t0, 100, t2], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
@@ -1305,9 +1380,11 @@
       var snap = null;
       for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0, 5000 + (i % 2), 5000), i * 15);
       if (!snap.settled) throw new Error('axis2 非零稳定样本应判定静止就绪');
-      snap = readiness.observe(makeSample(0, 0, 9500, 9500), 21 * 15);
-      if (snap.settled || snap.consecutive !== 0) throw new Error('axis2 超出包络应清零');
-      return 'axis2 非零稳定判据与越界拒绝通过';
+      for (var j = 0; j < 20; j++) snap = readiness.observe(makeSample(0, 0, 72000, 72000), 1000 + j * 15);
+      if (!snap.settled) throw new Error('多圈目标应判定静止就绪');
+      snap = readiness.observe(makeSample(0, 0, 9500, 0), 2000);
+      if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差应清零');
+      return '多圈目标与容差判据通过';
     });
     add('关键帧超过 9 个自动分块续传', function () {
       var kfs = [];
@@ -1326,13 +1403,15 @@
     });
 
     /* 三轴同帧、失败回执、容差边界和单点尾段回归。 */
-    add('三轴绝对定位与越界拒绝', function () {
-      var bytes = positionFrame(0x40, [0, 0, 0], {target: [100, -100, 100], durationMs: 1000});
+    add('三轴多圈绝对定位与 i32 越界拒绝', function () {
+      var bytes = positionFrame(0x40, [0, 0, 0], {target: [72000, -72000, 36000], durationMs: 1000});
       var parsed = parseTrajectoryPayload(new FrameDecoder().push(bytes)[0].payload);
-      if (bytes.length !== 62 || parsed.completionAxisMask !== 7 || parsed.blocks.length !== 3 ||
-          parsed.blocks[1].keyframes[1].posCdeg !== -100) throw new Error('三轴帧异常');
-      try { positionFrame(1, [0, 0, 0], {target: [0, 9001, 0], durationMs: 1000}); }
-      catch (err) { return '三轴命令和俯仰上限通过'; }
+      if (bytes.length !== 110 || parsed.completionAxisMask !== 7 || parsed.blocks.length !== 3 ||
+          parsed.blocks[1].keyframes[1].posCdeg !== -72000 || parsed.blocks[2].keyframes[1].posCdeg !== 36000) {
+        throw new Error('三轴多圈帧异常');
+      }
+      try { positionFrame(1, [0, 0, 0], {target: [0, 2147483648, 0], durationMs: 1000}); }
+      catch (err) { return '三轴多圈命令与 i32 越界拒绝通过'; }
       throw new Error('越界未拒绝');
     });
     add('解析 0xA8 失败事件', function () {
@@ -1388,6 +1467,11 @@
     trajectoryStopFrame: trajectoryStopFrame,
     directAngleFrame: directAngleFrame,
     directSpeedFrame: directSpeedFrame,
+    speedLimitFrame: speedLimitFrame,
+    parseSpeedLimitPayload: parseSpeedLimitPayload,
+    PROTOCOL_CDEG_MIN: PROTOCOL_CDEG_MIN,
+    PROTOCOL_CDEG_MAX: PROTOCOL_CDEG_MAX,
+    MAX_DURATION_MS: MAX_DURATION_MS,
     parseDirectAnglePayload: parseDirectAnglePayload,
     parseDirectSpeedPayload: parseDirectSpeedPayload,
     completionAxisMask: completionAxisMask,
@@ -1422,7 +1506,7 @@
 
   var P = window.BleDebugProtocol;
   /* 三轴同帧定位、逐轴误差与终态关联。 */
-  var PAGE_VERSION = '1.2.1';
+  var PAGE_VERSION = '2.0.0';
   /* 当前环境是否为 iPhone/iPad（用于给出 Bluefy/WebBLE 专用引导）。 */
   var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -1502,6 +1586,8 @@
     directSpeedRpm: byId('directSpeedRpm'),
     directSpeedMs: byId('directSpeedMs'),
     btnDirectSpeed: byId('btnDirectSpeed'),
+    directLimitRpm: byId('directLimitRpm'),
+    btnDirectLimit: byId('btnDirectLimit'),
     btnDirectStop: byId('btnDirectStop'),
     directResult: byId('directResult'),
     directError: byId('directError'),
@@ -2044,6 +2130,20 @@
         }
         break;
       }
+      case P.CMD.SPEED_LIMIT_ACK: {
+        var sla = P.parseSpeedLimitPayload(frame.payload);
+        if (sla) {
+          if (els.directLimitRpm && Number(els.directAxis.value) === sla.axisId) {
+            els.directLimitRpm.value = String(sla.limitRpm);
+          }
+          if (els.directResult) {
+            els.directResult.className = 'status-line ok-text';
+            els.directResult.textContent = '速度限幅已设置 seq ' + hex2(sla.seq) + ' axis' + sla.axisId + ' ±' + sla.limitRpm + ' RPM';
+          }
+          pushTrajAck('0xB3 速度限幅回执 seq=' + hex2(sla.seq) + ' axis' + sla.axisId + ' limit=' + sla.limitRpm + 'RPM');
+        }
+        break;
+      }
       case P.CMD.TRAJ_ACK: {
         var ack = P.parseTrajAck(frame.payload);
         if (ack && state.motion && state.motion.seq === ack.seq) {
@@ -2271,6 +2371,7 @@
     els.btnQuickStop.disabled = !protocolReady();
     if (els.btnDirectAngle) els.btnDirectAngle.disabled = reason !== '';
     if (els.btnDirectSpeed) els.btnDirectSpeed.disabled = reason !== '';
+    if (els.btnDirectLimit) els.btnDirectLimit.disabled = reason !== '';
     if (els.btnDirectStop) els.btnDirectStop.disabled = !protocolReady();
     if (reason) {
       els.quickHint.textContent = '快捷运动不可用：' + reason;
@@ -2356,6 +2457,9 @@
     if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(text)) throw new Error(name + ' 请输入角度，最多两位小数');
     return Math.round(Number(text) * 100);
   }
+  function isValidCdeg(value) {
+    return Number.isInteger(value) && value >= P.PROTOCOL_CDEG_MIN && value <= P.PROTOCOL_CDEG_MAX;
+  }
   async function sendDirectAngle() {
     setDirectError('');
     try {
@@ -2364,14 +2468,13 @@
       var axis = readInt(els.directAxis.value, '轴', 0, 2);
       var relative = els.directAngleMode.value === 'rel';
       var valueCdeg = readAngleDegAsCdeg(els.directAngleDeg.value, '角度');
-      var duration = readInt(els.directAngleMs.value, '直接角度时长', 1, 65535);
-      var env = P.ENVELOPE['axis' + axis];
+      var duration = readInt(els.directAngleMs.value, '直接角度时长', 1, P.MAX_DURATION_MS);
       var target = relative ? (state.feedback.last.measured[axis] + valueCdeg) : valueCdeg;
-      if (!relative && (valueCdeg < env.min || valueCdeg > env.max)) throw new Error('目标超出该轴包络（' + env.min + '…' + env.max + ' cdeg）');
-      if (relative && (target < env.min || target > env.max)) throw new Error('相对目标超出该轴包络（' + env.min + '…' + env.max + ' cdeg）');
+      if (!isValidCdeg(valueCdeg)) throw new Error('角度值超出 i32 cdeg 范围');
+      if (!isValidCdeg(target)) throw new Error('目标超出 i32 cdeg 范围');
       var seq = readSharedSeq();
       var bytes = P.directAngleFrame(seq, axis, relative, valueCdeg, duration);
-      await sendDirectMotion(bytes, seq, 1 << axis, duration + 4500,
+      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
         '0xB0 直接角度 seq=' + hex2(seq) + ' axis' + axis + ' ' + (relative ? '相对' : '绝对')
         + ' ' + valueCdeg + 'cdeg durMs=' + duration);
     } catch (err) {
@@ -2386,13 +2489,33 @@
       var axis = readInt(els.directAxis.value, '轴', 0, 2);
       var rpm = readInt(els.directSpeedRpm.value, 'RPM', -32768, 32767);
       if (rpm === 0) throw new Error('RPM 不能为 0（停止请用停止帧）');
-      if (axis === 1 && Math.abs(rpm) > 16) throw new Error('axis1（M3）RPM 范围为 ±16');
-      var duration = readInt(els.directSpeedMs.value, '直接速度时长', 0, 65535);
+      if (axis === 1 && Math.abs(rpm) > 21) throw new Error('axis1（M3）RPM 硬件上限为 ±21（默认限幅 ±16，可用 0xB2 调整）');
+      var duration = readInt(els.directSpeedMs.value, '直接速度时长', 0, P.MAX_DURATION_MS);
       var seq = readSharedSeq();
       var bytes = P.directSpeedFrame(seq, axis, rpm, duration);
-      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 ? duration + 4500 : 0,
+      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
         '0xB1 直接速度 seq=' + hex2(seq) + ' axis' + axis + ' rpm=' + rpm + ' durMs=' + duration
         + (duration === 0 ? '（持续）' : '（定时）'));
+    } catch (err) {
+      setDirectError(err.message);
+    }
+  }
+  async function sendDirectSpeedLimit() {
+    setDirectError('');
+    try {
+      var reason = quickGateReason();
+      if (reason) throw new Error(reason);
+      var axis = readInt(els.directAxis.value, '轴', 0, 2);
+      var maxRpm = axis === 1 ? 21 : 3000;
+      var limitRpm = readInt(els.directLimitRpm.value, '速度限幅', 1, maxRpm);
+      var seq = readSharedSeq();
+      setSeq(seq + 1);
+      var bytes = P.speedLimitFrame(seq, axis, limitRpm);
+      await sendBytes(bytes, '0xB2 设置速度限幅 seq=' + hex2(seq) + ' axis' + axis + ' limit=' + limitRpm + 'RPM');
+      if (els.directResult) {
+        els.directResult.className = 'status-line';
+        els.directResult.textContent = '已发送速度限幅 seq=' + hex2(seq) + '，等待 0xB3 回执';
+      }
     } catch (err) {
       setDirectError(err.message);
     }
@@ -2408,7 +2531,7 @@
         if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw)) throw new Error('axis' + i + ' 请输入角度，最多两位小数');
         return Math.round(Number(raw) * 100);
       });
-      var duration = readInt(els.goalMs.value, '计划时长', 1, 65535);
+      var duration = readInt(els.goalMs.value, '计划时长', 1, P.MAX_DURATION_MS);
       var seq = readSharedSeq();
       var bytes = P.positionFrame(seq, state.feedback.last.measured, { target: target, durationMs: duration });
       await sendMotion(bytes, duration, '0xA0 三轴定位 seq=' + hex2(seq) + ' cdeg=' + target.join(','));
@@ -2428,8 +2551,7 @@
       setQuickError('无法发送快捷运动：无 0x85 反馈');
       return;
     }
-    var env = P.ENVELOPE['axis' + axis];
-    if (!env) {
+    if (axis < 0 || axis > 2) {
       setQuickError('未知轴：' + axis);
       return;
     }
@@ -2442,8 +2564,8 @@
     }
     var start = fb.measured[axis];
     var target = targetCdeg;
-    if (target < env.min || target > env.max || start < env.min || start > env.max) {
-      setQuickError('起点或目标超出安全范围，未发送');
+    if (!isValidCdeg(target) || !isValidCdeg(start)) {
+      setQuickError('起点或目标超出 i32 cdeg 范围，未发送');
       return;
     }
     if (target === start) {
@@ -2596,8 +2718,8 @@
     var offsetY;
     var observation;
     try {
-      offsetX = readInt(els.offsetX.value, 'offsetX', -32768, 32767);
-      offsetY = readInt(els.offsetY.value, 'offsetY', -32768, 32767);
+      offsetX = readInt(els.offsetX.value, 'offsetX', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX);
+      offsetY = readInt(els.offsetY.value, 'offsetY', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX);
       observation = readInt(els.offsetObs.value, 'observation', 0, 255);
     } catch (err) {
       showOffsetError(err.message);
@@ -2690,10 +2812,10 @@
       input.value = String(pair[1]);
       if (pair[0] === 'dtMs') {
         input.min = '0';
-        input.max = '65535';
+        input.max = '4294967295';
       } else {
-        input.min = '-32768';
-        input.max = '32767';
+        input.min = '-2147483648';
+        input.max = '2147483647';
       }
       td.appendChild(input);
       tr.appendChild(td);
@@ -2727,10 +2849,10 @@
       var row = rows[i];
       var index = i + 1;
       keyframes.push({
-        dtMs: readInt(row.querySelector('[data-field="dtMs"]').value, '关键帧 ' + index + ' dtMs', 0, 65535),
-        posCdeg: readInt(row.querySelector('[data-field="posCdeg"]').value, '关键帧 ' + index + ' posCdeg', -32768, 32767),
-        tanIn: readInt(row.querySelector('[data-field="tanIn"]').value, '关键帧 ' + index + ' tanIn', -32768, 32767),
-        tanOut: readInt(row.querySelector('[data-field="tanOut"]').value, '关键帧 ' + index + ' tanOut', -32768, 32767)
+        dtMs: readInt(row.querySelector('[data-field="dtMs"]').value, '关键帧 ' + index + ' dtMs', 0, P.MAX_DURATION_MS),
+        posCdeg: readInt(row.querySelector('[data-field="posCdeg"]').value, '关键帧 ' + index + ' posCdeg', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX),
+        tanIn: readInt(row.querySelector('[data-field="tanIn"]').value, '关键帧 ' + index + ' tanIn', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX),
+        tanOut: readInt(row.querySelector('[data-field="tanOut"]').value, '关键帧 ' + index + ' tanOut', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX)
       });
     }
     return keyframes;
@@ -2849,6 +2971,7 @@
     els.btnQuickStop.addEventListener('click', handleQuickStop);
     els.btnDirectAngle.addEventListener('click', sendDirectAngle);
     els.btnDirectSpeed.addEventListener('click', sendDirectSpeed);
+    els.btnDirectLimit.addEventListener('click', sendDirectSpeedLimit);
     els.btnDirectStop.addEventListener('click', handleQuickStop);
     els.quickMoveButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {

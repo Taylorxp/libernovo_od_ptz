@@ -6,9 +6,9 @@
  * @brief 支架 BLE 线协议纯编解码层：帧格式 [0xA5][cmd][len][payload][crc8]，
  *        CRC-8/MAXIM（反射多项式 0x8C、初值 0、无最终异或）。
  *
- * 本层不依赖任何 ESP-IDF 头文件，可在 PC 主机侧编译并与参考包
- * StandProtocolTests / StandUARTFrameTests 的抓包向量对拍。
- * 字节布局与语义见 docs/PTZ_STAND_BLE_2AXIS.md。
+ * 多圈协议 v2：角度统一为 int32 cdeg（0.01°），时长统一为 uint32 ms，
+ * 不再兼容旧版 int16 cdeg / uint16 ms 线格式。本层不依赖 ESP-IDF 头文件，
+ * 可在 PC 主机侧编译测试；字节布局与语义见 docs/PTZ_STAND_BLE_2AXIS.md。
  */
 
 #include <stdbool.h>
@@ -36,24 +36,28 @@ enum {
     STAND_MOTION_ERROR_LEN = 5,
     STAND_CMD_FEEDBACK = 0x85,
     STAND_TRAJECTORY_MAX_KEYFRAMES = 9,
-    STAND_FEEDBACK_PAYLOAD_LEN = 21,
+    STAND_FEEDBACK_PAYLOAD_LEN = 35,
     STAND_HEARTBEAT_REPLY_LEN = 2,
     STAND_SESSION_PAYLOAD_LEN = 4,
     STAND_ATTENTION_PAYLOAD_LEN = 10,
     STAND_ATTENTION_ECHO_PAYLOAD_LEN = 11,
-    STAND_ACK_PAYLOAD_LEN = 7,
+    STAND_ACK_PAYLOAD_LEN = 9,
     STAND_DONE_PAYLOAD_LEN = 5,
     STAND_TRAJECTORY_STOP_PAYLOAD_LEN = 4,
     STAND_TRAJECTORY_HEADER_LEN = 4,
     STAND_TRAJECTORY_BLOCK_HEADER_LEN = 2,
-    STAND_KEYFRAME_LEN = 8,
+    STAND_KEYFRAME_LEN = 16,
+    STAND_TRACK_OFFSET_PAYLOAD_LEN = 11,
     STAND_TRAJECTORY_FRAME_FLAG = 0x01,
     STAND_TRAJECTORY_STOP_FLAG = 0x00,
-    /* 新增直接轴控命令（不改动既有命令字节）。 */
+    /* 直接轴控与速度限幅配置命令。 */
     STAND_CMD_DIRECT_ANGLE = 0xB0,
     STAND_CMD_DIRECT_SPEED = 0xB1,
-    STAND_DIRECT_ANGLE_PAYLOAD_LEN = 7,
-    STAND_DIRECT_SPEED_PAYLOAD_LEN = 6,
+    STAND_CMD_SPEED_LIMIT = 0xB2,
+    STAND_CMD_SPEED_LIMIT_ACK = 0xB3,
+    STAND_DIRECT_ANGLE_PAYLOAD_LEN = 11,
+    STAND_DIRECT_SPEED_PAYLOAD_LEN = 8,
+    STAND_SPEED_LIMIT_PAYLOAD_LEN = 4,
     STAND_DIRECT_AXIS_COUNT = 3,
     STAND_DIRECT_ANGLE_FLAG_RELATIVE = 0x01,
 };
@@ -66,7 +70,7 @@ enum {
     STAND_LEASE_ROLL = 0x10,
 };
 
-/* 0x85 反馈字节 14 的状态位：静止就绪值落在参考 App 判据 {17, 33} 内。 */
+/* 0x85 反馈字节 28 的状态位：静止就绪值落在参考 App 判据 {17, 33} 内。 */
 enum {
     STAND_STATUS_MOVING = 0x01,
     STAND_STATUS_READY = 0x11,
@@ -115,9 +119,9 @@ typedef struct {
     uint32_t checksum_failures;            /*!< CRC 校验失败累计次数。 */
 } stand_decoder_t;
 
-/** 解码输入：待解码的一段接收字节。 */
+/** 解码输入：待解码的一段字节。 */
 typedef struct {
-    const uint8_t* data; /*!< 接收字节。 */
+    const uint8_t* data; /*!< 字节数据指针。 */
     size_t len;          /*!< 字节数。 */
 } stand_decode_input_t;
 
@@ -129,12 +133,12 @@ typedef struct {
     size_t consumed;       /*!< 已消费字节数，容量满时调用者继续送入剩余字节。 */
 } stand_decode_output_t;
 
-/** A0 轨迹关键帧：[dtMs, posCdeg, tanInCdps, tanOutCdps]。 */
+/** A0 轨迹关键帧：[dtMs:u32, posCdeg:i32, tanInCdps:i32, tanOutCdps:i32]。 */
 typedef struct {
-    uint16_t delta_ms;     /*!< 相对轨迹起点的绝对时刻，单位 ms。 */
-    int16_t position_cdeg; /*!< 绝对位置，单位 cdeg。 */
-    int16_t tangent_in;    /*!< 入切线，单位 cdps。 */
-    int16_t tangent_out;   /*!< 出切线，单位 cdps。 */
+    uint32_t delta_ms;      /*!< 相对轨迹起点的绝对时刻，单位 ms。 */
+    int32_t position_cdeg;  /*!< 绝对位置，单位 cdeg。 */
+    int32_t tangent_in;     /*!< 入切线，单位 cdps。 */
+    int32_t tangent_out;    /*!< 出切线，单位 cdps。 */
 } stand_keyframe_t;
 
 /** 0xB0 直接角度命令解析结果。 */
@@ -142,8 +146,8 @@ typedef struct {
     uint8_t sequence;     /*!< 请求序号。 */
     uint8_t axis_id;      /*!< 轴编号 0..2。 */
     bool relative;        /*!< true 表示相对当前角度增量。 */
-    int16_t value_cdeg;   /*!< 绝对目标或相对增量，单位 cdeg。 */
-    uint16_t duration_ms; /*!< 计划运动时长，单位 ms。 */
+    int32_t value_cdeg;   /*!< 绝对目标或相对增量，单位 cdeg。 */
+    uint32_t duration_ms; /*!< 计划运动时长，单位 ms。 */
 } stand_direct_angle_t;
 
 /** 0xB1 直接速度命令解析结果。 */
@@ -151,14 +155,21 @@ typedef struct {
     uint8_t sequence;     /*!< 请求序号。 */
     uint8_t axis_id;      /*!< 轴编号 0..2。 */
     int16_t rpm;          /*!< 目标速度（有符号，轴当前 RPM 语义）。 */
-    uint16_t duration_ms; /*!< 0=持续运行，>0=定时运行时长。 */
+    uint32_t duration_ms; /*!< 0=持续运行，>0=定时运行时长。 */
 } stand_direct_speed_t;
+
+/** 0xB2 速度限幅配置命令解析结果与 0xB3 回执输入。 */
+typedef struct {
+    uint8_t sequence;   /*!< 请求序号。 */
+    uint8_t axis_id;    /*!< 轴编号 0..2。 */
+    uint16_t limit_rpm; /*!< 新的速度限幅（正数，单位 RPM）。 */
+} stand_speed_limit_t;
 
 /** 0xA6 偏移帧解析结果。 */
 typedef struct {
     uint16_t lease;        /*!< 租约位掩码。 */
-    int16_t offset_x_cdeg; /*!< 水平偏移，单位 cdeg。 */
-    int16_t offset_y_cdeg; /*!< 垂直偏移，单位 cdeg。 */
+    int32_t offset_x_cdeg; /*!< 水平偏移，单位 cdeg。 */
+    int32_t offset_y_cdeg; /*!< 垂直偏移，单位 cdeg。 */
 } stand_track_offset_t;
 
 /** 0x81 'AC' 目标命令解析结果与 0x9B 回显组包输入。 */
@@ -190,9 +201,9 @@ typedef struct {
 
 /** 0x85 反馈组包输入。 */
 typedef struct {
-    int16_t measured_cdeg[3];     /*!< 三轴实测位置，按 yaw、pitch、roll 排列。 */
-    int16_t target_cdeg[3];       /*!< 三轴目标位置，按 yaw、pitch、roll 排列。 */
-    uint16_t queue_remaining_ms;  /*!< 运动队列剩余毫秒数。 */
+    int32_t measured_cdeg[3];     /*!< 三轴实测位置，按 yaw、pitch、roll 排列。 */
+    int32_t target_cdeg[3];       /*!< 三轴目标位置，按 yaw、pitch、roll 排列。 */
+    uint32_t queue_remaining_ms;  /*!< 运动队列剩余毫秒数。 */
     uint8_t status;               /*!< 状态字节（STAND_STATUS_*）。 */
     uint32_t mcu_clock;           /*!< MCU 单调时钟 ticks。 */
 } stand_feedback_t;
@@ -265,7 +276,7 @@ bool stand_frame_parse_attention(const stand_frame_t* frame, stand_attention_t* 
 size_t stand_frame_build_attention_echo(uint8_t* out, const stand_attention_t* attention);
 
 /**
- * @brief 解析 0xB0 直接角度命令 payload（7 字节）。
+ * @brief 解析 0xB0 直接角度命令 payload（11 字节）。
  *
  * @param[in] frame 帧。
  * @param[out] command 解析结果输出。
@@ -274,7 +285,7 @@ size_t stand_frame_build_attention_echo(uint8_t* out, const stand_attention_t* a
 bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_angle_t* command);
 
 /**
- * @brief 解析 0xB1 直接速度命令 payload（6 字节）。
+ * @brief 解析 0xB1 直接速度命令 payload（8 字节）。
  *
  * @param[in] frame 帧。
  * @param[out] command 解析结果输出。
@@ -283,7 +294,25 @@ bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_ang
 bool stand_frame_parse_direct_speed(const stand_frame_t* frame, stand_direct_speed_t* command);
 
 /**
- * @brief 解析 0xA6 跟踪偏移帧 payload（7 字节）。
+ * @brief 解析 0xB2 速度限幅配置命令 payload（4 字节）。
+ *
+ * @param[in] frame 帧。
+ * @param[out] command 解析结果输出。
+ * @return true 表示长度与轴编号合法；限幅范围由运控层校验。
+ */
+bool stand_frame_parse_speed_limit(const stand_frame_t* frame, stand_speed_limit_t* command);
+
+/**
+ * @brief 组包 0xB3 速度限幅配置回执（4 字节 payload）。
+ *
+ * @param[out] out 输出缓冲，至少 4 + 4 字节。
+ * @param[in] command 已成功应用的配置。
+ * @return 完整帧字节数。
+ */
+size_t stand_frame_build_speed_limit_ack(uint8_t* out, const stand_speed_limit_t* command);
+
+/**
+ * @brief 解析 0xA6 跟踪偏移帧 payload（11 字节）。
  *
  * @param[in] frame 帧。
  * @param[out] offset 解析结果输出。
@@ -319,19 +348,19 @@ bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_c
  *
  * @param[in] frame 已通过 CRC 的轨迹帧。
  * @param[out] header 帧头，成功后才可使用。
- * @return 结构合法（含停止帧）返回 true，角度包络由运控层检查。
+ * @return 结构合法（含停止帧）返回 true；角度范围由运控层校验。
  */
 bool stand_frame_validate_trajectory(const stand_frame_t* frame, stand_trajectory_header_t* header);
 
 /**
- * @brief 组包 0xA1 轨迹确认应答。
+ * @brief 组包 0xA1 轨迹确认应答（payload 9 字节，时长 u32）。
  *
- * @param[out] out 输出缓冲，至少 7 + 4 字节。
+ * @param[out] out 输出缓冲，至少 9 + 4 字节。
  * @param[in] sequence seq。
- * @param[in] duration_ms 预计执行时长。
+ * @param[in] duration_ms 预计执行时长（u32 毫秒）。
  * @return 完整帧字节数。
  */
-size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint16_t duration_ms);
+size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint32_t duration_ms);
 
 /**
  * @brief 组包 0xA7 按轴完成通知。
@@ -353,9 +382,9 @@ size_t stand_frame_build_axis_done(uint8_t* out, uint8_t sequence, uint8_t axis_
 size_t stand_frame_build_motion_error(uint8_t* out, const stand_motion_failure_t* failure);
 
 /**
- * @brief 组包 0x85 电机状态反馈（21 字节 payload）。
+ * @brief 组包 0x85 电机状态反馈（35 字节 payload：三轴 i32 角度 + u32 剩余时间）。
  *
- * @param[out] out 输出缓冲，至少 21 + 4 字节。
+ * @param[out] out 输出缓冲，至少 35 + 4 字节。
  * @param[in] feedback 反馈内容。
  * @return 完整帧字节数。
  */

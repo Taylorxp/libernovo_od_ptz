@@ -86,7 +86,7 @@ bool stand_motion_pop_event(stand_frame_t* frame);
 /**
  * @brief 组装一帧 0x85 电机状态反馈（帧内为完整线协议帧）。
  *
- * @param[in,out] out 输出缓冲，至少 25 字节。
+ * @param[in,out] out 输出缓冲，至少 39 字节（35 字节 payload + 4 字节帧头与 CRC）。
  * @param[in] now_us 当前单调时间，单位 us。
  * @return 完整帧字节数；连接未建立或协议未使能时返回 0（不发送）。
  */

@@ -28,7 +28,7 @@ extern const brushed_hw_config_t g_brushed_hw_config;
 /** 有刷电机控制模式。 */
 typedef enum {
     BRUSHED_MODE_DUTY = 0,     /*!< 直接方向 + 占空比（FWD/REV 命令）。 */
-    BRUSHED_MODE_VELOCITY = 1, /*!< 速度闭环 PI：目标为输出轴 RPM（±16 RPM），前馈 + 编码器实测反馈。 */
+    BRUSHED_MODE_VELOCITY = 1, /*!< 速度闭环 PI：目标为输出轴 RPM（默认限幅 ±16 RPM，可调 1~21 RPM）。 */
     BRUSHED_MODE_POSITION = 2, /*!< 位置闭环：目标为 rad，编码器实测位置 P 控制。 */
 } brushed_mode_t;
 
@@ -109,6 +109,22 @@ esp_err_t brushed_motor_set_target(double target);
 esp_err_t brushed_motor_set_velocity_pi(float kp, float ki);
 
 /**
+ * @brief 设置运行时限幅（BLE 0xB2 与串口速度目标共用，重启恢复默认 16 RPM）。
+ *
+ * @param[in] limit_rpm 速度限幅绝对值，范围 1~21 RPM。
+ * @return 成功返回 `ESP_OK`；参数非法返回 `ESP_ERR_INVALID_ARG`，未初始化返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t brushed_motor_set_velocity_limit_rpm(float limit_rpm);
+
+/**
+ * @brief 读取当前运行时限幅。
+ *
+ * @param[out] limit_rpm 速度限幅输出，单位 RPM。
+ * @return 成功返回 `ESP_OK`；空指针返回 `ESP_ERR_INVALID_ARG`，未初始化返回 `ESP_ERR_INVALID_STATE`。
+ */
+esp_err_t brushed_motor_get_velocity_limit_rpm(float* limit_rpm);
+
+/**
  * @brief BLE 轨迹末段下发精定位目标，近端点动后等待惯性消散。
  *
  * @param[in] target_rad 上电零参考下的目标角度，单位 rad。
@@ -186,9 +202,12 @@ uint32_t brushed_motor_get_stack_high_water_mark(void);
 #define BRUSHED_DUTY_LIMIT_PCT 97.0f
 
 /* 有载速度基准：YF-80 有载最大 16 RPM，97% 满占空比对应此速度，
- * 用于 VELOCITY 前馈、POSITION 目标速度折算与 PTZ tilt 时长估算。 */
+ * 用于 VELOCITY 前馈、POSITION 目标速度折算与 PTZ tilt 时长估算，同时作为默认速度限幅。 */
 #define BRUSHED_MAX_SPEED_RPM 16.0f
 #define BRUSHED_LOADED_FULL_SPEED_RAD_S 1.6755f
+/* 运行时限幅范围：默认 16 RPM，硬件空载规格上限 21 RPM（BLE 0xB2 可调，不持久化）。 */
+#define BRUSHED_VELOCITY_LIMIT_MIN_RPM 1.0f
+#define BRUSHED_VELOCITY_LIMIT_MAX_RPM 21.0f
 
 /* 空载最大转速 21 RPM 仅作安全上限参考，避免空载时超过规格。 */
 #define BRUSHED_NO_LOAD_MAX_SPEED_RAD_S 2.1991f

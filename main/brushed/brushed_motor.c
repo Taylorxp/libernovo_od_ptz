@@ -135,6 +135,7 @@ typedef struct {
     float sample_dt_s;                /*!< 本拍实际采样周期，单位 s。 */
     float velocity_kp;                /*!< 速度环比例增益。 */
     float velocity_ki;                /*!< 速度环积分增益。 */
+    float velocity_limit_rpm;         /*!< 运行速度限幅，默认 16 RPM，范围 1~21 RPM。 */
     float velocity_integral;          /*!< 积分项输出量（占空比 %）。 */
     int8_t velocity_pi_dir;           /*!< 上次 PI 方向，用于反转复位积分。 */
     int32_t stall_ref_count;          /*!< 堵转窗口起点计数。 */
@@ -594,6 +595,7 @@ esp_err_t brushed_motor_init(void) {
     s_brushed.current_limit_a = BRUSHED_DEFAULT_CURRENT_LIMIT_A;
     s_brushed.velocity_kp = BRUSHED_DEFAULT_VELOCITY_KP;
     s_brushed.velocity_ki = BRUSHED_DEFAULT_VELOCITY_KI;
+    s_brushed.velocity_limit_rpm = BRUSHED_MAX_SPEED_RPM;
     prv_reset_velocity_history_locked();
     /* 编码器初始化失败不阻断电机开环功能，但实测反馈与堵转检测不可用。 */
     const esp_err_t enc_err = brushed_encoder_init();
@@ -649,17 +651,16 @@ bool brushed_motor_is_ready(void) {
     return ready;
 }
 
-/* 将速度模式目标限幅到有载满速 ±16 RPM，避免命令超过有载可达转速。 */
+/* 将速度模式目标限幅到当前运行限幅（默认 ±16 RPM，调用方持锁）。 */
 static double prv_clamp_velocity_target(double target) {
-    if (target > (double)BRUSHED_MAX_SPEED_RPM) {
-        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target,
-                 (double)BRUSHED_MAX_SPEED_RPM);
-        return (double)BRUSHED_MAX_SPEED_RPM;
+    const double limit = (double)s_brushed.velocity_limit_rpm;
+    if (target > limit) {
+        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target, limit);
+        return limit;
     }
-    if (target < -(double)BRUSHED_MAX_SPEED_RPM) {
-        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target,
-                 -(double)BRUSHED_MAX_SPEED_RPM);
-        return -(double)BRUSHED_MAX_SPEED_RPM;
+    if (target < -limit) {
+        APP_LOGW(TAG, "velocity target %.2fRPM clamped to %.2fRPM", target, -limit);
+        return -limit;
     }
     return target;
 }
@@ -668,12 +669,12 @@ esp_err_t brushed_motor_set_mode(brushed_mode_t mode, double target) {
     if (!s_brushed.initialized || !isfinite(target)) {
         return ESP_ERR_INVALID_ARG;
     }
-    /* 速度模式入口统一限幅到有载满速 ±16 RPM，位置模式目标保持绝对角度。 */
-    if (mode == BRUSHED_MODE_VELOCITY) {
-        target = prv_clamp_velocity_target(target);
-    }
     if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
         return ESP_ERR_INVALID_STATE;
+    }
+    /* 速度模式入口统一限幅到当前运行限幅，位置模式目标保持绝对角度。 */
+    if (mode == BRUSHED_MODE_VELOCITY) {
+        target = prv_clamp_velocity_target(target);
     }
     s_brushed.request_mode = true;
     s_brushed.request_mode_value = mode;
@@ -700,6 +701,61 @@ esp_err_t brushed_motor_set_velocity_pi(float kp, float ki) {
     prv_publish_telemetry();
     xSemaphoreGive(s_brushed.lock);
     APP_LOGI(TAG, "velocity pi set kp=%.4f ki=%.4f", (double)kp, (double)ki);
+    return ESP_OK;
+}
+
+esp_err_t brushed_motor_set_velocity_limit_rpm(float limit_rpm) {
+    if (!isfinite(limit_rpm) || (limit_rpm < BRUSHED_VELOCITY_LIMIT_MIN_RPM) ||
+        (limit_rpm > BRUSHED_VELOCITY_LIMIT_MAX_RPM)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_brushed.initialized || (s_brushed.lock == NULL)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_brushed.velocity_limit_rpm = limit_rpm;
+    /* 速度模式旧目标/排队目标超过新限幅时同步收敛，避免下发后仍执行更高速度。 */
+    if (s_brushed.mode == BRUSHED_MODE_VELOCITY) {
+        if (s_brushed.target > (double)limit_rpm) {
+            s_brushed.target = (double)limit_rpm;
+        } else if (s_brushed.target < -(double)limit_rpm) {
+            s_brushed.target = -(double)limit_rpm;
+        }
+    }
+    if (s_brushed.request_mode && (s_brushed.request_mode_value == BRUSHED_MODE_VELOCITY)) {
+        if (s_brushed.request_mode_target > (double)limit_rpm) {
+            s_brushed.request_mode_target = (double)limit_rpm;
+        } else if (s_brushed.request_mode_target < -(double)limit_rpm) {
+            s_brushed.request_mode_target = -(double)limit_rpm;
+        }
+    }
+    if (s_brushed.request_target && (s_brushed.mode == BRUSHED_MODE_VELOCITY)) {
+        if (s_brushed.request_target_value > (double)limit_rpm) {
+            s_brushed.request_target_value = (double)limit_rpm;
+        } else if (s_brushed.request_target_value < -(double)limit_rpm) {
+            s_brushed.request_target_value = -(double)limit_rpm;
+        }
+    }
+    prv_publish_telemetry();
+    xSemaphoreGive(s_brushed.lock);
+    APP_LOGI(TAG, "velocity limit set to %.2fRPM", (double)limit_rpm);
+    return ESP_OK;
+}
+
+esp_err_t brushed_motor_get_velocity_limit_rpm(float* limit_rpm) {
+    if (limit_rpm == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_brushed.initialized || (s_brushed.lock == NULL)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_brushed.lock, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *limit_rpm = s_brushed.velocity_limit_rpm;
+    xSemaphoreGive(s_brushed.lock);
     return ESP_OK;
 }
 

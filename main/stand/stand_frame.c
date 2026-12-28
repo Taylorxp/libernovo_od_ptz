@@ -107,6 +107,19 @@ static void prv_write_le16(uint8_t* p, int16_t value) {
     p[1] = (uint8_t)(((uint16_t)value >> 8) & 0xFF);
 }
 
+/* 读取小端 u32。 */
+static uint32_t prv_read_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* 写入小端 u32。 */
+static void prv_write_le32(uint8_t* p, uint32_t value) {
+    p[0] = (uint8_t)(value & 0xFF);
+    p[1] = (uint8_t)((value >> 8) & 0xFF);
+    p[2] = (uint8_t)((value >> 16) & 0xFF);
+    p[3] = (uint8_t)((value >> 24) & 0xFF);
+}
+
 bool stand_frame_parse_session(const stand_frame_t* frame, bool* enabled) {
     if (frame == NULL || enabled == NULL || frame->command != STAND_CMD_SESSION ||
         frame->length != STAND_SESSION_PAYLOAD_LEN) {
@@ -165,8 +178,8 @@ bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_ang
     command->sequence = frame->payload[0];
     command->axis_id = axis;
     command->relative = (flags & STAND_DIRECT_ANGLE_FLAG_RELATIVE) != 0U;
-    command->value_cdeg = (int16_t)prv_read_le16(&frame->payload[3]);
-    command->duration_ms = prv_read_le16(&frame->payload[5]);
+    command->value_cdeg = (int32_t)prv_read_le32(&frame->payload[3]);
+    command->duration_ms = prv_read_le32(&frame->payload[7]);
     return true;
 }
 
@@ -182,17 +195,44 @@ bool stand_frame_parse_direct_speed(const stand_frame_t* frame, stand_direct_spe
     command->sequence = frame->payload[0];
     command->axis_id = axis;
     command->rpm = (int16_t)prv_read_le16(&frame->payload[2]);
-    command->duration_ms = prv_read_le16(&frame->payload[4]);
+    command->duration_ms = prv_read_le32(&frame->payload[4]);
     return true;
 }
 
+bool stand_frame_parse_speed_limit(const stand_frame_t* frame, stand_speed_limit_t* command) {
+    if (frame == NULL || command == NULL || frame->command != STAND_CMD_SPEED_LIMIT ||
+        frame->length != STAND_SPEED_LIMIT_PAYLOAD_LEN) {
+        return false;
+    }
+    const uint8_t axis = frame->payload[1];
+    if (axis >= STAND_DIRECT_AXIS_COUNT) {
+        return false;
+    }
+    command->sequence = frame->payload[0];
+    command->axis_id = axis;
+    command->limit_rpm = prv_read_le16(&frame->payload[2]);
+    return true;
+}
+
+size_t stand_frame_build_speed_limit_ack(uint8_t* out, const stand_speed_limit_t* command) {
+    if (out == NULL || command == NULL) {
+        return 0U;
+    }
+    uint8_t payload[STAND_SPEED_LIMIT_PAYLOAD_LEN];
+    payload[0] = command->sequence;
+    payload[1] = command->axis_id;
+    prv_write_le16(&payload[2], (int16_t)command->limit_rpm);
+    return stand_frame_encode(out, STAND_CMD_SPEED_LIMIT_ACK, payload, sizeof(payload));
+}
+
 bool stand_frame_parse_track_offset(const stand_frame_t* frame, stand_track_offset_t* offset) {
-    if (frame == NULL || offset == NULL || frame->command != STAND_CMD_TRACK_OFFSET || frame->length != 7) {
+    if (frame == NULL || offset == NULL || frame->command != STAND_CMD_TRACK_OFFSET ||
+        frame->length != STAND_TRACK_OFFSET_PAYLOAD_LEN) {
         return false;
     }
     offset->lease = prv_read_le16(&frame->payload[0]);
-    offset->offset_x_cdeg = (int16_t)prv_read_le16(&frame->payload[2]);
-    offset->offset_y_cdeg = (int16_t)prv_read_le16(&frame->payload[4]);
+    offset->offset_x_cdeg = (int32_t)prv_read_le32(&frame->payload[2]);
+    offset->offset_y_cdeg = (int32_t)prv_read_le32(&frame->payload[6]);
     return true;
 }
 
@@ -239,18 +279,18 @@ bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_c
     }
     const uint8_t block_axis = p[pos];
     const uint8_t block_count = p[pos + 1];
-    const uint16_t block_len =
-        (uint16_t)STAND_TRAJECTORY_BLOCK_HEADER_LEN + (uint16_t)block_count * STAND_KEYFRAME_LEN;
+    const size_t block_len =
+        (size_t)STAND_TRAJECTORY_BLOCK_HEADER_LEN + (size_t)block_count * STAND_KEYFRAME_LEN;
     if (pos + block_len > total || block_count > STAND_TRAJECTORY_MAX_KEYFRAMES) {
         return false; /* 帧内布局非法：关键帧越界或超出单帧容量。 */
     }
-    uint8_t kf_pos = (uint8_t)(pos + STAND_TRAJECTORY_BLOCK_HEADER_LEN);
+    size_t kf_pos = pos + STAND_TRAJECTORY_BLOCK_HEADER_LEN;
     for (uint8_t i = 0; i < block_count; ++i) {
-        block->keyframes[i].delta_ms = prv_read_le16(&p[kf_pos]);
-        block->keyframes[i].position_cdeg = (int16_t)prv_read_le16(&p[kf_pos + 2]);
-        block->keyframes[i].tangent_in = (int16_t)prv_read_le16(&p[kf_pos + 4]);
-        block->keyframes[i].tangent_out = (int16_t)prv_read_le16(&p[kf_pos + 6]);
-        kf_pos = (uint8_t)(kf_pos + STAND_KEYFRAME_LEN);
+        block->keyframes[i].delta_ms = prv_read_le32(&p[kf_pos]);
+        block->keyframes[i].position_cdeg = (int32_t)prv_read_le32(&p[kf_pos + 4]);
+        block->keyframes[i].tangent_in = (int32_t)prv_read_le32(&p[kf_pos + 8]);
+        block->keyframes[i].tangent_out = (int32_t)prv_read_le32(&p[kf_pos + 12]);
+        kf_pos += STAND_KEYFRAME_LEN;
     }
     cursor->offset = (uint8_t)(cursor->offset + block_len);
     block->axis_id = block_axis;
@@ -290,11 +330,10 @@ bool stand_frame_validate_trajectory(const stand_frame_t* frame, stand_trajector
     return (seen == header->axis_mask) && (cursor.offset + STAND_TRAJECTORY_HEADER_LEN == frame->length);
 }
 
-/* 受理回执保留原有字节布局。 */
-size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint16_t duration_ms) {
-    uint8_t payload[STAND_ACK_PAYLOAD_LEN] = {sequence, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    payload[3] = (uint8_t)(duration_ms & 0xFF);
-    payload[4] = (uint8_t)((duration_ms >> 8) & 0xFF);
+/* 受理回执：seq + 2 字节保留 + u32 预计时长 + 2 字节保留。 */
+size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint32_t duration_ms) {
+    uint8_t payload[STAND_ACK_PAYLOAD_LEN] = {sequence, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    prv_write_le32(&payload[3], duration_ms);
     return stand_frame_encode(out, STAND_CMD_TRAJECTORY_ACK, payload, sizeof(payload));
 }
 
@@ -315,20 +354,20 @@ size_t stand_frame_build_motion_error(uint8_t* out, const stand_motion_failure_t
     return stand_frame_encode(out, STAND_CMD_MOTION_ERROR, payload, sizeof(payload));
 }
 
+/* 0x85 反馈：三轴 i32 角度 + u32 剩余时间 + 状态/时钟，支持多圈。 */
 size_t stand_frame_build_feedback(uint8_t* out, const stand_feedback_t* feedback) {
+    if (out == NULL || feedback == NULL) {
+        return 0U;
+    }
     uint8_t payload[STAND_FEEDBACK_PAYLOAD_LEN];
     for (uint8_t axis = 0; axis < 3; ++axis) {
-        prv_write_le16(&payload[axis * 2], feedback->measured_cdeg[axis]);
-        prv_write_le16(&payload[6 + axis * 2], feedback->target_cdeg[axis]);
+        prv_write_le32(&payload[axis * 4], (uint32_t)feedback->measured_cdeg[axis]);
+        prv_write_le32(&payload[12 + axis * 4], (uint32_t)feedback->target_cdeg[axis]);
     }
-    payload[12] = (uint8_t)(feedback->queue_remaining_ms & 0xFF);
-    payload[13] = (uint8_t)((feedback->queue_remaining_ms >> 8) & 0xFF);
-    payload[14] = feedback->status;
-    payload[15] = 0x00;
-    payload[16] = (uint8_t)(feedback->mcu_clock & 0xFF);
-    payload[17] = (uint8_t)((feedback->mcu_clock >> 8) & 0xFF);
-    payload[18] = (uint8_t)((feedback->mcu_clock >> 16) & 0xFF);
-    payload[19] = (uint8_t)((feedback->mcu_clock >> 24) & 0xFF);
-    payload[20] = 0x00;
+    prv_write_le32(&payload[24], feedback->queue_remaining_ms);
+    payload[28] = feedback->status;
+    payload[29] = 0x00;
+    prv_write_le32(&payload[30], feedback->mcu_clock);
+    payload[34] = 0x00;
     return stand_frame_encode(out, STAND_CMD_FEEDBACK, payload, sizeof(payload));
 }

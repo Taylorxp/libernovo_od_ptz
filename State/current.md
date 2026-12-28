@@ -1,5 +1,34 @@
 # 当前状态
 
+## 2026-12-28 BLE 多圈协议 v2：移除角度包络、i32 角度/u32 时长与速度限幅配置（COM3 编译烧录 + 真实 BLE 14/14 验证）
+
+- 需求/用户确认：BLE 控制三轴需支持多圈角度与速度，确认方案为三轴全部移除软件包络、直接修改现有线格式、新增 BLE 速度限幅配置命令、并覆盖 0xA0/0xB0/0xB1/0xA6/0x85 全部指令。
+- 协议破坏性变更（不兼容 v1 主机/旧固件）：
+  - 角度统一 `i32 cdeg`（±2147483648，约 ±2147 万°），时长统一 `u32 ms`（1~4294967295）；`0xA0` 关键帧 16 B（`dtMs:u32,posCdeg:i32,tanIn:i32,tanOut:i32`），`0xA1` 9 B，`0xA6` 11 B（i32 offsetX/Y），`0xB0` 11 B，`0xB1` 8 B，`0x85` 35 B（三轴实测/目标 i32 + queueRemainingMs u32 + status + clock + reserved）。
+  - 新增 `0xB2` 设置速度限幅（4 B：seq/axisId/limitRpm:u16）与 `0xB3` 回执（4 B）；成功回 B3、失败回 A8；仅使能且全局无活动/候补轨迹/直接速度时允许，运行期生效不持久化。范围：FOC axis0/2 1~3000 RPM（默认 382），M3 axis1 1~21 RPM（默认 16）。
+  - 三轴软件安全包络（原 axis0 ±90°、axis1 −45…+90°、axis2 −100…+90°）移除，角度仅受 i32 cdeg 范围约束；机械限位由主机保证。
+  - `0xA0` 切线限幅由固定 ±6000 cdps 改为按该轴当前速度限幅换算（RPM×600 cdps），Hermite 插值改双精度以支持 u32 长时长与多圈。
+- 代码改动：
+  - `main/stand/stand_frame.h/.c`：v2 常量、i32/u32 编解码、0xA0/A1/A6/B0/B1/0x85 新布局、新增 `0xB2`/`0xB3` 解析与回执组包。
+  - `main/stand/stand_motion.c/.h`：移除 `min_cdeg/max_cdeg` 与包络限幅；i32 角度/u32 时长；切线按轴速度限幅饱和；`prv_handle_speed_limit()`；`0xB1` 按当前轴限幅校验；反馈 i32 饱和与 u32 剩余时间；A6 偏移 i32 多圈无包络；`prv_sequence_busy` 纳入 B3 回执。
+  - `main/brushed/brushed_motor.h/.c`：新增运行时限幅 `velocity_limit_rpm`（默认 16、范围 1~21）与 `brushed_motor_set/get_velocity_limit_rpm()`；`prv_clamp_velocity_target()` 改用运行时限幅，调低限幅时同步收敛当前/排队速度目标；前馈仍按 16 RPM/97% 标定基准。
+  - `tools/ble_debug.html` 与 `tools/ble_debug_ios.html` 升至 2.0.0：协议核心 v2、解除旧包络/i16/u16 输入限制、多圈角度与 u32 时长输入、新增 0xB2 设置限幅 UI 与 0xB3 回执显示；桌面自检 49/49、iOS 自检 48/48 通过且脚本语法检查通过。
+  - `tools/stand_frame_test.c`：更新为新格式 CRC 向量与解析/边界测试（多圈 720°、i32 极值拒绝、u32 长时长、B2/B3、三轴 110 B 帧等），`stand_frame_test: all checks passed`。
+  - 文档同步：`docs/PTZ_STAND_BLE_2AXIS.md`（v2 布局、0xB2/0xB3、MTU≥43、兼容说明）、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`（标注旧 v1 向量仅历史）、`AGENTS.md`、`State/pitfalls.md`、`State/current.md`。
+- 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8f390 = 586,640 B；`idf.py -p COM3 flash` 写入 586,640 B，`Hash of data verified`；启动后 `M3 GET` `enc_ok=1 enc_inv=1`。
+- 真实 BLE 验证（Windows + bleak 2.1.1，OD-PTZ，MTU=256，临时脚本 `od_ptz_ble_v2_test.py`，14/14 通过）：
+  - `0xB2` axis1 limit=10 回 `0xB3`（limit=10），随后 `0xB1` 11 RPM 回 A8 RANGE；`0xB2` limit=22 回 A8 RANGE；恢复 16；`0xB2` axis0 limit=300/382 均回 B3；`0xB1` rpm=0 回 A8 RANGE。
+  - `0xB1` axis1 6 RPM 定时 1500 ms：A1 dur=1500、A7，实测 0→约 5479 cdeg。
+  - `0xB0` axis1 绝对 72000 cdeg（720°）4000 ms：A1 dur=4900、A7，`0x85` measuredAxis1=72000、targetAxis1=72000（越过旧 ±32767 截断）。
+  - `0xB0` axis1 相对 +36000 cdeg：A7，measured=108016、target=108000，误差 ≤20 cdeg。
+  - `0xB1` axis1 5 RPM 持续 + 0xA0 停止帧：A1 dur=0，运行约 1.2 s 位移约 3674 cdeg，停止帧回 A8 STOPPED（phase=1, reason=9）。
+  - `0xA0` axis1 多圈两关键帧到 144000 cdeg（1440°）4500 ms：A1 dur=5400、A7，实测 143992 cdeg。
+  - `0xA6` 11 B i32 offsetY=+800 会话伺服：measuredAxis1 143992→145283；0x81 关闭后停止。
+  - `0xB0` axis1 绝对 0 cdeg 15000 ms 回零：A7，实测回到 0。
+- 结束状态：串口 `M1 GET`/`M2 GET` 均 `vel_lim=382.000`，`M3 GET state=0 pos=0.0000 fault=0 stop=disabled by command`，`STATS foc_hwm=2528 console_hwm=2140 brushed_hwm=2776 heap=8613411 heap_min=8577016`。
+- 遗留风险：协议 v2 与旧 iOS App/v1 主机不兼容；`0x85` 39 B 帧需 ATT MTU ≥43（固件首选 256，已验证 MTU=256）；三轴无软件包络，机械/线缆保护由主机保证；`0xB2` 对 M3 仅作用于速度模式（A0/B0 位置环速度参考仍固定约 16 RPM），FOC 限幅会影响其位置轨迹速度限幅与切线/0xB1 校验；限幅不持久化，重启恢复默认；未做 M1/M2 多圈大角度实机运动（仅配置回执与协议/自检验证）。
+
+
 ## 2026-12-27 修复 M3 编码器 PCNT 持续旋转丢计数（COM3 编译烧录并多圈实测）
 
 - 需求/用户确认：有刷电机 M3 减速末端输出轴需正确计量整圈 360° 及任意角度，包括超过 360° 的多圈正反向旋转与定位。
@@ -10,7 +39,7 @@
   - `M3 MODE VELOCITY 6` + `ENABLE` 正转约 1.5 圈：cnt 0→6921（停止滑行后 pos=9.6894 rad ≈ 555°），连续越过 1024/2048/3072/4096/6144 无清零折返，90°~540° 里程碑计数线性；`M3 STOP` 后 idle/en=0，最大电流 0.502 A，无故障。
   - `M3 MODE VELOCITY -6` + `ENABLE` 反转约 1.5 圈：cnt 0→-6926（pos=-9.6964 rad ≈ -555°），与正向对称、无折返；最大电流 0.457 A，无故障。
   - `M3 MODE POSITION` 多圈绝对定位（保持运行用 `M3 TARGET` 依次切换）：720°（4π=12.5664 rad）到位 pos=12.5664、cnt=8976（=2×4488，整两圈计数与 4488 counts/转一致）；450° 到位 pos=7.8512、cnt=5608（理论 5610，差 2 counts 对应死区 0.005 rad，实测误差 0.0028 rad）；-450° 到位 pos=-7.8526、cnt=-5609（误差 0.0014 rad）；回到 0° 到位 pos=0.0042、cnt=3。全程无故障，最大电流 0.575 A，结束 `M3 STOP` 后 idle/en=0。
-- 遗留风险：BLE `0x85` 的 measuredAxis1 为 int16 cdeg，`main/stand/stand_motion.c` 在 ±32767 cdeg（±327.67°）处饱和截断，且 BLE axis1 软件包络仍为 -45°…+90°，因此 BLE/网页层尚不能直接上报或下发超过 ±327.67° 的角度；串口 `M3 ENC`/`TELE id=3` 与内部 `position_rad`（double）及位置环已支持无界多圈（int32 累计约 ±4.7 万圈后溢出，实际可忽略）。watch point 补偿依赖 ISR 在多次折返前响应；当前满速约 1571 counts/s，单次限值间隔约 0.65 s，裕量充足。未做长时老化与编码器失效注入。
+- 遗留风险：BLE `0x85` 的 measuredAxis1 为 int16 cdeg，`main/stand/stand_motion.c` 在 ±32767 cdeg（±327.67°）处饱和截断，且 BLE axis1 软件包络仍为 -45°…+90°，因此 BLE/网页层尚不能直接上报或下发超过 ±327.67° 的角度；串口 `M3 ENC`/`TELE id=3` 与内部 `position_rad`（double）及位置环已支持无界多圈（int32 累计约 ±47.8 万圈后溢出，实际可忽略）。watch point 补偿依赖 ISR 在多次折返前响应；当前满速约 1571 counts/s，单次限值间隔约 0.65 s，裕量充足。未做长时老化与编码器失效注入。
 
 ## 2026-12-26 M3 有刷电机（axis1/tilt）BLE 角度包络放宽为 −45°~+90°（COM3 编译烧录）
 
