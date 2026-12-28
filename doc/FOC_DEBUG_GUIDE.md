@@ -100,12 +100,12 @@ M1/M2 FOC 命令：
 - 使能 / 关闭 / 停止 / 心跳：`M1 ENABLE`、`M1 DISABLE`、`M1 STOP`、`M1 HEARTBEAT`
 - 运行中改目标：`M1 TARGET 20`（速度 RPM / 位置 rad，同时刷新心跳）
 - 重新对齐：`M1 ALIGN`
-- 速度环 PID：`M1 PID VEL 0.1 5 0`
+- 速度环 PID：`M1 PID VEL 0.2 5 0.001`
 - 位置环 PID：`M1 PID ANG 8 0 0.1`
 - 限幅：`M1 LIMIT 5 382`（电压限幅 0.1~供电电压；速度限幅 RPM，范围 1~3000）
 - 轨迹加速度：`M1 ACCEL 60`（RPM/s，范围 1~30000）
 - 速度环电压斜坡：`M1 RAMP 1000`（V/s）
-- 速度低通：`M1 LPF 0.01`
+- 速度低通：`M1 LPF 0.02`
 - 电机参数：`M1 MOTOR 7 12`
 - 遥测频率：`TELEM 50`
 - 读取参数 / 资源统计 / 版本 / 帮助：`M1 GET`、`STATS`、`VER`、`HELP`

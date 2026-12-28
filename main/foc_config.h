@@ -92,15 +92,15 @@ enum {
 /* RPM 到 rad/s 的换算系数：2*pi/60；反向换算为其倒数。 */
 #define FOC_RPM_TO_RAD_S                    0.10471975511965977f
 #define FOC_RAD_S_TO_RPM                    9.549296585513721f
-/* 速度环增益按实机调参收敛：P=0.1、I=5、D=0，避免 I=20 时输出饱和振荡。 */
-#define FOC_DEFAULT_VEL_LOOP_KP             0.1f
+/* 速度环增益按实机调参收敛：P=0.2、I=5、D=0.001，LPF 0.02 s，抑制低速量化抖动。 */
+#define FOC_DEFAULT_VEL_LOOP_KP             0.2f
 #define FOC_DEFAULT_VEL_LOOP_KI             5.0f
-#define FOC_DEFAULT_VEL_LOOP_KD             0.0f
+#define FOC_DEFAULT_VEL_LOOP_KD             0.001f
 /* 位置环增益实机标定：P=8、D=0.1 稳定无饱和（默认 P=20/D=0.5 会抖振）。 */
 #define FOC_DEFAULT_ANGLE_LOOP_KP           8.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KI           0.0f
 #define FOC_DEFAULT_ANGLE_LOOP_KD           0.1f
-#define FOC_DEFAULT_VELOCITY_LPF_TC_S       0.01f
+#define FOC_DEFAULT_VELOCITY_LPF_TC_S       0.02f
 #define FOC_DEFAULT_ALIGN_VOLTAGE_V         3.0f
 
 #ifdef __cplusplus

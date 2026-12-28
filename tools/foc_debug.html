@@ -718,9 +718,9 @@
       <h2><span class="axis-tag-pan">M1 水平 pan</span> 参数调试</h2>
       <h3>速度环 PID</h3>
       <div class="field-row">
-        <label>P <input id="m1VelKp" type="number" step="0.01" value="0.1"></label>
+        <label>P <input id="m1VelKp" type="number" step="0.01" value="0.2"></label>
         <label>I <input id="m1VelKi" type="number" step="0.1" value="5"></label>
-        <label>D <input id="m1VelKd" type="number" step="0.01" value="0"></label>
+        <label>D <input id="m1VelKd" type="number" step="0.001" value="0.001"></label>
         <button id="m1BtnSetVelPid">下发速度环 PID</button>
       </div>
       <h3>位置环 PID</h3>
@@ -743,7 +743,7 @@
         <button id="m1BtnSetRamp">下发斜坡</button>
       </div>
       <div class="field-row">
-        <label>LPF 时间常数 <input id="m1LpfTc" type="number" step="0.001" value="0.01"></label>
+        <label>LPF 时间常数 <input id="m1LpfTc" type="number" step="0.001" value="0.02"></label>
         <button id="m1BtnSetLpf">下发 LPF</button>
       </div>
       <h3>电机参数</h3>
@@ -759,9 +759,9 @@
       <h2><span class="axis-tag-tilt" style="color: var(--series-2);">M2 横滚 roll</span> 参数调试</h2>
       <h3>速度环 PID</h3>
       <div class="field-row">
-        <label>P <input id="m2VelKp" type="number" step="0.01" value="0.1"></label>
+        <label>P <input id="m2VelKp" type="number" step="0.01" value="0.2"></label>
         <label>I <input id="m2VelKi" type="number" step="0.1" value="5"></label>
-        <label>D <input id="m2VelKd" type="number" step="0.01" value="0"></label>
+        <label>D <input id="m2VelKd" type="number" step="0.001" value="0.001"></label>
         <button id="m2BtnSetVelPid">下发速度环 PID</button>
       </div>
       <h3>位置环 PID</h3>
@@ -784,7 +784,7 @@
         <button id="m2BtnSetRamp">下发斜坡</button>
       </div>
       <div class="field-row">
-        <label>LPF 时间常数 <input id="m2LpfTc" type="number" step="0.001" value="0.01"></label>
+        <label>LPF 时间常数 <input id="m2LpfTc" type="number" step="0.001" value="0.02"></label>
         <button id="m2BtnSetLpf">下发 LPF</button>
       </div>
       <h3>电机参数</h3>
