@@ -1,5 +1,14 @@
 # 坑点记录
 
+## 2026-12-27 M3 PCNT 开启 accum_count 但缺少高低限 watch point 导致持续旋转角度折返（已修复并 COM3 多圈验证）
+
+- 现象：M3 有刷电机短程往复定位/速度闭环测试正常，但持续同向旋转时减速末端输出轴角度错误；输出轴每转约 82°（1024 counts）出现计数跳回/循环，且 50 ms 速度窗口在折返拍出现反向尖峰。
+- 原因：`main/brushed/brushed_encoder.c` 只设置 `high_limit=1023`、`low_limit=-1024` 与 `accum_count=1`，没有调用 `pcnt_unit_add_watch_point()`。ESP-IDF v6.0.3 `esp_driver_pcnt/src/pulse_cnt.c` 中 `pcnt_new_unit()` 在 `:266` 调用 `pcnt_ll_disable_all_events()` 关闭所有事件使能位，`:297` 虽使能 unit 中断，但 `thr_h_lim_en_un`/`thr_l_lim_en_un` 仍为 0；只有 `pcnt_unit_add_watch_point()` 在 `:595/:605` 打开高低限事件。硬件到限仍自动清零（`docs/en/api-reference/peripherals/pcnt.rst:321-329` 明确要求 accum_count 必须再注册高低限 watch point），由于 ISR 不执行，`unit->accum_value` 始终为 0，`pcnt_unit_get_count()`（`:497-517`）的补偿分支也读不到屏蔽中断状态，返回的只是 ±1024 内原始计数。
+- 处理：在 `brushed_encoder_init()` 的 `pcnt_unit_enable()` 之前为 `BRUSHED_ENC_PCNT_HIGH_LIMIT` 和 `BRUSHED_ENC_PCNT_LOW_LIMIT` 各注册一次 watch point，失败时记录 `pcnt watch point config failed` 并走原有 `init_fail` 回收；同步修正相关注释。保持 ±1024 限值（满速约 1571 counts/s，中断约 0.65 s/次）。
+- 证据：修复前代码无任何 `pcnt_unit_add_watch_point` 调用；修复后 COM3 实机 `M3 ZERO` 后 `M3 MODE VELOCITY ±6` 连续 ±1.5 圈，cnt 连续到 ±692x、pos 到约 ±9.69 rad（±555°）无 1024 折返；`M3 MODE POSITION` 依次 720°/450°/-450°/0° 均到位（720° 时 cnt=8976=2×4488，450° 时 cnt=5608，理论 5610 在 0.005 rad 死区内），最大电流 0.575 A、无故障；日志见 `State/current.md` 与临时目录 `od_ptz_m3_verify.log`。
+- 当前状态：已编译烧录 COM3（`build/od_ptz.bin` 0x8efa0 = 585,632 B），多圈正反向连续旋转与多圈绝对定位实测通过；测试结束 M3 idle/en=0。
+- 遗留风险：BLE `0x85` measuredAxis1 为 int16 cdeg，`stand_motion.c` 在 ±32767 cdeg（±327.67°）截断，BLE axis1 包络仍为 -45°…+90°，BLE 层不支持上报/下发超过 ±327.67° 的角度；串口与内部 position_rad/位置环已支持无界多圈。watch point 补偿依赖限值事件中断及时响应，若 Cache 长期关闭超过多次折返时间才会丢数；未做长时老化与编码器失效注入。
+
 ## 2026-12-26 BLE 0xB0/0xB1 直接控制实现取舍与断连时延（已实现并真实 BLE 验证）
 
 - 实现方式：0xB0 直接角度不新建轨迹执行器，而是把“绝对/相对目标”换算成 2 个关键帧（起点=受理时实测角限幅到包络，终点=目标，切线 0），复用 A0 的轨迹插值、±20 cdeg/200 ms 验收、M3 末段精定位、A1/A7/A8 与替换/停止语义；这样三轴（M1/M2 FOC、M3 有刷）行为一致，避免重复状态机。

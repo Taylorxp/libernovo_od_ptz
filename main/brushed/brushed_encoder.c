@@ -4,8 +4,9 @@
  *
  * ESP32-S3 的 4 个 PCNT unit 全部空闲（FOC 双电机走 AS5600 I2C），M3
  * 独占一个 unit：通道 0 以 ENC_A 为边沿/ENC_B 为电平，通道 1 对调，
- * 构成 4 倍频正交解码。计数上下限对称设置并由 accum_count 自动扩展，
- * pcnt_unit_get_count 直接返回扩展后的累计值。
+ * 构成 4 倍频正交解码。计数到上下限时硬件自动清零，必须把上下限注册为
+ * watch point 才会触发中断，由 accum_count 的 ISR 累加补偿后，
+ * pcnt_unit_get_count 才返回跨限值连续的累计值。
  *
  * 集电极开漏输出：两引脚配置为输入并启用内部上拉（约 45kΩ）；满速每
  * 通道约 393Hz，上升时间裕量充足。毛刺滤波窗口 1µs，远小于最小信号
@@ -25,7 +26,7 @@
 
 static const char* TAG = "[brushed_enc]";
 
-/* 计数上下限：溢出由 accum_count 扩展，限值只影响内部折返粒度。 */
+/* 计数上下限：到达限值时硬件清零，由 accum_count 配合 watch point 事件累加补偿。 */
 enum {
     BRUSHED_ENC_PCNT_LOW_LIMIT = -1024,
     BRUSHED_ENC_PCNT_HIGH_LIMIT = 1023,
@@ -136,6 +137,17 @@ esp_err_t brushed_encoder_init(void) {
     err = pcnt_unit_set_glitch_filter(s_encoder.unit, &filter);
     if (err != ESP_OK) {
         APP_LOGE(TAG, "pcnt glitch filter failed, err=%d", (int)err);
+        goto init_fail;
+    }
+
+    /* accum_count 不会自动开启限值事件，必须显式注册上下限 watch point，
+     * 否则硬件到限清零后累计值不补偿，持续同向旋转会周期性丢计数。 */
+    err = pcnt_unit_add_watch_point(s_encoder.unit, BRUSHED_ENC_PCNT_HIGH_LIMIT);
+    if (err == ESP_OK) {
+        err = pcnt_unit_add_watch_point(s_encoder.unit, BRUSHED_ENC_PCNT_LOW_LIMIT);
+    }
+    if (err != ESP_OK) {
+        APP_LOGE(TAG, "pcnt watch point config failed, err=%d", (int)err);
         goto init_fail;
     }
 

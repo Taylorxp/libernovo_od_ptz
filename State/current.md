@@ -1,5 +1,17 @@
 # 当前状态
 
+## 2026-12-27 修复 M3 编码器 PCNT 持续旋转丢计数（COM3 编译烧录并多圈实测）
+
+- 需求/用户确认：有刷电机 M3 减速末端输出轴需正确计量整圈 360° 及任意角度，包括超过 360° 的多圈正反向旋转与定位。
+- 根因：`main/brushed/brushed_encoder.c` 的 PCNT 仅开启 `accum_count=1`，未调用 `pcnt_unit_add_watch_point()` 注册高低限（1023/-1024）。ESP-IDF v6.0.3 `pcnt_new_unit()` 会调用 `pcnt_ll_disable_all_events()` 关闭限值事件使能位，只有 `pcnt_unit_add_watch_point()` 才打开 `thr_h_lim_en_un`/`thr_l_lim_en_un`；硬件到限仍自动清零但 ISR 不执行、`accum_value` 不累加，`pcnt_unit_get_count()` 只返回 ±1024 内原始硬件计数，持续同向旋转约每 1024 counts（输出轴约 82.1°）折返丢计数。详见 `State/pitfalls.md`。
+- 改动：`main/brushed/brushed_encoder.c` 在 `brushed_encoder_init()` 中、`pcnt_unit_enable()` 前对 `BRUSHED_ENC_PCNT_HIGH_LIMIT` 与 `BRUSHED_ENC_PCNT_LOW_LIMIT` 各调用一次 `pcnt_unit_add_watch_point()`，失败时记录 `pcnt watch point config failed` 并走现有 `init_fail` 回收；同步修正文件头与限值枚举注释。未改换算比例（3PPR×374×4=4488 counts/输出轴转）、控制环、协议或引脚。
+- 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8efa0 = 585,632 B（上一版 584,960 B）；`idf.py -p COM3 flash` 写入 585,632 B，`Hash of data verified`；启动后 `M3 GET` 显示 `enc_ok=1 enc_inv=1`，`STATS` 资源 `foc_hwm=2576 console_hwm=2092 brushed_hwm=3016 heap=8613755 heap_min=8577388`（与上一版持平）。
+- 实机多圈验证（COM3 串口，`M3 ZERO` 后默认速度环 Kp=1.2/Ki=50.0，50 ms 轮询 `M3 GET` 兼作心跳，安全监测电流/堵转/故障）：
+  - `M3 MODE VELOCITY 6` + `ENABLE` 正转约 1.5 圈：cnt 0→6921（停止滑行后 pos=9.6894 rad ≈ 555°），连续越过 1024/2048/3072/4096/6144 无清零折返，90°~540° 里程碑计数线性；`M3 STOP` 后 idle/en=0，最大电流 0.502 A，无故障。
+  - `M3 MODE VELOCITY -6` + `ENABLE` 反转约 1.5 圈：cnt 0→-6926（pos=-9.6964 rad ≈ -555°），与正向对称、无折返；最大电流 0.457 A，无故障。
+  - `M3 MODE POSITION` 多圈绝对定位（保持运行用 `M3 TARGET` 依次切换）：720°（4π=12.5664 rad）到位 pos=12.5664、cnt=8976（=2×4488，整两圈计数与 4488 counts/转一致）；450° 到位 pos=7.8512、cnt=5608（理论 5610，差 2 counts 对应死区 0.005 rad，实测误差 0.0028 rad）；-450° 到位 pos=-7.8526、cnt=-5609（误差 0.0014 rad）；回到 0° 到位 pos=0.0042、cnt=3。全程无故障，最大电流 0.575 A，结束 `M3 STOP` 后 idle/en=0。
+- 遗留风险：BLE `0x85` 的 measuredAxis1 为 int16 cdeg，`main/stand/stand_motion.c` 在 ±32767 cdeg（±327.67°）处饱和截断，且 BLE axis1 软件包络仍为 -45°…+90°，因此 BLE/网页层尚不能直接上报或下发超过 ±327.67° 的角度；串口 `M3 ENC`/`TELE id=3` 与内部 `position_rad`（double）及位置环已支持无界多圈（int32 累计约 ±4.7 万圈后溢出，实际可忽略）。watch point 补偿依赖 ISR 在多次折返前响应；当前满速约 1571 counts/s，单次限值间隔约 0.65 s，裕量充足。未做长时老化与编码器失效注入。
+
 ## 2026-12-26 M3 有刷电机（axis1/tilt）BLE 角度包络放宽为 −45°~+90°（COM3 编译烧录）
 
 - 需求：有刷电机 M3（axis1/pitch/tilt）作为升降，理论角度 0~90°，现放宽软件安全包络为 −45°…+90°。
