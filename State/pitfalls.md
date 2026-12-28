@@ -1,5 +1,26 @@
 # 坑点记录
 
+## 2026-12-28 FOC 低速抖动与“加长速度估计窗口”反例（已修复并 COM3/BLE 验证）
+
+- 现象：两台 FOC 默认参数下运动期间抖动明显；BLE `0xB1 axis2 20 RPM` 定量改前 `vel_mean≈19.7、std≈3.0 RPM`（范围约 11~27 RPM），慢速位置段有大摆幅波动。
+- 根因：AS5600 低速计数量化 + 自适应速度估计短窗口（`FOC_SPEED_HISTORY_SIZE=32`、`FOC_SPEED_MIN_COUNTS=8`、`FOC_SPEED_MAX_WINDOW_US=20000`）使速度反馈噪声大，旧默认速度环 `P=0.1/I=5/D=0`、LPF 0.01 s 抑制不足。
+- 反例（重要）：不要靠加长估计窗口解决——试过 64 样本/32 counts/50 ms 后 20 RPM 实测 `mean=12.9、std=20.6`，电机 burst 式走走停停，窗口延迟降低相位裕度诱发振荡；已还原为 32/8/20000。正确方向是调速度环：`P=0.2/I=5/D=0.001` + LPF 0.02 s。
+- 注意 D 项取舍：`D=0.002` 低速 std 可到约 1.5，但慢速位置跟踪变慢，10800°/慢速 360° 出现 `A8 超时未到位`，弃用；`P=0.3`/`I=10` 振荡明显。
+- 处理：`foc_config.h` 默认 `FOC_DEFAULT_VEL_LOOP_KP 0.2`、`FOC_DEFAULT_VEL_LOOP_KD 0.001`、`FOC_DEFAULT_VELOCITY_LPF_TC_S 0.02`；`tools/foc_debug.html` 默认值与 `doc/FOC_DEBUG_GUIDE.md` 示例同步。`od_ptz.bin` 0x8f890 烧录 COM3。
+- 证据：改后 BLE 20 RPM `mean=19.74、std=1.70`；382 RPM 满速 A7 无超速；axis0 10800° 11.39/11.45 s A7、A0 三轴 11.51 s 全 A7、慢速 360° A7，无 fault。
+- 当前状态：已编译烧录 COM3 并验证，三轴 idle/en=0；改动尚未提交。
+- 遗留风险：`0xA8 驱动故障` 在已测路径不再复现；现场若再报需具体操作参数 + 串口 `TELE id=1/2` 的 `stop=` 才能定位（疑似上电对齐 `encoder_measurement_gap`、真实阻挡/电压饱和或未复现指令组合）。
+
+## 2026-12-28 FOC 位置环缺速度前馈导致长行程/高速触发外部扰动误报驱动故障（已修复并实机验证）
+
+- 现象：BLE 控制无刷 axis2（M2）执行 10800° 报 `0xA8 执行失败 seq=... axis2 驱动故障（触发 axis2）`（phase=1、reason=6）；机械无阻挡时也出现。
+- 原因：`main/foc/foc_motor.c` `prv_run_tick()` 位置模式中 `angle_pid` P 控制（Kp=8，Ki=0）输出速度目标没有轨迹速度前馈；跟踪速度 v 时稳态位置误差约 v/Kp，默认 382 RPM/60 RPM/s 下 10800° 轨迹峰值 34.4 rad/s，滞后 4.3 rad > 200° `s_disturbance_limit_rad`，触发 `fault: external disturbance`；`stand_motion` 将 FOC FAULT 映射为 `STAND_ERROR_DRIVE`（reason=6）。
+- 处理：位置模式速度目标改为 `velocity_reference * position_time_scale + angle_pid(error)` 并限幅到 `±velocity_limit_rpm`；M3 位置模式速度上限改用运行时 `velocity_limit_rpm`；A0 最短时间估算改用 Hermite 采样弧长，M3/PTZ 估算同步运行时限速。
+- 证据：修复后 axis0 与 axis2 10800°（30 圈）1000 ms 计划均 A1→A7 约 11.1~11.5 s，无 fault，实测误差 ≤18 cdeg；回 0 成功；完整 BLE v2 回归 14/14；M3 limit=5 RPM 位置 60° 用时 2.36 s（limit=16 为 1.53 s），A1 估算同步 2900/1900 ms。
+- 当前状态：已编译烧录 COM3 并验证，设备三轴 STOP 后 idle/en=0；改动尚未提交。
+- 遗留风险：真实阻挡或力矩/电压不足仍会触发外部扰动/超速/反馈保护；FOC 与 M3 限幅仍有软件/硬件上限（3000/21 RPM）；M3 位置占空比按 16 RPM/97% 基准折算。
+
+
 ## 2026-12-28 BLE 到位超时未考虑 FOC/M3 物理最短运动时间导致误报 A8 超时（已修复并 COM3/BLE 验证）
 
 - 现象：页面执行 0xA0/0xB0 出现 `0xA8 执行失败 seq ... axis0 超时未到位（触发 axis0）`（phase=1、reason=8），但 axis0 实际在缓慢向目标移动。

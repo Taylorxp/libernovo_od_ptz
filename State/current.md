@@ -1,5 +1,45 @@
 # 当前状态
 
+## 2026-12-28 FOC 速度环默认参数重调抑制低速抖动（COM3 编译烧录 + BLE/串口验证）
+
+- 现象：两台 FOC（axis0/axis2）默认参数下低速运动抖动明显；以 BLE `0xB1 axis2 20 RPM` 定量，改前 `vel_mean≈19.7 RPM、std≈3.0 RPM`（范围约 11~27 RPM），慢速位置段也出现大摆幅低速波动。10800°（30 圈）长行程在位置前馈修复后不再复现 `0xA8 驱动故障`。
+- 根因：低速时 AS5600 计数量化叠加自适应速度估计短窗口（32 样本/8 counts/最大 20 ms），速度反馈噪声大；原默认速度环 `P=0.1/I=5/D=0`、LPF 0.01 s 对噪声抑制不足。
+- 失败尝试（已还原）：把速度估计窗口加长（`FOC_SPEED_HISTORY_SIZE=64`、`FOC_SPEED_MIN_COUNTS=32`、`FOC_SPEED_MAX_WINDOW_US=50000`）后 20 RPM 实测 `mean=12.9、std=20.6`，出现burst式走走停停，相位滞后诱发振荡；已恢复 32/8/20000 原值。
+- 最终改动：
+  - `main/foc_config.h`：默认速度环 `FOC_DEFAULT_VEL_LOOP_KP 0.1→0.2`、`FOC_DEFAULT_VEL_LOOP_KD 0→0.001`、`FOC_DEFAULT_VELOCITY_LPF_TC_S 0.01→0.02 s`（`KI` 保持 5）。
+  - `tools/foc_debug.html`：M1/M2 速度环 PID 输入默认值同步为 `0.2 / 5 / 0.001`（步进 0.001）、LPF 默认 `0.02`。
+  - `doc/FOC_DEBUG_GUIDE.md`：示例命令同步为新默认值。
+- 调参筛选：候选 `P=0.2/I=5/D=0.002` 虽把 20 RPM std 降到约 1.5，但慢速位置/10800° 出现 `A8 超时未到位`（慢速跟踪变慢），弃用；`P=0.3` 或 `I=10` 振荡明显；最终选 `P=0.2/I=5/D=0.001`。
+- 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8f890 = 587,920 B；`idf.py -p COM3 flash` 写入并 `Hash of data verified`。烧录后按既有流程串口持续读取下 `M1/M2 STOP + ALIGN` 恢复对齐。
+- 实机验证（真实 BLE + COM3 串口日志）：
+  - `M1 GET`/`M2 GET` 确认 `lpf=0.0200 vp=0.2000 vi=5.0000 vd=0.0010`。
+  - `0xB1 axis2 20 RPM`：`mean=19.74、std=1.70、min=15.90、max=22.73`（改前 std≈3.0），A7 结束，无 fault 日志。
+  - `0xB1 axis2 382 RPM`（满速）：A7，无超速/fault 日志。
+  - axis0 `0xB0` 绝对 1080000 cdeg（10800°）duration=1000 ms：A1→A7 约 11.39 s；回 0 约 11.45 s A7。axis2 同增益此前从零纯 10800° 实测 11.46/11.37 s A7。
+  - 慢速 360°/12 s 位置段：A7（dt≈12.36 s），回程 A7。
+  - `0xA0` 三轴联动（axis0/axis2 各 10800°、axis1=0）：三轴全部 A7，总耗时约 11.51 s，无 fault 日志。
+  - 结束状态：三轴 `STOP` 后 idle/en=0/fault=0。
+- 遗留风险：`0xA8 驱动故障` 在所有已测 10800°/A0/高速路径不再复现；若现场仍报，需提供具体操作（角度/时长/均速/0xB2 限幅/复位状态）并抓串口 `TELE id=1/2` 的 `stop=` 定位，疑似场景为上电对齐 `encoder_measurement_gap`、真实阻挡/电压饱和或尚未复现的指令组合。
+
+## 2026-12-28 FOC 位置环速度前馈、M3 位置限速与任意行程/速度支持（COM3 编译烧录 + BLE 验证）
+
+- 问题：无刷电机 axis2（M2）执行 10800° 报 `0xA8 执行失败 ... axis2 驱动故障（触发 axis2）`（phase=1、reason=6、cause=axis2）。
+- 根因：FOC 位置环仅有位置 P 控制（默认 `angle_kp=8`、`angle_ki=0`），速度指令只来自位置误差，稳态跟踪速度为 v 的轨迹需误差 `v/Kp`。默认速度限幅 382 RPM（40 rad/s）下滞后可达 5 rad（286°），10800°（188.5 rad）三角形轨迹峰值 34.4 rad/s 时滞后约 4.3 rad（246°）> 外部扰动阈值 `3.4907 rad`（200°），在约 4.4 s 触发 `fault: external disturbance`，BLE 层将 FOC 任意 FAULT 映射为 `STAND_ERROR_DRIVE`（reason=6）。该故障与机械限位无关，长行程/高速度下必然误触发。
+- 改动：
+  - `main/foc/foc_motor.c`：位置模式速度目标改为 `velocity_reference * position_time_scale` 前馈 + `angle_pid` 修正，并限幅到 `±velocity_limit_rpm` 对应 rad/s，再送入速度环 PID；保留 200° 外部扰动等保护。
+  - `main/brushed/brushed_motor.c`：M3 `BRUSHED_MODE_POSITION` 加速度上限由固定 `BRUSHED_LOADED_FULL_SPEED_RAD_S` 改为运行时 `velocity_limit_rpm` 换算 rad/s（默认 16、最大 21 RPM），占空比仍按 16 RPM/97% 基准折算并硬限 97%。
+  - `main/stand/stand_motion.c`：`prv_block_min_duration_ms()` 对关键帧 Hermite 曲线按 16 点/段采样弧长（先按轴切线限幅饱和），FOC 估算时间同步覆盖超调/往返；M3 估算改用运行时速度限幅与 16 RPM 取小值；`ptz_motion.c` tilt 时间估算同步使用该限速。
+  - `docs/PTZ_STAND_BLE_2AXIS.md`、`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`：同步 M3 位置限速、A1 估算与 FOC 位置前馈说明。
+- 编译/烧录：ESP-IDF v6.0.3 `idf.py build` 成功，`build/od_ptz.bin` 0x8f870 = 587,888 B；`idf.py -p COM3 flash` 写入并 `Hash of data verified`。注：烧录后硬复位时未及时打开串口读取，触发已有启动对齐日志阻塞问题导致 M1/M2 `encoder_measurement_gap`，通过串口持续读取下执行 `M1/M2 STOP + ALIGN` 恢复正常。
+- 实机验证（真实 BLE，COM3 串口日志同步监控）：
+  - axis2 `0xB0` 绝对 1080000 cdeg（10800°）、duration=1000 ms：A1 `durMs=11855`，约 11.49 s 后 A7 到位，实测 1079991 cdeg（误差在 20 cdeg 死区内），无 fault；`TELE id=2` 显示 trajectory 与角度差约 0.0015 rad；回 0 cdeg 同样 A7（11.43 s），无 fault。
+  - axis0 `0xB0` 绝对 1080000 cdeg（10800°）、duration=1000 ms：A1 `durMs=11855`，约 11.14 s 后 A7，实测 1079982 cdeg；回 0 约 11.56 s A7，无 fault。
+  - axis0 360°（3600 cdeg）回归 A7；完整 BLE v2 回归 14/14 通过。
+  - M3 `0xB2 axis1 limit=5 RPM` 后 `0xB0` 位置移动 6000 cdeg（60°）：A1 `durMs=2900`，2.36 s 到位；恢复 limit=16 后同动作 A1 `durMs=1900`，1.53 s 到位，证明位置模式使用运行时限速。
+  - `tools/stand_frame_test` 全部通过；结束三轴 `STOP` 均 idle/en=0，`STATS foc_hwm=2544 console_hwm=2220 brushed_hwm=3016 heap=8613435 heap_min=8577068`。
+- 遗留风险：外部扰动保护仍会在实际无法跟随轨迹（真实阻挡/力矩或电压不足）时触发；FOC 速度限幅可配 1~3000 RPM、M3 1~21 RPM 为软件/硬件上限；M3 位置模式按运行时限幅但占空比映射以 16 RPM/97% 为基准（超 16 RPM 靠 97% 上限）；启动对齐需串口主机及时读取（既有问题未在本轮改动）。
+
+
 ## 2026-12-28 BLE 到位超时按物理最短时间放宽（COM3 编译烧录 + BLE 复现/回归验证）
 
 - 现象：页面执行 0xA0/0xB0 时出现 `0xA8 执行失败 seq=0x3C axis0 超时未到位（触发 axis0）`（phase=1、reason=8、cause=axis0）。
@@ -502,7 +542,7 @@
 ### COM9 实机验证（直接证据，已重新编译烧录）
 
 - 上电：`motor=0 alignment done direction=-1 sweep_delta≈-0.885`，自动进入 `run`，电机 1 不再报故障；`motor=1`（电机 2）仍 `alignment motion not detected` 进入 fault，按用户要求暂不处理。
-- 速度闭环（默认 `P=0.1/I=5/D=0`、LPF 0.01 s）稳态统计：
+- 速度闭环（当时默认 `P=0.1/I=5/D=0`、LPF 0.01 s；2026-12-28 已改为 `P=0.2/I=5/D=0.001`、LPF 0.02 s）稳态统计：
   - 目标 5 rad/s：`vel_mean=5.17、vel_std=0.68、uq 饱和 0`；改目标 5 后 `vel_mean=5.08、vel_std=0.70`。
   - 目标 10 rad/s：`vel_mean=9.97、vel_std=0.80、uq 饱和 0`。
   - 目标 -5 rad/s：`vel_mean=-4.99、vel_std=0.74、uq 饱和 0`。
@@ -580,10 +620,10 @@ idf.py -p <COMx> flash monitor
 - 位置模式：`M1 MODE POSITION 3.14`
 - 运行中改目标：`M1 TARGET 2`
 - 停止/重新对齐：`M1 STOP` / `M1 ALIGN`
-- 速度环参数：`M1 PID VEL 0.1 5 0`
+- 速度环参数：`M1 PID VEL 0.2 5 0.001`
 - 位置环参数：`M1 PID ANG 20 0 0.5`
 - 限幅：`M1 LIMIT 2 40`（电压限幅 V，速度限幅 rad/s；电压上限为供电一半）
-- 速度 LPF：`M1 LPF 0.01`
+- 速度 LPF：`M1 LPF 0.02`
 - 电机参数：`M1 MOTOR 7 12`（极对数、供电 V；改极对数会自动重新对齐）
 - 遥测频率：`TELEM 50`（1~100）
 - 读参数/资源统计/帮助：`M1 GET`、`STATS`、`HELP`
@@ -593,7 +633,7 @@ idf.py -p <COMx> flash monitor
 1. 先看稳态数据：连续抓取 `TELE` 中 `state=run` 的 `vel` 与 `uq`，统计均值是否跟目标、标准差、`uq` 是否长期贴 ±电压限幅。
 2. 判据：均值≈目标、标准差小于目标值的 15%（5 rad/s 时 <0.75 rad/s）、`uq` 不长时间饱和为稳定。
 3. 调参顺序：先减小 I（积分是振荡主因），再小步调 P（P 增大会放大噪声/振荡），必要时增大 `LPF`（如 0.02~0.05 s）平滑速度反馈。
-4. 实机已验证参数：`P=0.1, I=5, D=0, LPF=0.01`，目标 5 rad/s 实测 std≈0.68 rad/s、无饱和；`P=0.3` 或 `I=20` 会明显振荡。
+4. 实机已验证参数（2026-12-28 起为新默认）：`P=0.2, I=5, D=0.001, LPF=0.02`，BLE 20 RPM 实测 std≈1.7 RPM、无饱和（旧默认 `P=0.1, I=5, D=0, LPF=0.01` 在 5 rad/s 实测 std≈0.68 rad/s）；`P=0.3` 或 `I=10/20` 会明显振荡；加大速度估计窗口（64 样本/32 counts/50 ms）会引入相位滞后诱发低速振荡，已还原。
 5. 改完满意后把最终值写回 `foc_config.h` 的默认宏，重新编译烧录即可固化。
 
 ### 五、常见异常排查
