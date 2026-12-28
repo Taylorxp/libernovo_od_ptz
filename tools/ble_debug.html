@@ -1821,6 +1821,17 @@
     updateAxisCalcLines(axis);
     scheduleSaveSettings();
   }
+  /* FOC 轴按当前速度限幅与默认 60 RPM/s 加速度估算最短到位时间；M3 位置模式固定按有载 16 RPM。 */
+  function estimateMinMoveMs(axis, meta, distanceCdeg) {
+    if (!(distanceCdeg > 0)) return 0;
+    if (axis === 1) return Math.round(distanceCdeg / (600 * 16) * 1000);
+    var limitRpm = axisSpeedLimit(meta);
+    var vRadS = limitRpm * Math.PI / 30;
+    var aRadS2 = 60 * Math.PI / 30;
+    var dRad = distanceCdeg * Math.PI / 18000;
+    var t = (dRad <= vRadS * vRadS / aRadS2) ? 2 * Math.sqrt(dRad / aRadS2) : dRad / vRadS + vRadS / aRadS2;
+    return Math.round(t * 1000);
+  }
   function updateAxisCalcLines(axis) {
     var refs = state.axisUi[axis];
     var fb = state.feedback.last;
@@ -1840,7 +1851,9 @@
           : P.moveDurationMs(deltaCdeg, readDecimal(refs.fields.avgRpm.value, '平均速度', 0.01, 10000));
         if (mode === 'time') {
           var avgRpm = Math.abs(deltaCdeg) / (P.CDEG_PER_SEC_PER_RPM * duration / 1000);
-          return { text: '预计平均 ' + avgRpm.toFixed(2) + ' RPM，时长 ' + duration + ' ms', cls: avgRpm * 1.5 > limitRpm ? 'warn' : '' };
+          var minMs = estimateMinMoveMs(axis, meta, Math.abs(deltaCdeg));
+          var note = (minMs > 0 && duration < minMs) ? '（低于物理最短约 ' + minMs + ' ms，实际可能更久）' : '';
+          return { text: '预计平均 ' + avgRpm.toFixed(2) + ' RPM，时长 ' + duration + ' ms' + note, cls: (avgRpm * 1.5 > limitRpm || note) ? 'warn' : '' };
         }
         var avg = Math.abs(deltaCdeg) / (P.CDEG_PER_SEC_PER_RPM * duration / 1000);
         var peakRpm = avg * 1.5;
@@ -2506,6 +2519,7 @@
           var item = state.motionItems.get(ack.seq);
           if (item) {
             item.accepted = true;
+            extendMotionTimeout(item, ack.durMs);
             if (item.kind === 'direct-speed' && item.continuous) {
               (item.axes || []).forEach(function (axis) {
                 setAxisResult(axis, '持续运行中 seq ' + hex2(item.seq) + ' · 全部停止可停', 'ok-text');
@@ -2892,6 +2906,22 @@
     }
     throw new Error('没有可用 seq（256 个序号均被占用）');
   }
+  /* 客户端回执超时：按 A1 预计时长延长，避免物理耗时更久时页面提前判未知。 */
+  function armMotionTimeout(item, waitMs) {
+    clearTimeout(item.timer);
+    item.timer = setTimeout(function () {
+      if (state.motionItems.get(item.seq) === item) {
+        finishItem(item, '未收到完整回执，结果未知，请停止并检查反馈', { failed: true });
+      }
+    }, waitMs);
+  }
+  function extendMotionTimeout(item, ackDurMs) {
+    if (!item || !(ackDurMs > 0) || !(item.timeoutMs > 0)) return;
+    var target = Math.max(item.timeoutMs, ackDurMs + 3000);
+    if (target <= item.timeoutMs) return;
+    item.timeoutMs = target;
+    armMotionTimeout(item, target);
+  }
   function sendMotionItem(options) {
     return new Promise(function (resolve, reject) {
       if (state.motionItems.has(options.seq)) {
@@ -2909,11 +2939,7 @@
       state.motionItems.set(item.seq, item);
       setSeq(item.seq + 1);
       if (item.timeoutMs > 0) {
-        item.timer = setTimeout(function () {
-          if (state.motionItems.get(item.seq) === item) {
-            finishItem(item, '未收到完整回执，结果未知，请停止并检查反馈', { failed: true });
-          }
-        }, item.timeoutMs);
+        armMotionTimeout(item, item.timeoutMs);
       }
       renderAxisUi();
       sendBytes(item.bytes, item.summary).catch(function (err) {

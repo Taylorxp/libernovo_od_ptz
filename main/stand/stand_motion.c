@@ -21,6 +21,8 @@
 
 #include "app_log.h"
 #include "brushed_motor.h"
+#include "foc_config.h"
+#include "foc_motion.h"
 #include "foc_motor.h"
 
 static const char* TAG = "[stand_motion]";
@@ -69,6 +71,7 @@ typedef struct {
     uint8_t seq;
     uint8_t count;
     uint8_t acks_due; /*!< 最后一条 A1 提交给协议栈之后才允许启动。 */
+    uint32_t min_duration_ms; /*!< 本段按轴物理限幅估算的最短到位时间。 */
     stand_keyframe_t points[STAND_TRAJECTORY_KEYFRAME_CAPACITY];
 } stand_segment_t;
 
@@ -622,6 +625,9 @@ static void prv_check_group(stand_axis_t* first, int64_t now_us) {
         if (duration_ms < end) {
             duration_ms = end;
         }
+        if (duration_ms < axis->active.min_duration_ms) {
+            duration_ms = axis->active.min_duration_ms;
+        }
         if (!axis->in_tolerance) {
             late_mask |= prv_axis_bit(i);
             shortest_ms = 0U;
@@ -750,6 +756,44 @@ static bool prv_sequence_busy(uint8_t seq) {
     return false;
 }
 
+/* 取双精度秒到 u32 毫秒的饱和值，防止超大距离/低限幅估算溢出。 */
+static uint32_t prv_seconds_to_ms_sat(double seconds) {
+    if (!isfinite(seconds) || (seconds <= 0.0)) {
+        return 0U;
+    }
+    const double ms = seconds * 1000.0;
+    if (ms >= (double)UINT32_MAX) {
+        return UINT32_MAX;
+    }
+    return (uint32_t)ceil(ms);
+}
+
+/* 估算一组（已饱和切线的）关键帧在当前轴物理限幅下的最短到位时间。 */
+static uint32_t prv_block_min_duration_ms(const stand_axis_t* axis, const stand_keyframe_t* points, uint8_t count) {
+    if (count < 2U) {
+        return 0U;
+    }
+    /* 按分段直线距离累加（切线弧长影响有限，验收超时已额外留 3000 ms）。 */
+    double distance_cdeg = 0.0;
+    for (uint8_t i = 0U; i + 1U < count; ++i) {
+        distance_cdeg += fabs((double)points[i + 1U].position_cdeg - (double)points[i].position_cdeg);
+    }
+    const double distance_rad = distance_cdeg * STAND_CDEG_TO_RAD;
+    if (distance_rad <= 0.0) {
+        return 0U;
+    }
+    if (axis->is_brushed) {
+        /* M3 位置模式按有载满速估算，速度参考不随 0xB2 限幅变化。 */
+        return prv_seconds_to_ms_sat(distance_rad / (double)BRUSHED_LOADED_FULL_SPEED_RAD_S);
+    }
+    foc_params_t params = {0};
+    foc_motor_get_params(axis->motor_id, &params);
+    const double velocity_limit_rad_s = (double)params.velocity_limit_rpm * (double)FOC_RPM_TO_RAD_S;
+    const double acceleration_rad_s2 = (double)params.acceleration_rpm_s * (double)FOC_RPM_TO_RAD_S;
+    return prv_seconds_to_ms_sat(foc_motion_estimate_duration(distance_rad, velocity_limit_rad_s,
+                                                               acceleration_rad_s2));
+}
+
 /* 校验续传关系与最大时长。多圈协议已无软件角度包络，机械限位由主机保证。 */
 static stand_motion_error_t prv_validate_blocks(const stand_frame_t* frame, const stand_trajectory_header_t* header,
                                                 uint32_t* duration_ms) {
@@ -840,6 +884,7 @@ static void prv_load_segment(const stand_trajectory_block_t* block, const stand_
         point->tangent_in = prv_clamp_tangent_i32(point->tangent_in, tangent_limit);
         point->tangent_out = prv_clamp_tangent_i32(point->tangent_out, tangent_limit);
     }
+    segment->min_duration_ms = prv_block_min_duration_ms(axis, segment->points, segment->count);
 }
 
 /* A0 的结构、参数、容量均在修改运行状态前检查，坏帧不能留下半条轨迹。 */
@@ -880,16 +925,25 @@ static void prv_handle_trajectory(const stand_frame_t* frame, int64_t now_us) {
     stand_block_cursor_t cursor = {0};
     stand_trajectory_block_t block;
     uint8_t out[STAND_EVENT_BYTES];
-    /* A1 的预计时长取组内最长段加 900 ms 估值，饱和到 UINT32_MAX。 */
-    uint32_t ack_ms = (duration_ms > (UINT32_MAX - (uint32_t)STAND_TRAJECTORY_TAIL_MS)) ?
-                          UINT32_MAX : (duration_ms + (uint32_t)STAND_TRAJECTORY_TAIL_MS);
+    /* 预计时长至少覆盖各轴按当前物理限幅估算的最短到位时间，避免误报超时。 */
+    uint32_t effective_ms = duration_ms;
+    while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
+        const stand_axis_t* axis = &s_stand.axes[block.axis_id];
+        const uint32_t min_ms = prv_block_min_duration_ms(axis, block.keyframes, block.count);
+        if (effective_ms < min_ms) {
+            effective_ms = min_ms;
+        }
+    }
+    uint32_t ack_ms = (effective_ms > (UINT32_MAX - (uint32_t)STAND_TRAJECTORY_TAIL_MS)) ?
+                          UINT32_MAX : (effective_ms + (uint32_t)STAND_TRAJECTORY_TAIL_MS);
+    cursor.offset = 0U;
     while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
         prv_load_segment(&block, &header, now_us);
         prv_push_event(out, stand_frame_build_trajectory_ack(out, header.sequence, ack_ms));
         ack_ms = 0U;
     }
-    APP_LOGI(TAG, "trajectory accepted, seq=%u mask=%u duration=%ums", (unsigned)header.sequence,
-             (unsigned)header.axis_mask, (unsigned)duration_ms);
+    APP_LOGI(TAG, "trajectory accepted, seq=%u mask=%u duration=%ums effective=%ums", (unsigned)header.sequence,
+             (unsigned)header.axis_mask, (unsigned)duration_ms, (unsigned)effective_ms);
 }
 
 
@@ -964,13 +1018,18 @@ static void prv_handle_direct_angle(const stand_frame_t* frame, int64_t now_us) 
     };
     s_stand.offset_valid = false;
     prv_load_segment(&block, &header, now_us);
-    const uint32_t ack_ms = (request.duration_ms > (UINT32_MAX - (uint32_t)STAND_TRAJECTORY_TAIL_MS)) ?
-                                UINT32_MAX : (request.duration_ms + (uint32_t)STAND_TRAJECTORY_TAIL_MS);
+    uint32_t effective_ms = request.duration_ms;
+    const uint32_t min_ms = prv_block_min_duration_ms(axis, block.keyframes, block.count);
+    if (effective_ms < min_ms) {
+        effective_ms = min_ms;
+    }
+    const uint32_t ack_ms = (effective_ms > (UINT32_MAX - (uint32_t)STAND_TRAJECTORY_TAIL_MS)) ?
+                                UINT32_MAX : (effective_ms + (uint32_t)STAND_TRAJECTORY_TAIL_MS);
     uint8_t out[STAND_EVENT_BYTES];
     prv_push_event(out, stand_frame_build_trajectory_ack(out, request.sequence, ack_ms));
-    APP_LOGI(TAG, "direct angle accepted, seq=%u axis=%u relative=%d start=%.1f target=%.1f dur=%ums",
+    APP_LOGI(TAG, "direct angle accepted, seq=%u axis=%u relative=%d start=%.1f target=%.1f dur=%ums effective=%ums",
              (unsigned)request.sequence, (unsigned)axis_id, request.relative ? 1 : 0, start_raw, target_cdeg,
-             (unsigned)request.duration_ms);
+             (unsigned)request.duration_ms, (unsigned)effective_ms);
 }
 
 /* 0xB1 直接速度：校验范围后交给周期任务完成停机/模式切换、心跳与定时。 */

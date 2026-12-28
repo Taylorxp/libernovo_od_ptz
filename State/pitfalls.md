@@ -1,5 +1,15 @@
 # 坑点记录
 
+## 2026-12-28 BLE 到位超时未考虑 FOC/M3 物理最短运动时间导致误报 A8 超时（已修复并 COM3/BLE 验证）
+
+- 现象：页面执行 0xA0/0xB0 出现 `0xA8 执行失败 seq ... axis0 超时未到位（触发 axis0）`（phase=1、reason=8），但 axis0 实际在缓慢向目标移动。
+- 原因：`stand_motion.c` 的 `prv_check_group()` 仅用 `计划最长段 durationMs + 3000 ms` 判定超时；v2 移除包络并支持 0xB2 限幅后，page 可按短 durationMs 下发或调低 FOC 速度限幅，FOC 受 60 RPM/s 加速度与当前 `velocity_limit_rpm` 限制（M3 位置模式约 16 RPM），实际到位时间可超过窗口。`0xB2 axis0=1 RPM` + `0xB0 3600 cdeg duration=1000 ms` 在约 4.07 s 到期时实测 2162 cdeg，精确复现该 A8。
+- 处理：`stand_segment_t` 增加 `min_duration_ms`，`prv_block_min_duration_ms()` 按轴物理限幅估算最短时间（FOC 用 `foc_motion_estimate_duration()`，M3 按有载 16 RPM）；`0xA1 durMs` 取 `max(计划, 物理最短)+900 ms`，`prv_check_group()` 超时取 `max(计划, 物理最短)+3000 ms`；两页在收到 A1 后按 `durMs` 延长客户端超时；桌面卡片对过短计划时长给出警告。
+- 证据：修复后同一复现用例 A1 `durMs=6902`、约 6.83 s 后 A7（实测 3595 cdeg）；A0 低限幅用例 A1 `durMs=2901`、A7 到位；完整 BLE v2 回归 14/14、两页自检 49/49 与 48/48 通过。
+- 当前状态：已修改、编译烧录 COM3 并实机验证，设备回零；改动尚未提交。
+- 遗留风险：物理估算按关键帧分段直线距离累加，超大切线弧长轨迹近似偏差较大；阻挡/机械限位仍会在估算时间+3 s 后才报超时。
+
+
 ## 2026-12-28 BLE 多圈协议 v2 破坏性变更与 0x85 MTU/速度限幅联动（已实现并真实 BLE 验证）
 
 - 现象/背景：旧 BLE 协议角度字段为 int16 cdeg（±327.67°），三轴还有 ±90°/−45…+90°/−100…+90° 软件安全包络，`0x85` 在 ±327.67° 饱和；M3 速度限幅固定 16 RPM 且无法由 BLE 调整，定时时长仅 u16。无法用 BLE 做多圈（>360°）角度控制与反馈。

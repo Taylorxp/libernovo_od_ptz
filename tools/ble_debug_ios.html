@@ -2148,6 +2148,7 @@
         var ack = P.parseTrajAck(frame.payload);
         if (ack && state.motion && state.motion.seq === ack.seq) {
           state.motion.accepted = true;
+          extendMotionTimeout(state.motion, ack.durMs);
           els.motionResult.textContent = '已受理 ' + hex2(ack.seq) + '，等待实测到位';
           if (state.motion.direct && els.directResult) {
             els.directResult.className = 'status-line ok-text';
@@ -2405,21 +2406,34 @@
     if (error) item.reject(new Error(error));
     else item.resolve();
   }
+  /* 客户端回执超时：按 A1 预计时长延长，避免物理耗时更久时页面提前判未知。 */
+  function armMotionTimeout(item, waitMs) {
+    clearTimeout(item.timer);
+    item.timer = setTimeout(function () {
+      if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
+    }, waitMs);
+  }
+  function extendMotionTimeout(item, ackDurMs) {
+    if (!item || !(ackDurMs > 0)) return;
+    var current = item.timeoutMs || 0;
+    var target = Math.max(current, ackDurMs + 3000);
+    if (target <= current) return;
+    item.timeoutMs = target;
+    armMotionTimeout(item, target);
+  }
   /* 发送前登记请求，兼容第一条回执先于 Web Bluetooth 写 Promise 返回的情况。 */
   function sendMotion(bytes, durationMs, summary) {
     if (state.motion) return Promise.reject(new Error('已有运动指令，请等待回执或先停止'));
     var seq = bytes[4];
     var mask = bytes[5];
     return new Promise(function (resolve, reject) {
-      var item = { seq:seq, mask:mask, accepted:false, done:0, resolve:resolve, reject:reject };
+      var item = { seq:seq, mask:mask, accepted:false, done:0, timeoutMs: durationMs + 4500, resolve:resolve, reject:reject };
       state.motion = item;
       setSeq(seq + 1);
       els.motionResult.className = 'status-line';
       els.motionResult.textContent = '等待受理 ' + hex2(seq);
       renderQuickUi();
-      item.timer = setTimeout(function () {
-        if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
-      }, durationMs + 4500);
+      armMotionTimeout(item, durationMs + 4500);
       sendBytes(bytes, summary).catch(function (err) {
         if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');
       });
@@ -2443,9 +2457,8 @@
       }
       renderQuickUi();
       if (timeoutMs > 0) {
-        item.timer = setTimeout(function () {
-          if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
-        }, timeoutMs);
+        item.timeoutMs = timeoutMs;
+        armMotionTimeout(item, timeoutMs);
       }
       sendBytes(bytes, summary).catch(function (err) {
         if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');

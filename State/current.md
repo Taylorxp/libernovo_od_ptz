@@ -1,5 +1,22 @@
 # 当前状态
 
+## 2026-12-28 BLE 到位超时按物理最短时间放宽（COM3 编译烧录 + BLE 复现/回归验证）
+
+- 现象：页面执行 0xA0/0xB0 时出现 `0xA8 执行失败 seq=0x3C axis0 超时未到位（触发 axis0）`（phase=1、reason=8、cause=axis0）。
+- 定位：BLE 到位验收超时原为 `计划最长段 durationMs + 3000 ms`，未考虑 FOC 加速度（默认 60 RPM/s≈360°/s²）与当前速度限幅（0xB2/串口 LIMIT 可调）、M3 位置模式约 16 RPM 的物理最短运动时间；实机用 `0xB2 axis0 limit=1 RPM` + `0xB0 axis0 3600 cdeg duration=1000 ms` 复现同一 A8（约 4.07 s 到期时实测仅 2162 cdeg）。
+- 改动：
+  - `main/stand/stand_motion.c`：`stand_segment_t` 增加 `min_duration_ms`；新增 `prv_block_min_duration_ms()`（FOC 按当前 `velocity_limit_rpm`/`acceleration_rpm_s` 调用 `foc_motion_estimate_duration()`，M3 按 `BRUSHED_LOADED_FULL_SPEED_RAD_S` 估算）；`0xA1 durMs` 改为 `max(计划最长段, 物理最短估算)+900 ms`；`prv_check_group()` 超时判定改为 `max(计划最长段, 活动轴物理最短估算)+3000 ms`。
+  - `tools/ble_debug.html`/`tools/ble_debug_ios.html`：收到 `0xA1` 时按 `ack.durMs` 延长客户端回执定时器；桌面端轴卡“按计划时长”低于物理最短估算时显示警告。
+  - `docs/PTZ_STAND_BLE_2AXIS.md`：同步 A1 预计时长与超时判定说明。
+- 编译/烧录：`idf.py build` 成功（`build/od_ptz.bin` 0x8f6b0 = 587,440 B）；设备重新插拔后 `idf.py -p COM3 flash` 写入并 `Hash of data verified`。
+- 实机验证（真实 BLE，Windows + bleak）：
+  - 复现场景：`0xB2 axis0 limit=1` → `0xB0 axis0 3600 cdeg duration=1000 ms`：A1 `durMs=6902`（原 1900），约 6.83 s 后 A7 到位（实测 3595 cdeg），不再 A8 超时；恢复 382 RPM 并回零成功。
+  - A0 低限幅场景：`0xB2 limit=1` + `0xA0 axis0 0→1200 cdeg 1000 ms`：A1 `durMs=2901`，A7 到位（实测 1195 cdeg）；恢复 382 RPM 回零。
+  - 回归：默认 382 RPM 下 `0xB0 axis0 36000 cdeg duration=1000 ms` A7 到位；`0xB0 axis1 72000 cdeg` A7；完整 BLE v2 回归 14/14 通过；两页脚本语法与协议自检 49/49、48/48 通过。
+- 结束状态：串口 `M1 GET vel_lim=382.000`、`M2 GET vel_lim=382.000`、`M3 GET state=0 pos=0.0000 fault=0`，`STATS foc_hwm=2528 console_hwm=2124 brushed_hwm=3000`。
+- 遗留风险：原点到位的物理最短时间按分段直线距离累加近似，切线弧长较大的自定义轨迹仍可能接近窗口上限（窗口外仍有 3000 ms 余量）；真正阻挡/机械限位仍会在估算时间+3 s 后报 A8 超时。
+
+
 ## 2026-12-28 BLE 多圈协议 v2：移除角度包络、i32 角度/u32 时长与速度限幅配置（COM3 编译烧录 + 真实 BLE 14/14 验证）
 
 - 需求/用户确认：BLE 控制三轴需支持多圈角度与速度，确认方案为三轴全部移除软件包络、直接修改现有线格式、新增 BLE 速度限幅配置命令、并覆盖 0xA0/0xB0/0xB1/0xA6/0x85 全部指令。
