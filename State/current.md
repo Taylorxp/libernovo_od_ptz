@@ -1,5 +1,11 @@
 # 当前状态
 
+## 2026-12-29 BLE v3 三轴独立及联动设计（评审草案，尚未实施）
+
+- 已确认 v3 与 App、调试网页同步升级，联动组内同模式，停止或局部故障影响整个命中组，其他独立组继续。当前固件仍为 v2。
+- 草案采用一条运动请求对应一个轴组，定位、轨迹、调速、跟踪共用 MOVE 和 RESULT。建议使用统一 250 ms 心跳、1000 ms 会话超时、按掩码停止、独立分片校验及逐轴状态。命令编号、时序和首版不保留候补段等取舍待评审。
+- 离线枚举 15 种轴占用组合 × 7 种非空停止掩码，105 例分组规则符合预期。复核了建议帧长和静态数组容量。未改固件、网页、测试代码或现行协议，未编译、烧录及实机验证。后续仍需核实后端同步、拥塞、停止延迟和内存余量。
+
 ## 2026-12-28 BLE 协议文档改名三轴 + 面向 App 端接入整理（纯文档）
 
 - 改名：`docs/PTZ_STAND_BLE_2AXIS.md` → `docs/PTZ_STAND_BLE_3AXIS.md`（git mv，保留历史），代码实现与文档均为三轴（axis0/M1、axis1/M3 有刷、axis2/M2），同步全部引用：`docs/OD_PTZ_DEVICE_CONTROL_PINOUT.md`、`docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md`、`main/stand/stand_frame.h`、`main/stand/stand_motion.h`、`State/current.md`。
