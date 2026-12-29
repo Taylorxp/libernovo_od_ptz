@@ -96,6 +96,23 @@ static void test_tracking_session(void) {
     check(stand_frame_parse_session(&frame, &enabled) && !enabled, "session parse off");
 }
 
+static void test_axis_mask_types(void) {
+    check(stand_axis_id_to_mask(0U) == STAND_AXIS_MASK_YAW && stand_axis_id_to_mask(1U) == STAND_AXIS_MASK_PITCH &&
+              stand_axis_id_to_mask(2U) == STAND_AXIS_MASK_ROLL && stand_axis_id_to_mask(3U) == 0U,
+          "axis id to StandAxisMask");
+    check(stand_axis_mask_to_a6_flags(STAND_AXIS_MASK_YAW) == STAND_LEASE_YAW &&
+              stand_axis_mask_to_a6_flags(STAND_AXIS_MASK_PITCH) == STAND_LEASE_PITCH &&
+              stand_axis_mask_to_a6_flags(STAND_AXIS_MASK_ALL) ==
+                  (STAND_LEASE_YAW | STAND_LEASE_PITCH | STAND_LEASE_ROLL),
+          "StandAxisMask to StandA6Flags");
+    check(stand_a6_flags_to_axis_mask(STAND_LEASE_SWITCH_MARKER | STAND_LEASE_YAW | STAND_LEASE_PITCH |
+                                         STAND_LEASE_ROLL) == STAND_AXIS_MASK_ALL,
+          "StandA6Flags to StandAxisMask ignores marker");
+    check(STAND_A6_SUPPORTED_AXIS_MASK == (STAND_AXIS_MASK_YAW | STAND_AXIS_MASK_PITCH) &&
+              (STAND_A6_SUPPORTED_AXIS_MASK & STAND_AXIS_MASK_ROLL) == 0U,
+          "A6 roll remains unsupported");
+}
+
 static void test_track_offset_captured(void) {
     struct case_t {
         uint16_t lease;
@@ -458,6 +475,7 @@ int main(void) {
     test_crc8_captured();
     test_heartbeat();
     test_tracking_session();
+    test_axis_mask_types();
     test_track_offset_captured();
     test_attention_echo();
     test_trajectory_captured();

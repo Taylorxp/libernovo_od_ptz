@@ -343,7 +343,7 @@
   </div>
   <div class="top-right">
     <span id="connBadge" class="badge badge-off">未连接</span>
-    <button id="btnGlobalStop" class="danger stop-btn" type="button" disabled>全部停止（0xA0）</button>
+    <button id="btnGlobalStop" class="danger stop-btn" type="button" disabled>全部停止（0xA0 STOP_ALL）</button>
     <span id="pageVersion" class="muted"></span>
   </div>
 </header>
@@ -378,7 +378,7 @@
         </div>
       </div>
       <div class="status-line" role="status" id="motionResult">等待运动指令</div>
-      <div class="hint">多圈协议 v2：角度为 i32 cdeg（支持多圈，无软件包络），时长为 u32 ms；0xB2 可设置各轴速度限幅。三轴卡片可独立发起 0xB0 角度/距离定位；0xB1 定速要求三轴全部空闲且跟踪会话关闭。页面运动速度 RPM 统一以该轴角度正方向为准，axis0 已自动换算电机符号。</div>
+      <div class="hint">多圈协议 v2：角度为 i32 cdeg（支持多圈，无软件包络），时长为 u32 ms；0xB2 可设置各轴速度限幅。三轴卡片可独立发起 0xB0 角度/距离定位；0xB1 是全局单实例，要求三轴全部空闲且跟踪会话关闭，不支持三轴并行调速。M1/M2 的 RPM 指电机轴，M3 指输出轴；页面正 RPM 统一表示协议角度增大，axis0 自动换算电机符号。停止后 M1/M2 保持、M3 滑行；A8 或回执缺失后先核对 0x85，禁止盲目重发。</div>
     </div>
     <div class="axis-grid" id="axisGrid"></div>
     <section class="panel" id="panel-linked">
@@ -534,7 +534,7 @@
         <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
         <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
         <label><input id="leasePitch" type="checkbox"> pitch bit3=0x08</label>
-        <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（仅 axis2 轨迹，不参与 0xA6）</label>
+        <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（保留、不驱动；仅用于负向测试）</label>
       </div>
       <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
       <div class="row">
@@ -577,7 +577,7 @@
         <span class="muted" id="trajSeqHex">0x30</span>
         <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
       </div>
-      <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
+      <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；运动请求使用全局 seq 分配器，STOP_ALL 的 seq 仅作填充。停止帧会清空全部轴轨迹、直接速度和跟踪，不是单轴停止。</div>
       <div class="preset-row">
         <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
         <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
@@ -602,10 +602,10 @@
       <div class="row">
         <button id="btnKfAdd" type="button" class="small">添加关键帧</button>
         <button id="btnTrajSend" type="button" class="primary" disabled>发送轨迹（0xA0）</button>
-        <button id="btnTrajStop" type="button" class="danger" disabled>停止/清空轨迹（4 B）</button>
+        <button id="btnTrajStop" type="button" class="danger" disabled>STOP_ALL 全部停止（4 B）</button>
       </div>
       <div id="trajError" class="error-text"></div>
-      <div class="hint">切线单位 cdps，固件饱和 ±6,000 cdps；首尾切线为 0 形成 S 曲线。停止帧为 A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq 并清空在途轨迹。</div>
+      <div class="hint">切线单位 cdps，固件按该轴当前速度限幅（RPM × 600）饱和；首尾切线为 0 形成 S 曲线。STOP_ALL 为 A5 A0 04 00 [seq] 00 00 CRC，停止全部轨迹、直接速度和跟踪；保留字节必须为 0，seq 仅作填充（页面仍递增以便日志区分）。</div>
       <h3>0xA1 受理 / 0xA7 到位 / 0xA8 异常</h3>
       <div id="trajAckList" class="acks">暂无应答</div>
     </section>
@@ -642,7 +642,7 @@
         <span class="status-line" id="selfTestSummary">尚未运行</span>
       </div>
       <ul id="selfTestList" class="selftest-list"></ul>
-      <div class="hint">校验 CRC-8/MAXIM、§4 速查表全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析、分片/噪声/坏帧重同步以及轴符号与平均速度时长换算。</div>
+      <div class="hint">校验 CRC-8/MAXIM、全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析、分片/噪声/坏帧重同步，以及 StandAxisMask/StandA6Flags 转换、逐轴能力、轴符号与平均速度时长换算。</div>
     </section>
   </section>
 
@@ -689,6 +689,17 @@
   var MAX_PAYLOAD_BYTES = 255;
   var MAX_FRAME_BYTES = 259;
   var MAX_KEYFRAMES_PER_BLOCK = 9;
+  /* StandAxisMask 与 StandA6Flags 是两种位图，必须经转换函数显式转换。 */
+  var AXIS_MASK = Object.freeze({ YAW: 0x01, PITCH: 0x02, ROLL: 0x04, ALL: 0x07 });
+  var A6_FLAG = Object.freeze({ SWITCH: 0x0001, YAW: 0x0002, PITCH: 0x0008, ROLL: 0x0010 });
+  var A6_SUPPORTED_AXIS_MASK = AXIS_MASK.YAW | AXIS_MASK.PITCH;
+  /* 统一命令下的逐轴能力；rpmReference=motor/output，stopMode=hold/coast。 */
+  var AXIS_CAPABILITIES = Object.freeze([
+    Object.freeze({ axisId: 0, motor: 'M1', semantic: 'yaw', positionSign: -1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: true }),
+    Object.freeze({ axisId: 1, motor: 'M3', semantic: 'pitch', positionSign: 1, rpmReference: 'output', defaultLimitRpm: 16, maxLimitRpm: 21, stopMode: 'coast', a6Supported: true }),
+    Object.freeze({ axisId: 2, motor: 'M2', semantic: 'roll', positionSign: 1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: false })
+  ]);
+  var AXIS_SIGN = Object.freeze(AXIS_CAPABILITIES.map(function (axis) { return axis.positionSign; }));
   /* 多圈协议 v2：移除软件安全包络，仅保留 i32 cdeg 可表示范围（约 ±2147 万°）。 */
   var PROTOCOL_CDEG_MIN = -2147483648;
   var PROTOCOL_CDEG_MAX = 2147483647;
@@ -700,8 +711,7 @@
   });
   /* 0x85 为实时观察值，只有匹配请求的完整 A7 才表示定位成功。 */
   var READINESS = Object.freeze({ holdToleranceCdeg: 20, settleMs: 200, maxFrameGapMs: 100 });
-  /* 协议轴角度到电机角度的符号（与固件 axis_sign 一致）：axis0 取反，axis1/axis2 直接映射。 */
-  var AXIS_SIGN = Object.freeze([-1, 1, 1]);
+  /* AXIS_SIGN 由逐轴能力表生成：axis0 取反，axis1/axis2 直接映射。 */
   /* 角速度换算：1 RPM 输出轴 = 360°/60s = 600 cdeg/s（三轴协议角度一致）。 */
   var CDEG_PER_SEC_PER_RPM = 600;
 
@@ -791,16 +801,36 @@
     return buildFrame(CMD.SESSION, [0x01, 0x00, isSwitch ? 0x01 : 0x00, 0x00, 0x41, 0x43]
       .concat(le16s(fieldA), le16s(fieldB)));
   }
+  /** axisId 0..2 转 StandAxisMask；非法轴返回 0。 */
+  function axisToMask(axisId) {
+    return Number.isInteger(axisId) && axisId >= 0 && axisId <= 2 ? (1 << axisId) : 0;
+  }
+  /** StandAxisMask 转 StandA6Flags；仅转换位图，不表示 roll 支持 A6。 */
+  function axisMaskToA6Flags(mask) {
+    var flags = 0;
+    if (mask & AXIS_MASK.YAW) flags |= A6_FLAG.YAW;
+    if (mask & AXIS_MASK.PITCH) flags |= A6_FLAG.PITCH;
+    if (mask & AXIS_MASK.ROLL) flags |= A6_FLAG.ROLL;
+    return flags;
+  }
+  /** StandA6Flags 转 StandAxisMask；忽略切换标记和其它保留位。 */
+  function a6FlagsToAxisMask(flags) {
+    var mask = 0;
+    if (flags & A6_FLAG.YAW) mask |= AXIS_MASK.YAW;
+    if (flags & A6_FLAG.PITCH) mask |= AXIS_MASK.PITCH;
+    if (flags & A6_FLAG.ROLL) mask |= AXIS_MASK.ROLL;
+    return mask;
+  }
   /** 0xA6 11 B 跟踪偏移流：[flags:u16][offsetX:i32 cdeg][offsetY:i32 cdeg][observation:u8]。 */
   function trackOffsetFrame(flags, offsetX, offsetY, observation) {
     if (!isI32(offsetX) || !isI32(offsetY)) throw new Error('A6 偏移超出 i32 cdeg 范围');
     return buildFrame(CMD.TRACK_OFFSET, le16u(flags)
       .concat(le32s(offsetX), le32s(offsetY), [observation & 0xff]));
   }
-  /** 按轴 ID 集合生成完成位掩码（bit i ↔ 轴 i）。 */
+  /** 按轴 ID 集合生成 StandAxisMask（bit i ↔ 轴 i，仅 0..2）。 */
   function completionAxisMask(axes) {
     return axes.reduce(function (mask, axis) {
-      return mask | (axis >= 0 && axis < 8 ? (1 << axis) : 0);
+      return mask | axisToMask(axis);
     }, 0) & 0xff;
   }
   /** 0xA0 关键帧轨迹帧（单轴块）：[01][seq][completionAxisMask][continuation][axisId][count] + keyframes。 */
@@ -861,7 +891,7 @@
     }
     return frames;
   }
-  /** 0xA0 4 B 停止/清空帧：A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq。 */
+  /** 0xA0 STOP_ALL：A5 A0 04 00 [seq] 00 00 CRC；保留字节必须为 0，不是单轴停止。 */
   function trajectoryStopFrame(seq) {
     return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
   }
@@ -1119,7 +1149,7 @@
       case CMD.TRAJECTORY: {
         var parsed = parseTrajectoryPayload(p);
         if (!parsed) return '0xA0 轨迹长度异常（' + p.length + ' B）';
-        if (parsed.type === 'stop') return '0xA0 轨迹停止/清空 seq=' + hexByte(parsed.seq);
+        if (parsed.type === 'stop') return '0xA0 STOP_ALL（全部轨迹/直接速度/跟踪） seq=' + hexByte(parsed.seq);
         if (parsed.type === 'trajectory') {
           var blocks = parsed.blocks.map(function (b) { return 'axis' + b.axis + '×' + b.keyframes.length; }).join('+') || '无轴块';
           return '0xA0 轨迹 seq=' + hexByte(parsed.seq) + ' mask=' + hexByte(parsed.completionAxisMask)
@@ -1261,6 +1291,25 @@
     add('组包 0x81 会话关', function () { return expectHex(sessionFrame(false), 'A5 81 04 01 00 00 00 FC'); });
     add('组包 0x81 AC 目标', function () {
       return expectHex(acTargetFrame(false, -13314, -12282), 'A5 81 0A 01 00 00 00 41 43 FE CB 06 D0 D3');
+    });
+    add('StandAxisMask / StandA6Flags 转换与逐轴能力', function () {
+      if (axisToMask(0) !== 0x01 || axisToMask(1) !== 0x02 || axisToMask(2) !== 0x04 || axisToMask(3) !== 0 ||
+          completionAxisMask([0, 1, 2]) !== 0x07 || completionAxisMask([3]) !== 0) {
+        throw new Error('StandAxisMask 生成错误');
+      }
+      var allFlags = A6_FLAG.YAW | A6_FLAG.PITCH | A6_FLAG.ROLL;
+      if (axisMaskToA6Flags(AXIS_MASK.ALL) !== allFlags ||
+          a6FlagsToAxisMask(A6_FLAG.SWITCH | allFlags) !== AXIS_MASK.ALL ||
+          (A6_SUPPORTED_AXIS_MASK & AXIS_MASK.ROLL) !== 0) {
+        throw new Error('A0/A6 位图转换或 roll 支持标记错误');
+      }
+      if (AXIS_CAPABILITIES[0].positionSign !== -1 || AXIS_CAPABILITIES[0].maxLimitRpm !== 3000 ||
+          AXIS_CAPABILITIES[1].rpmReference !== 'output' || AXIS_CAPABILITIES[1].defaultLimitRpm !== 16 ||
+          AXIS_CAPABILITIES[1].maxLimitRpm !== 21 || AXIS_CAPABILITIES[1].stopMode !== 'coast' ||
+          AXIS_CAPABILITIES[2].a6Supported || axisRpmToMotorRpm(0, 5) !== -5) {
+        throw new Error('逐轴能力表错误');
+      }
+      return 'A0=01/02/04，A6=02/08/10；roll 不驱动；逐轴限幅/停止/方向正确';
     });
     add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 0B 02 00 20 03 00 00 00 00 00 00 00 B6'); });
     add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 0B 02 00 E0 FC FF FF 00 00 00 00 00 4C'); });
@@ -1556,6 +1605,10 @@
     READINESS: READINESS,
     MAX_FRAME_BYTES: MAX_FRAME_BYTES,
     MAX_KEYFRAMES_PER_BLOCK: MAX_KEYFRAMES_PER_BLOCK,
+    AXIS_MASK: AXIS_MASK,
+    A6_FLAG: A6_FLAG,
+    A6_SUPPORTED_AXIS_MASK: A6_SUPPORTED_AXIS_MASK,
+    AXIS_CAPABILITIES: AXIS_CAPABILITIES,
     crc8Maxim: crc8Maxim,
     buildFrame: buildFrame,
     bytesToHex: bytesToHex,
@@ -1585,6 +1638,9 @@
     parseDirectAnglePayload: parseDirectAnglePayload,
     parseDirectSpeedPayload: parseDirectSpeedPayload,
     completionAxisMask: completionAxisMask,
+    axisToMask: axisToMask,
+    axisMaskToA6Flags: axisMaskToA6Flags,
+    a6FlagsToAxisMask: a6FlagsToAxisMask,
     FrameDecoder: FrameDecoder,
     parseHeartbeatReply: parseHeartbeatReply,
     parseAcEcho: parseAcEcho,
@@ -1615,7 +1671,7 @@
 
   var P = window.BleDebugProtocol;
   /* 独立轴控台、运动参数换算与多轴并发请求追踪。 */
-  var PAGE_VERSION = '2.1.0';
+  var PAGE_VERSION = '2.1.1';
   var MAX_LOG_LINES = 500;
   var MAX_RAW_BYTES = 260;
   var MAX_TRAJ_ACKS = 30;
@@ -2590,7 +2646,7 @@
           pushTrajAck(detail);
           var failedItem = state.motionItems.get(failure.seq);
           if (failedItem) {
-            finishItem(failedItem, detail, { failed: true });
+            finishItem(failedItem, detail + '；电机可能已运动，请核对 0x85 实测位置并用新 seq 决策，禁止原样重发', { failed: true });
           } else {
             setMotionResult(detail, 'warn-text');
           }
@@ -2959,7 +3015,7 @@
     clearTimeout(item.timer);
     item.timer = setTimeout(function () {
       if (state.motionItems.get(item.seq) === item) {
-        finishItem(item, '未收到完整回执，结果未知，请停止并检查反馈', { failed: true });
+        finishItem(item, '未收到完整回执，结果 UNKNOWN；先核对 0x85 实测位置，禁止盲目重发', { failed: true, timeout: true });
       }
     }, waitMs);
   }
@@ -2992,7 +3048,7 @@
       renderAxisUi();
       sendBytes(item.bytes, item.summary).catch(function (err) {
         if (state.motionItems.get(item.seq) === item) {
-          finishItem(item, '写入失败：' + (err && err.message ? err.message : String(err)), { failed: true });
+          finishItem(item, '写入结果 UNKNOWN：' + (err && err.message ? err.message : String(err)) + '；先核对 0x85，禁止盲目重发', { failed: true });
         }
       });
     });
@@ -3081,7 +3137,7 @@
       + ' ' + valueCdeg + 'cdeg durMs=' + durationMs;
     setAxisResult(axis, '等待受理 ' + hex2(seq), '');
     await sendMotionItem({
-      seq: seq, mask: 1 << axis, axes: [axis], axis: axis, kind: 'direct-angle',
+      seq: seq, mask: P.axisToMask(axis), axes: [axis], axis: axis, kind: 'direct-angle',
       label: label, bytes: bytes, summary: summary,
       timeoutMs: durationMs > 0 && durationMs < 2000000000 ? durationMs + 4500 : 0,
       successText: '已到位 seq ' + hex2(seq) + ' · ' + label
@@ -3161,7 +3217,7 @@
       }
       setAxisResult(axis, '等待受理 ' + hex2(seq), '');
       await sendMotionItem({
-        seq: seq, mask: 1 << axis, axes: [axis], axis: axis, kind: 'direct-speed',
+        seq: seq, mask: P.axisToMask(axis), axes: [axis], axis: axis, kind: 'direct-speed',
         continuous: durationMs === 0, label: (durationMs === 0 ? '持续定速 ' : '定速运行 ') + uiRpm + ' RPM',
         bytes: bytes, summary: summary, timeoutMs: durationMs > 0 && durationMs < 2000000000 ? durationMs + 4500 : 0,
         successText: successText, startCdeg: startCdeg, uiRpm: uiRpm, durationMs: durationMs
@@ -3365,8 +3421,8 @@
     try { seq = nextFreeSeq(); } catch (err) { seq = (Number(els.trajSeq.value) & 255) || 0; }
     setSeq(seq + 1);
     try {
-      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 全部停止 seq=' + hex2(seq));
-      setMotionResult('已发送全部停止帧 seq=' + hex2(seq) + '（停止/清空全部轴轨迹，M1/M2 保持，M3 滑行）', 'warn-text');
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 STOP_ALL seq=' + hex2(seq));
+      setMotionResult('已发送 STOP_ALL seq=' + hex2(seq) + '（停止全部轨迹、直接速度和跟踪；M1/M2 保持，M3 滑行）', 'warn-text');
     } catch (err) {
       setMotionResult('停止帧发送失败：' + (err && err.message ? err.message : String(err)), 'bad-text');
     }
@@ -3421,11 +3477,12 @@
 
   /* ---------------- 0xA6 跟踪偏移 ---------------- */
   function updateLeaseFlags() {
-    var flags = 0;
-    if (els.leaseSwitch.checked) flags |= 0x01;
-    if (els.leaseYaw.checked) flags |= 0x02;
-    if (els.leasePitch.checked) flags |= 0x08;
-    if (els.leaseRoll.checked) flags |= 0x10;
+    var axisMask = 0;
+    if (els.leaseYaw.checked) axisMask |= P.AXIS_MASK.YAW;
+    if (els.leasePitch.checked) axisMask |= P.AXIS_MASK.PITCH;
+    if (els.leaseRoll.checked) axisMask |= P.AXIS_MASK.ROLL; /* 保留位，仅用于验证固件不驱动 roll。 */
+    var flags = P.axisMaskToA6Flags(axisMask);
+    if (els.leaseSwitch.checked) flags |= P.A6_FLAG.SWITCH;
     els.leaseFlags.textContent = P.hexWord(flags);
     return flags;
   }
@@ -3603,7 +3660,7 @@
         var chunk = chunks[i];
         if (state.motionItems.has(chunk.seq)) throw new Error('seq ' + hex2(chunk.seq) + ' 正在使用');
         await sendMotionItem({
-          seq: chunk.seq, mask: 1 << axis, axes: [axis], axis: axis, kind: 'traj',
+          seq: chunk.seq, mask: P.axisToMask(axis), axes: [axis], axis: axis, kind: 'traj',
           label: '0xA0 轨迹 seq=' + hex2(chunk.seq) + ' axis' + axis + '×' + chunk.keyframeCount + (i ? '（续传）' : ''),
           bytes: chunk.bytes,
           summary: '0xA0 轨迹 seq=' + hex2(chunk.seq) + ' axis' + axis + '×' + chunk.keyframeCount + (i ? '（续传）' : ''),

@@ -261,7 +261,7 @@
       <li>把本页部署到 <strong>HTTPS</strong> 可访问的地址（如公司内网 HTTPS 服务或 GitHub Pages），再在 Bluefy / WebBLE 中打开；<code>http://</code> 或 <code>file://</code> 通常无法启用蓝牙。</li>
       <li>打开 iPhone 蓝牙，确认 <code>OD-PTZ</code> 没有被系统「设置 → 蓝牙」或其他 App 占用；调试期间保持本页在前台（iOS 切后台会挂起 BLE）。</li>
       <li>连接设备并订阅 Notify → 发送 <code>0x9A</code> 使能 → 使用「三电机快捷调试」或 <code>0xA0</code> 轨迹；断连后需重新发送 <code>0x9A</code>。</li>
-      <li>无蓝牙环境仍可点击页面底部「运行协议自检」离线校验协议核心（31 项）。</li>
+      <li>无蓝牙环境仍可点击页面底部「运行协议自检」离线校验协议核心。</li>
     </ol>
   </section>
 
@@ -353,7 +353,7 @@
         <option value="100" selected>1°（100 cdeg）</option>
         <option value="500">5°（500 cdeg）</option>
       </select>
-      <button id="btnQuickStop" class="danger" type="button" disabled>全部停止（0xA0 停止帧）</button>
+      <button id="btnQuickStop" class="danger" type="button" disabled>全部停止（0xA0 STOP_ALL）</button>
       <span id="quickHint" class="hint">尚未连接</span>
     </div>
     <div class="quick-grid">
@@ -438,7 +438,7 @@
       <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
       <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
       <label><input id="leasePitch" type="checkbox"> pitch bit3=0x08</label>
-      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（仅 axis2 轨迹，不参与 0xA6）</label>
+      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（保留、不驱动；仅用于负向测试）</label>
     </div>
     <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
     <div class="row">
@@ -488,17 +488,17 @@
     </div>
     <h3>0xB1 直接速度</h3>
     <div class="row">
-      <label>RPM <input id="directSpeedRpm" type="number" step="1" value="5"></label>
+      <label>RPM（正数使协议角度增大） <input id="directSpeedRpm" type="number" step="1" value="5"></label>
       <label>时长 ms（0=持续） <input id="directSpeedMs" type="number" min="0" max="4294967295" step="1" value="1000"></label>
       <button id="btnDirectSpeed" type="button" class="primary" disabled>发送直接速度（0xB1）</button>
-      <button id="btnDirectStop" type="button" class="danger" disabled>停止全部（0xA0 停止帧）</button>
+      <button id="btnDirectStop" type="button" class="danger" disabled>停止全部（0xA0 STOP_ALL）</button>
     </div>
     <h3>0xB2 设置速度限幅</h3>
     <div class="row">
       <label>限幅 RPM <input id="directLimitRpm" type="number" min="1" max="3000" step="1" value="16"></label>
       <button id="btnDirectLimit" type="button" class="primary" disabled>设置速度限幅（0xB2）</button>
     </div>
-    <div class="hint">多圈协议 v2：角度 i32 cdeg（支持多圈，无软件包络），时长 u32 ms。0xB1 目标 RPM：axis1（M3）默认限幅 ±16、上限 ±21（可用 0xB2 调整）；axis0/2 默认 ±382、上限 3000（可用 0xB2 调整）。定时时长 0 为持续运行。A1 受理、A7 完成、A8 拒绝/失败显示在日志与回执区；0xB2 成功回 0xB3 回执。</div>
+    <div class="hint">多圈协议 v2：角度 i32 cdeg（支持多圈，无软件包络），时长 u32 ms。0xB1 目标 RPM：axis1（M3）为输出轴 RPM，默认限幅 ±16、上限 ±21；axis0/2 为 FOC 电机轴 RPM，默认 ±382、上限 3000（均可用 0xB2 调整）。页面正 RPM 统一表示协议角度增大，axis0 自动换算电机符号。B1 为全局单实例，不支持三轴并行调速；定时时长 0 为持续运行。A1 受理、A7 完成、A8 拒绝/失败显示在日志与回执区；A8/回执缺失后先核对 0x85，禁止盲目重发。0xB2 成功回 0xB3。</div>
     <div class="status-line" role="status" id="directResult">等待直接轴控指令</div>
     <div id="directError" class="error-text"></div>
   </section>
@@ -516,7 +516,7 @@
       <span class="muted" id="trajSeqHex">0x30</span>
       <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
     </div>
-    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；每发送一帧（含分块与停止帧）seq 自动 +1，停止帧会清空全部轴轨迹。</div>
+    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；运动请求使用全局 seq 分配器，STOP_ALL 的 seq 仅作填充。停止帧会清空全部轴轨迹、直接速度和跟踪，不是单轴停止。</div>
     <div class="preset-row">
       <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
       <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
@@ -539,10 +539,10 @@
     <div class="row">
       <button id="btnKfAdd" type="button" class="small">添加关键帧</button>
       <button id="btnTrajSend" type="button" class="primary" disabled>发送轨迹（0xA0）</button>
-      <button id="btnTrajStop" type="button" class="danger" disabled>停止/清空轨迹（4 B）</button>
+      <button id="btnTrajStop" type="button" class="danger" disabled>STOP_ALL 全部停止（4 B）</button>
     </div>
     <div id="trajError" class="error-text"></div>
-    <div class="hint">切线单位 cdps，固件饱和 ±6,000 cdps；首尾切线为 0 形成 S 曲线。停止帧为 A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq 并清空在途轨迹。</div>
+    <div class="hint">切线单位 cdps，固件按该轴当前速度限幅（RPM × 600）饱和；首尾切线为 0 形成 S 曲线。STOP_ALL 为 A5 A0 04 00 [seq] 00 00 CRC，停止全部轨迹、直接速度和跟踪；保留字节必须为 0，seq 仅作填充（页面仍递增以便日志区分）。</div>
     <h3>0xA1 受理 / 0xA7 到位 / 0xA8 异常</h3>
     <div id="trajAckList" class="acks">暂无应答</div>
   </section>
@@ -566,7 +566,7 @@
       <span class="status-line" id="selfTestSummary">尚未运行</span>
     </div>
     <ul id="selfTestList" class="selftest-list"></ul>
-    <div class="hint">校验 CRC-8/MAXIM、§4 速查表全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析以及分片/噪声/坏帧重同步。</div>
+    <div class="hint">校验 CRC-8/MAXIM、全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析、分片/噪声/坏帧重同步，以及 StandAxisMask/StandA6Flags 转换、逐轴能力与轴符号。</div>
   </section>
 
   <section class="panel wide" id="panel-log">
@@ -622,6 +622,17 @@
   var MAX_PAYLOAD_BYTES = 255;
   var MAX_FRAME_BYTES = 259;
   var MAX_KEYFRAMES_PER_BLOCK = 9;
+  /* StandAxisMask 与 StandA6Flags 是两种位图，必须经转换函数显式转换。 */
+  var AXIS_MASK = Object.freeze({ YAW: 0x01, PITCH: 0x02, ROLL: 0x04, ALL: 0x07 });
+  var A6_FLAG = Object.freeze({ SWITCH: 0x0001, YAW: 0x0002, PITCH: 0x0008, ROLL: 0x0010 });
+  var A6_SUPPORTED_AXIS_MASK = AXIS_MASK.YAW | AXIS_MASK.PITCH;
+  /* 统一命令下的逐轴能力；rpmReference=motor/output，stopMode=hold/coast。 */
+  var AXIS_CAPABILITIES = Object.freeze([
+    Object.freeze({ axisId: 0, motor: 'M1', semantic: 'yaw', positionSign: -1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: true }),
+    Object.freeze({ axisId: 1, motor: 'M3', semantic: 'pitch', positionSign: 1, rpmReference: 'output', defaultLimitRpm: 16, maxLimitRpm: 21, stopMode: 'coast', a6Supported: true }),
+    Object.freeze({ axisId: 2, motor: 'M2', semantic: 'roll', positionSign: 1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: false })
+  ]);
+  var AXIS_SIGN = Object.freeze(AXIS_CAPABILITIES.map(function (axis) { return axis.positionSign; }));
   /* 多圈协议 v2：移除软件安全包络，仅保留 i32 cdeg 可表示范围（约 ±2147 万°）。 */
   var PROTOCOL_CDEG_MIN = -2147483648;
   var PROTOCOL_CDEG_MAX = 2147483647;
@@ -720,16 +731,36 @@
     return buildFrame(CMD.SESSION, [0x01, 0x00, isSwitch ? 0x01 : 0x00, 0x00, 0x41, 0x43]
       .concat(le16s(fieldA), le16s(fieldB)));
   }
+  /** axisId 0..2 转 StandAxisMask；非法轴返回 0。 */
+  function axisToMask(axisId) {
+    return Number.isInteger(axisId) && axisId >= 0 && axisId <= 2 ? (1 << axisId) : 0;
+  }
+  /** StandAxisMask 转 StandA6Flags；仅转换位图，不表示 roll 支持 A6。 */
+  function axisMaskToA6Flags(mask) {
+    var flags = 0;
+    if (mask & AXIS_MASK.YAW) flags |= A6_FLAG.YAW;
+    if (mask & AXIS_MASK.PITCH) flags |= A6_FLAG.PITCH;
+    if (mask & AXIS_MASK.ROLL) flags |= A6_FLAG.ROLL;
+    return flags;
+  }
+  /** StandA6Flags 转 StandAxisMask；忽略切换标记和其它保留位。 */
+  function a6FlagsToAxisMask(flags) {
+    var mask = 0;
+    if (flags & A6_FLAG.YAW) mask |= AXIS_MASK.YAW;
+    if (flags & A6_FLAG.PITCH) mask |= AXIS_MASK.PITCH;
+    if (flags & A6_FLAG.ROLL) mask |= AXIS_MASK.ROLL;
+    return mask;
+  }
   /** 0xA6 11 B 跟踪偏移流：[flags:u16][offsetX:i32 cdeg][offsetY:i32 cdeg][observation:u8]。 */
   function trackOffsetFrame(flags, offsetX, offsetY, observation) {
     if (!isI32(offsetX) || !isI32(offsetY)) throw new Error('A6 偏移超出 i32 cdeg 范围');
     return buildFrame(CMD.TRACK_OFFSET, le16u(flags)
       .concat(le32s(offsetX), le32s(offsetY), [observation & 0xff]));
   }
-  /** 按轴 ID 集合生成完成位掩码（bit i ↔ 轴 i）。 */
+  /** 按轴 ID 集合生成 StandAxisMask（bit i ↔ 轴 i，仅 0..2）。 */
   function completionAxisMask(axes) {
     return axes.reduce(function (mask, axis) {
-      return mask | (axis >= 0 && axis < 8 ? (1 << axis) : 0);
+      return mask | axisToMask(axis);
     }, 0) & 0xff;
   }
   /** 0xA0 关键帧轨迹帧（单轴块）：[01][seq][completionAxisMask][continuation][axisId][count] + keyframes。 */
@@ -790,7 +821,7 @@
     }
     return frames;
   }
-  /** 0xA0 4 B 停止/清空帧：A5 A0 04 00 [seq] 00 00 CRC，消耗一个 seq。 */
+  /** 0xA0 STOP_ALL：A5 A0 04 00 [seq] 00 00 CRC；保留字节必须为 0，不是单轴停止。 */
   function trajectoryStopFrame(seq) {
     return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
   }
@@ -819,6 +850,12 @@
   function parseSpeedLimitPayload(payload) {
     if (!payload || payload.length !== 4 || payload[1] > 2) return null;
     return { seq: payload[0], axisId: payload[1], limitRpm: u16At(payload, 2) };
+  }
+  /** 页面轴角度正方向 RPM 换算到固件电机方向 RPM（axis0 取反），供 0xB1 组包使用。 */
+  function axisRpmToMotorRpm(axisId, axisRpm) {
+    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
+    if (!Number.isInteger(axisRpm)) throw new Error('RPM 需为整数');
+    return AXIS_SIGN[axisId] * axisRpm;
   }
   /** 解析 0xB0 payload；长度/轴/flags 非法返回 null。 */
   function parseDirectAnglePayload(payload) {
@@ -1028,7 +1065,7 @@
       case CMD.TRAJECTORY: {
         var parsed = parseTrajectoryPayload(p);
         if (!parsed) return '0xA0 轨迹长度异常（' + p.length + ' B）';
-        if (parsed.type === 'stop') return '0xA0 轨迹停止/清空 seq=' + hexByte(parsed.seq);
+        if (parsed.type === 'stop') return '0xA0 STOP_ALL（全部轨迹/直接速度/跟踪） seq=' + hexByte(parsed.seq);
         if (parsed.type === 'trajectory') {
           var blocks = parsed.blocks.map(function (b) { return 'axis' + b.axis + '×' + b.keyframes.length; }).join('+') || '无轴块';
           return '0xA0 轨迹 seq=' + hexByte(parsed.seq) + ' mask=' + hexByte(parsed.completionAxisMask)
@@ -1170,6 +1207,25 @@
     add('组包 0x81 会话关', function () { return expectHex(sessionFrame(false), 'A5 81 04 01 00 00 00 FC'); });
     add('组包 0x81 AC 目标', function () {
       return expectHex(acTargetFrame(false, -13314, -12282), 'A5 81 0A 01 00 00 00 41 43 FE CB 06 D0 D3');
+    });
+    add('StandAxisMask / StandA6Flags 转换与逐轴能力', function () {
+      if (axisToMask(0) !== 0x01 || axisToMask(1) !== 0x02 || axisToMask(2) !== 0x04 || axisToMask(3) !== 0 ||
+          completionAxisMask([0, 1, 2]) !== 0x07 || completionAxisMask([3]) !== 0) {
+        throw new Error('StandAxisMask 生成错误');
+      }
+      var allFlags = A6_FLAG.YAW | A6_FLAG.PITCH | A6_FLAG.ROLL;
+      if (axisMaskToA6Flags(AXIS_MASK.ALL) !== allFlags ||
+          a6FlagsToAxisMask(A6_FLAG.SWITCH | allFlags) !== AXIS_MASK.ALL ||
+          (A6_SUPPORTED_AXIS_MASK & AXIS_MASK.ROLL) !== 0) {
+        throw new Error('A0/A6 位图转换或 roll 支持标记错误');
+      }
+      if (AXIS_CAPABILITIES[0].positionSign !== -1 || AXIS_CAPABILITIES[0].maxLimitRpm !== 3000 ||
+          AXIS_CAPABILITIES[1].rpmReference !== 'output' || AXIS_CAPABILITIES[1].defaultLimitRpm !== 16 ||
+          AXIS_CAPABILITIES[1].maxLimitRpm !== 21 || AXIS_CAPABILITIES[1].stopMode !== 'coast' ||
+          AXIS_CAPABILITIES[2].a6Supported || axisRpmToMotorRpm(0, 5) !== -5) {
+        throw new Error('逐轴能力表错误');
+      }
+      return 'A0=01/02/04，A6=02/08/10；roll 不驱动；逐轴限幅/停止/方向正确';
     });
     add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 0B 02 00 20 03 00 00 00 00 00 00 00 B6'); });
     add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 0B 02 00 E0 FC FF FF 00 00 00 00 00 4C'); });
@@ -1451,6 +1507,10 @@
     READINESS: READINESS,
     MAX_FRAME_BYTES: MAX_FRAME_BYTES,
     MAX_KEYFRAMES_PER_BLOCK: MAX_KEYFRAMES_PER_BLOCK,
+    AXIS_MASK: AXIS_MASK,
+    A6_FLAG: A6_FLAG,
+    A6_SUPPORTED_AXIS_MASK: A6_SUPPORTED_AXIS_MASK,
+    AXIS_CAPABILITIES: AXIS_CAPABILITIES,
     crc8Maxim: crc8Maxim,
     buildFrame: buildFrame,
     bytesToHex: bytesToHex,
@@ -1475,6 +1535,11 @@
     parseDirectAnglePayload: parseDirectAnglePayload,
     parseDirectSpeedPayload: parseDirectSpeedPayload,
     completionAxisMask: completionAxisMask,
+    axisToMask: axisToMask,
+    axisMaskToA6Flags: axisMaskToA6Flags,
+    a6FlagsToAxisMask: a6FlagsToAxisMask,
+    AXIS_SIGN: AXIS_SIGN,
+    axisRpmToMotorRpm: axisRpmToMotorRpm,
     FrameDecoder: FrameDecoder,
     parseHeartbeatReply: parseHeartbeatReply,
     parseAcEcho: parseAcEcho,
@@ -1506,7 +1571,7 @@
 
   var P = window.BleDebugProtocol;
   /* 三轴同帧定位、逐轴误差与终态关联。 */
-  var PAGE_VERSION = '2.0.0';
+  var PAGE_VERSION = '2.1.0';
   /* 当前环境是否为 iPhone/iPad（用于给出 Bluefy/WebBLE 专用引导）。 */
   var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -2168,7 +2233,9 @@
           }
           var detail = P.summarizeFrame(frame.cmd, frame.payload);
           pushTrajAck(detail);
-          if (state.motion && state.motion.seq === failure.seq) finishMotion(detail);
+          if (state.motion && state.motion.seq === failure.seq) {
+            finishMotion(detail + '；电机可能已运动，请核对 0x85 实测位置并用新 seq 决策，禁止原样重发');
+          }
         }
         break;
       }
@@ -2410,7 +2477,7 @@
   function armMotionTimeout(item, waitMs) {
     clearTimeout(item.timer);
     item.timer = setTimeout(function () {
-      if (state.motion === item) finishMotion('未收到完整回执，结果未知，请停止并检查反馈');
+      if (state.motion === item) finishMotion('未收到完整回执，结果 UNKNOWN；先核对 0x85 实测位置，禁止盲目重发');
     }, waitMs);
   }
   function extendMotionTimeout(item, ackDurMs) {
@@ -2435,7 +2502,7 @@
       renderQuickUi();
       armMotionTimeout(item, durationMs + 4500);
       sendBytes(bytes, summary).catch(function (err) {
-        if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');
+        if (state.motion === item) finishMotion('写入结果 UNKNOWN：' + (err.message || '未知写入错误') + '；先核对 0x85，禁止盲目重发');
       });
     });
   }
@@ -2461,7 +2528,7 @@
         armMotionTimeout(item, timeoutMs);
       }
       sendBytes(bytes, summary).catch(function (err) {
-        if (state.motion === item) finishMotion(err.message || '写入失败，请检查反馈');
+        if (state.motion === item) finishMotion('写入结果 UNKNOWN：' + (err.message || '未知写入错误') + '；先核对 0x85，禁止盲目重发');
       });
     });
   }
@@ -2487,7 +2554,7 @@
       if (!isValidCdeg(target)) throw new Error('目标超出 i32 cdeg 范围');
       var seq = readSharedSeq();
       var bytes = P.directAngleFrame(seq, axis, relative, valueCdeg, duration);
-      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
+      await sendDirectMotion(bytes, seq, P.axisToMask(axis), duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
         '0xB0 直接角度 seq=' + hex2(seq) + ' axis' + axis + ' ' + (relative ? '相对' : '绝对')
         + ' ' + valueCdeg + 'cdeg durMs=' + duration);
     } catch (err) {
@@ -2500,14 +2567,18 @@
       var reason = quickGateReason();
       if (reason) throw new Error(reason);
       var axis = readInt(els.directAxis.value, '轴', 0, 2);
-      var rpm = readInt(els.directSpeedRpm.value, 'RPM', -32768, 32767);
-      if (rpm === 0) throw new Error('RPM 不能为 0（停止请用停止帧）');
-      if (axis === 1 && Math.abs(rpm) > 21) throw new Error('axis1（M3）RPM 硬件上限为 ±21（默认限幅 ±16，可用 0xB2 调整）');
+      var capability = P.AXIS_CAPABILITIES[axis];
+      var axisRpm = readInt(els.directSpeedRpm.value, 'RPM', -32768, 32767);
+      if (axisRpm === 0) throw new Error('RPM 不能为 0（停止请用 STOP_ALL）');
+      if (Math.abs(axisRpm) > capability.maxLimitRpm) {
+        throw new Error(capability.motor + ' RPM 硬件上限为 ±' + capability.maxLimitRpm + '（默认限幅 ±' + capability.defaultLimitRpm + '，可用 0xB2 调整）');
+      }
+      var motorRpm = P.axisRpmToMotorRpm(axis, axisRpm);
       var duration = readInt(els.directSpeedMs.value, '直接速度时长', 0, P.MAX_DURATION_MS);
       var seq = readSharedSeq();
-      var bytes = P.directSpeedFrame(seq, axis, rpm, duration);
-      await sendDirectMotion(bytes, seq, 1 << axis, duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
-        '0xB1 直接速度 seq=' + hex2(seq) + ' axis' + axis + ' rpm=' + rpm + ' durMs=' + duration
+      var bytes = P.directSpeedFrame(seq, axis, motorRpm, duration);
+      await sendDirectMotion(bytes, seq, P.axisToMask(axis), duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
+        '0xB1 直接速度 seq=' + hex2(seq) + ' axis' + axis + ' axisRpm=' + axisRpm + ' motorRpm=' + motorRpm + ' durMs=' + duration
         + (duration === 0 ? '（持续）' : '（定时）'));
     } catch (err) {
       setDirectError(err.message);
@@ -2519,7 +2590,7 @@
       var reason = quickGateReason();
       if (reason) throw new Error(reason);
       var axis = readInt(els.directAxis.value, '轴', 0, 2);
-      var maxRpm = axis === 1 ? 21 : 3000;
+      var maxRpm = P.AXIS_CAPABILITIES[axis].maxLimitRpm;
       var limitRpm = readInt(els.directLimitRpm.value, '速度限幅', 1, maxRpm);
       var seq = readSharedSeq();
       setSeq(seq + 1);
@@ -2589,7 +2660,7 @@
       { dtMs: 0, posCdeg: start, tanIn: 0, tanOut: 0 },
       { dtMs: 500, posCdeg: target, tanIn: 0, tanOut: 0 }
     ];
-    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: 1 << axis, continuation: false, keyframes: keyframes });
+    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: P.axisToMask(axis), continuation: false, keyframes: keyframes });
     setQuickError('');
     try {
       await sendMotion(chunks[0].bytes, 500, '0xA0 快捷轨迹 seq=' + hex2(seq) + ' axis' + axis
@@ -2630,7 +2701,7 @@
     var seq = Number(els.trajSeq.value) & 255;
     setSeq(seq + 1);
     try {
-      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 全部停止 seq=' + hex2(seq));
+      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 STOP_ALL seq=' + hex2(seq));
     } catch (err) {
       setQuickError('停止帧发送失败：' + err.message);
     }
@@ -2705,11 +2776,12 @@
 
   /* ---------------- 0xA6 跟踪偏移 ---------------- */
   function updateLeaseFlags() {
-    var flags = 0;
-    if (els.leaseSwitch.checked) flags |= 0x01;
-    if (els.leaseYaw.checked) flags |= 0x02;
-    if (els.leasePitch.checked) flags |= 0x08;
-    if (els.leaseRoll.checked) flags |= 0x10;
+    var axisMask = 0;
+    if (els.leaseYaw.checked) axisMask |= P.AXIS_MASK.YAW;
+    if (els.leasePitch.checked) axisMask |= P.AXIS_MASK.PITCH;
+    if (els.leaseRoll.checked) axisMask |= P.AXIS_MASK.ROLL; /* 保留位，仅用于验证固件不驱动 roll。 */
+    var flags = P.axisMaskToA6Flags(axisMask);
+    if (els.leaseSwitch.checked) flags |= P.A6_FLAG.SWITCH;
     els.leaseFlags.textContent = P.hexWord(flags);
     return flags;
   }

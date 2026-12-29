@@ -62,13 +62,42 @@ enum {
     STAND_DIRECT_ANGLE_FLAG_RELATIVE = 0x01,
 };
 
-/* 0xA6 租约位掩码：bit1=yaw、bit3=pitch、bit4=roll、bit0=切换标记。 */
+/* A0/A7/A8 轴位掩码与 0xA6 租约位是两种不同类型，禁止直接互相赋值。 */
 enum {
+    STAND_AXIS_MASK_YAW = 0x01,
+    STAND_AXIS_MASK_PITCH = 0x02,
+    STAND_AXIS_MASK_ROLL = 0x04,
+    STAND_AXIS_MASK_ALL = 0x07,
+    STAND_A6_SUPPORTED_AXIS_MASK = STAND_AXIS_MASK_YAW | STAND_AXIS_MASK_PITCH,
+    /* 0xA6：bit1=yaw、bit3=pitch、bit4=roll（保留、不驱动）、bit0=切换标记。 */
     STAND_LEASE_SWITCH_MARKER = 0x01,
     STAND_LEASE_YAW = 0x02,
     STAND_LEASE_PITCH = 0x08,
     STAND_LEASE_ROLL = 0x10,
 };
+
+/** axisId 0..2 转 StandAxisMask；非法轴返回 0。 */
+static inline uint8_t stand_axis_id_to_mask(uint8_t axis_id) {
+    return axis_id < 3U ? (uint8_t)(1U << axis_id) : 0U;
+}
+
+/** StandAxisMask 转 StandA6Flags；仅做位图转换，不表示该轴支持 A6。 */
+static inline uint16_t stand_axis_mask_to_a6_flags(uint8_t mask) {
+    uint16_t flags = 0U;
+    if ((mask & STAND_AXIS_MASK_YAW) != 0U) flags |= STAND_LEASE_YAW;
+    if ((mask & STAND_AXIS_MASK_PITCH) != 0U) flags |= STAND_LEASE_PITCH;
+    if ((mask & STAND_AXIS_MASK_ROLL) != 0U) flags |= STAND_LEASE_ROLL;
+    return flags;
+}
+
+/** StandA6Flags 转 StandAxisMask；忽略切换标记和其它保留位。 */
+static inline uint8_t stand_a6_flags_to_axis_mask(uint16_t flags) {
+    uint8_t mask = 0U;
+    if ((flags & STAND_LEASE_YAW) != 0U) mask |= STAND_AXIS_MASK_YAW;
+    if ((flags & STAND_LEASE_PITCH) != 0U) mask |= STAND_AXIS_MASK_PITCH;
+    if ((flags & STAND_LEASE_ROLL) != 0U) mask |= STAND_AXIS_MASK_ROLL;
+    return mask;
+}
 
 /* 0x85 反馈字节 28 的状态位：静止就绪值落在参考 App 判据 {17, 33} 内。 */
 enum {
