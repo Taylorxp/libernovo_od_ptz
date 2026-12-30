@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>OD-PTZ iPhone BLE 调试台（Bluefy / WebBLE）</title>
+<title>OD-PTZ iPhone BLE 调试台（Bluefy / WebBLE） · v3</title>
 <style>
   :root {
     color-scheme: light;
@@ -61,3033 +61,1122 @@
     line-height: 1.5;
   }
   code, .mono { font-family: Consolas, "Cascadia Mono", "Courier New", monospace; }
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
-    padding: 16px 20px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--border);
-    position: sticky;
-    top: 0;
-    z-index: 5;
-  }
-  .topbar h1 { margin: 0; font-size: 19px; }
-  .subtitle { margin: 2px 0 0; color: var(--ink-secondary); font-size: 12px; }
-  .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    border: 1px solid var(--border);
-    background: var(--surface-alt);
-  }
-  .badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); }
-  .badge-on { color: var(--good); background: var(--good-bg); }
-  .badge-on::before { background: var(--good); }
-  .badge-pending { color: var(--warn); background: var(--warn-bg); }
-  .badge-pending::before { background: var(--warn); }
-  .badge-off { color: var(--ink-secondary); }
-  .muted { color: var(--ink-muted); font-size: 12px; }
-  .banner {
-    margin: 14px 20px 0;
-    padding: 12px 14px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--warn-bg);
-    color: var(--ink-primary);
-    font-size: 13px;
-  }
-  .banner[hidden] { display: none; }
-  .banner strong { color: var(--warn); }
-  .banner code { background: var(--surface); padding: 1px 5px; border-radius: 4px; }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
-    gap: 14px;
-    padding: 14px 20px 28px;
-  }
-  .panel {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px 16px;
-    min-width: 0;
-  }
-  .panel.wide { grid-column: 1 / -1; }
-  .panel h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-  .panel h3 { margin: 14px 0 6px; font-size: 13px; color: var(--ink-secondary); font-weight: 600; }
-  .panel h2 .tag {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--ink-secondary);
-    background: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 1px 8px;
-  }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-  .row label { color: var(--ink-secondary); font-size: 13px; }
-  button {
-    font: inherit;
-    font-size: 13px;
-    padding: 6px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--surface-alt);
-    color: var(--ink-primary);
-    cursor: pointer;
-  }
-  button:hover:not(:disabled) { border-color: var(--accent); }
-  button:disabled { opacity: 0.45; cursor: not-allowed; }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
-  button.danger { color: var(--bad); }
-  button.small { padding: 3px 8px; font-size: 12px; }
-  input, select {
-    font: inherit;
-    font-size: 13px;
-    padding: 4px 7px;
-    border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--field-bg);
-    color: var(--ink-primary);
-    min-width: 0;
-  }
-  input[type="number"] { width: 88px; }
-  input:disabled, select:disabled { opacity: 0.6; }
-  input[type="checkbox"] { width: auto; padding: 0; }
-  .status-line { font-size: 13px; color: var(--ink-secondary); margin: 6px 0; }
-  .status-line strong { color: var(--ink-primary); }
-  .ok-text { color: var(--good); }
-  .warn-text { color: var(--warn); }
-  .bad-text { color: var(--bad); }
-  .error-text { color: var(--bad); font-size: 12px; min-height: 16px; margin-top: 4px; }
-  .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
-  .kv .item {
-    background: var(--surface-alt);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 7px 9px;
-  }
-  .kv .k { font-size: 11px; color: var(--ink-secondary); }
-  .kv .v { font-size: 14px; font-weight: 600; font-family: Consolas, "Cascadia Mono", monospace; word-break: break-all; }
-  .kv .v.small { font-size: 12px; font-weight: 500; }
-  table { border-collapse: collapse; width: 100%; font-size: 12px; }
-  th, td { border: 1px solid var(--border); padding: 5px 7px; text-align: left; vertical-align: middle; }
-  th { background: var(--surface-alt); font-weight: 600; color: var(--ink-secondary); }
-  td.num, th.num { text-align: right; font-family: Consolas, "Cascadia Mono", monospace; }
-  .feed-table input { width: 100%; }
-  .kf-table input[type="number"] { width: 100%; min-width: 70px; }
-  .hint { font-size: 12px; color: var(--ink-muted); margin: 4px 0; }
-  .acks { margin-top: 8px; max-height: 110px; overflow: auto; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-size: 12px; font-family: Consolas, "Cascadia Mono", monospace; }
-  .ack-item { padding: 1px 0; }
-  .log-box { height: 220px; overflow: auto; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
-  .log-line { display: flex; gap: 8px; white-space: pre-wrap; word-break: break-all; padding: 1px 0; }
-  .log-time { color: var(--ink-muted); flex: none; }
-  .log-dir { font-weight: 700; flex: none; width: 30px; }
-  .log-tx .log-dir { color: var(--tx); }
-  .log-rx .log-dir { color: var(--rx); }
-  .log-err .log-dir { color: var(--bad); }
-  .log-sys .log-dir { color: var(--sys); }
-  .log-hex { color: var(--ink-primary); flex: none; }
-  .log-summary { color: var(--ink-secondary); }
-  .selftest-list { margin: 8px 0 0; padding: 0; list-style: none; font-size: 12px; max-height: 220px; overflow: auto; }
-  .selftest-list li { padding: 2px 0; font-family: Consolas, "Cascadia Mono", monospace; }
-  .selftest-list .pass { color: var(--good); }
-  .selftest-list .fail { color: var(--bad); }
-  .raw-input { width: 100%; font-family: Consolas, "Cascadia Mono", monospace; }
-  .sep { height: 1px; background: var(--border); margin: 12px 0; }
-  .preset-row { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
-  /* 三电机快捷调试区：三张电机卡片并排，窄屏自动堆叠。 */
-  .quick-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
-  .quick-axis { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--surface-alt); display: flex; flex-direction: column; gap: 8px; }
-  .quick-axis h3 { margin: 0; font-size: 13px; }
-  .quick-axis .kv { margin: 0; }
-  .quick-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
-  .quick-buttons button { padding: 4px 8px; font-size: 12px; }
-  @media (max-width: 900px) { .quick-grid { grid-template-columns: 1fr; } }
-  /* iPhone 移动端适配：单列布局、44px 触控目标、16px 输入框防止聚焦自动放大。 */
-  @media (max-width: 720px) {
-    body { -webkit-text-size-adjust: 100%; }
-    .topbar { position: static; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; gap: 8px; }
-    .topbar h1 { font-size: 17px; }
-    .subtitle { font-size: 11px; }
-    .grid { grid-template-columns: minmax(0, 1fr); padding: 10px 10px calc(24px + env(safe-area-inset-bottom)); gap: 10px; }
-    .panel { padding: 12px; border-radius: 8px; }
-    .panel h2 { font-size: 14px; flex-wrap: wrap; }
-    .row { gap: 6px; margin: 6px 0; }
-    .row label { font-size: 13px; }
-    button { min-height: 44px; padding: 8px 12px; font-size: 14px; }
-    button.small { min-height: 36px; padding: 6px 10px; font-size: 13px; }
-    input, select { min-height: 40px; font-size: 16px; padding: 6px 8px; }
-    input[type="number"] { width: 96px; }
-    .quick-axis { padding: 12px; }
-    .quick-buttons { gap: 8px; }
-    .quick-buttons button { flex: 1 1 calc(50% - 8px); min-height: 44px; font-size: 14px; }
-    .feed-table { display: block; overflow-x: auto; white-space: nowrap; }
-    .kf-table { display: block; overflow-x: auto; }
-    .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .log-box { height: 240px; }
+  /* 两个平台使用同一控制区和状态顺序，窄屏将轴卡片按行排列。 */
+  main, .bar { max-width: 1120px; margin: auto; padding: 14px 20px; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--surface); border-bottom: 1px solid var(--border); }
+  .row, .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .bar { justify-content: space-between; }
+  h1, h2, h3, p { margin: 0; }
+  h1 { font-size: 19px; } h2, h3, summary { font-size: 16px; font-weight: 650; }
+  .grid { display: grid; gap: 12px; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  main { display: grid; gap: 14px; padding-bottom: max(32px,env(safe-area-inset-bottom)); }
+  section, article, details { padding: 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; min-width: 0; }
+  section > * + *, article > * + *, details > * + *, .block > * + * { margin-top: 11px; }
+  small, p, .hint { color: var(--ink-secondary); font-size: 13px; }
+  label { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, input, select, textarea { border: 1px solid var(--border); color: inherit; border-radius: 7px; padding: 8px; font: inherit; background: var(--field-bg); min-width: 0; max-width: 100%; }
+  button, select, summary, input[type=checkbox] { cursor: pointer; touch-action: manipulation; }
+  input[type=number] { width: 110px; font-variant-numeric: tabular-nums; }
+  input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
+  button { font-weight: 600; padding-inline: 13px; background: var(--surface-alt); }
+  button:enabled:hover, input:focus { border-color: var(--accent); }
+  .primary, .danger { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  .danger { background: var(--bad); }
+  .red { color: var(--bad); }
+  button:disabled { opacity: .45; cursor: default; }
+  .angle { font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .split { justify-content: space-between; }
+  #status, #live { color: var(--ink-secondary); font-size: 13px; }
+  .ready, #status.ready { color: var(--good); }
+  #message, .note { padding: 9px 12px; border-radius: 7px; background: var(--gate-bg); overflow-wrap: anywhere; }
+  textarea, pre { font: 13px/1.6 Consolas,monospace; width: 100%; resize: vertical; }
+  pre { background: var(--surface-alt); padding: 10px; overflow: auto; max-height: 260px; margin-bottom: 0; }
+  .scroll { overflow: auto; }
+  table { border-collapse: collapse; width: 100%; white-space: nowrap; font-size: 13px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; border-bottom: 1px solid var(--border); padding: 7px 9px; }
+  .tag { color: var(--accent); font-weight: 600; font-size: 13px; }
+  @media(max-width:850px) {
+    .grid { grid-template-columns: minmax(0,1fr); }
+    main, .bar { padding: 10px; gap: 10px; }
+    section, article, details { padding: 12px; }
+    button, select, input[type=number], textarea { font-size: 16px; min-height: 44px; }
+    .bar { flex-wrap: nowrap; } h1 { font-size: 16px; } .bar button { white-space: nowrap; }
+    .angle { font-size: 22px; }
+    .row { gap: 8px; }
+    main { grid-template-columns: minmax(0,1fr); }
   }
 </style>
 </head>
 <body>
-
-<header class="topbar">
-  <div>
-    <h1>OD-PTZ iPhone BLE 调试台</h1>
-    <p class="subtitle">iPhone · Bluefy / WebBLE + Web Bluetooth · 三电机 M1/M2/M3 · NUS 二进制线协议</p>
-  </div>
-  <div class="top-right">
-    <span id="connBadge" class="badge badge-off">未连接</span>
-    <span id="pageVersion" class="muted"></span>
-  </div>
-</header>
-
-<div id="envWarning" class="banner" hidden></div>
-
-<main class="grid">
-
-  <section class="panel wide" id="panel-ios-guide">
-    <h2>iPhone 使用说明 <span class="tag">Bluefy / WebBLE · HTTPS</span></h2>
-    <ol style="margin:6px 0 4px; padding-left:20px; font-size:13px; line-height:1.7;">
-      <li>iPhone/iPad 自带 Safari（以及 iOS 上的 Chrome / Edge）<strong>不支持 Web Bluetooth</strong>，请先在 App Store 安装 <strong>Bluefy</strong> 或 <strong>WebBLE</strong> 浏览器。</li>
-      <li>把本页部署到 <strong>HTTPS</strong> 可访问的地址（如公司内网 HTTPS 服务或 GitHub Pages），再在 Bluefy / WebBLE 中打开；<code>http://</code> 或 <code>file://</code> 通常无法启用蓝牙。</li>
-      <li>打开 iPhone 蓝牙，确认 <code>OD-PTZ</code> 没有被系统「设置 → 蓝牙」或其他 App 占用；调试期间保持本页在前台（iOS 切后台会挂起 BLE）。</li>
-      <li>连接设备并订阅 Notify → 发送 <code>0x9A</code> 使能 → 使用「三电机快捷调试」或 <code>0xA0</code> 轨迹；断连后需重新发送 <code>0x9A</code>。</li>
-      <li>无蓝牙环境仍可点击页面底部「运行协议自检」离线校验协议核心。</li>
-    </ol>
+<!-- BLE v3 独立调试页。全停常驻并独立于表单，按原始编号跟踪每笔事务。 -->
+<header><div class="bar">
+  <div><h1>OD-PTZ · iPhone <span class="tag">BLE v3</span></h1><div id="status">未连接</div></div>
+  <button id="stopAll" class="danger" disabled>全部停止</button>
+</div></header>
+<main>
+  <section>
+    <div class="row split"><h2>连接与会话</h2><span id="live">等待 D1</span></div>
+    <div class="row">
+      <select id="filter" aria-label="设备过滤"><option value="all">全部设备</option><option value="name">OD-PTZ 名称</option><option value="adv">广播 FEF5</option><option value="nus">NUS 服务</option></select>
+      <button id="connect" class="primary">选择并连接</button><button id="reuse">重连</button>
+      <button id="open">打开会话</button><button id="close">关闭会话</button><button id="disconnect">断开</button>
+      <button id="caps">查询能力</button>
+    </div>
+    <p>iPhone 请用 Bluefy 或 WebBLE 打开 HTTPS 页面，并保持前台。 订阅后自动 OPEN，按 250 ms 保活。需 ATT MTU ≥ 43，单次写入支持 40 字节。</p>
+    <p id="capabilities">连接后核对设备能力。切到后台将请求全停，断开连接不代表停机已确认。</p>
+    <div id="message" role="status">请先核对机械行程和线缆余量。M3 停止后滑行，可能下垂。</div>
   </section>
-
-  <section class="panel" id="panel-connect">
-    <h2>连接设备 <span class="tag">Web Bluetooth</span></h2>
-    <div class="row">
-      <label for="scanMode">扫描过滤</label>
-      <select id="scanMode">
-        <option value="all" selected>显示全部设备</option>
-        <option value="name">OD-PTZ 名称（namePrefix）</option>
-        <option value="service-fef5">0xFEF5 服务</option>
-        <option value="service-nus">NUS Service UUID</option>
-      </select>
+  <div id="cards" class="grid"></div>
+  <section>
+    <div class="row split"><h2>运动控制</h2><span class="tag" id="selection"></span></div>
+    <div class="row" id="axes">
+      <label><input type="checkbox" value="1" checked>yaw · M1</label>
+      <label><input type="checkbox" value="2">pitch · M3</label>
+      <label><input type="checkbox" value="4">roll · M2</label>
+      <button id="all">选中三轴</button><button id="stop" class="red">停止所选</button>
     </div>
+    <p>单选启动独立任务，多选启动同模式联动。停止一个成员会停掉所属整组，其他独立任务继续。</p>
     <div class="row">
-      <button id="btnConnect" class="primary" type="button">扫描并连接</button>
-      <button id="btnReconnect" type="button" disabled>重连上次设备</button>
-      <button id="btnDisconnect" type="button" disabled>断开</button>
+      <label>模式 <select id="mode"><option value="1">定位</option><option value="2">关键帧轨迹</option><option value="3">调速</option><option value="4">视觉跟踪</option></select></label>
+      <label id="refField">参考 <select id="ref"><option value="1">相对实测角</option><option value="0">绝对角</option></select></label>
+      <label id="timeField">时长 ms <input type="number" id="ms" value="1000" min="0" max="4294967295"></label>
+      <label id="avgField"><input type="checkbox" id="byRpm">按平均 RPM 估时 <input id="avg" type="number" min="0.01" step="0.01" value="2"></label>
     </div>
-    <div class="status-line">设备：<strong id="connDevice">—</strong></div>
-    <div class="status-line">Notify：<strong id="connNotify">未订阅</strong></div>
-    <div id="connMessage" class="error-text"></div>
-    <div class="hint">iPhone 请在 Bluefy / WebBLE 中打开本页的 HTTPS 地址；桌面 Chrome / Edge 支持 HTTPS 或 localhost。设备选择器即设备列表，可在其中自由选择任意设备连接。连接 OD-PTZ 后自动获取 NUS Service、Write 特征并订阅 Notify；连接其它设备时保持 GATT 连接并列出可访问服务（浏览器仅显示 optionalServices 声明的服务），协议功能保持禁用。</div>
+    <div class="row" id="values"></div>
+    <div class="block" id="trajectory" hidden>
+      <p id="columns"></p>
+      <textarea id="points" rows="4" spellcheck="false" aria-label="轨迹关键帧" placeholder="1000,100,0,0&#10;2000,0,0,0"></textarea>
+      <div class="row"><button id="example">填入小角度示例</button><span class="hint">1～8 行，时刻严格递增，末行出切线为 0。检查中间点和超调。</span></div>
+    </div>
+    <p id="modeHelp"></p>
+    <div class="row">
+      <button id="move" class="primary" disabled>发起运动</button>
+      <button id="home">所选轴回零</button>
+      <button id="update">更新整组输入</button>
+      <button id="stream">开启偏差流</button>
+      <label id="rateField">频率 Hz <input type="number" id="rate" min="1" max="30" value="15"></label>
+    </div>
   </section>
-
-  <section class="panel" id="panel-basic">
-    <h2>心跳与使能 <span class="tag">0x86 / 0x9A</span></h2>
-    <div class="row">
-      <button id="btnHeartbeat" type="button" disabled>查询心跳（0x86）</button>
-      <label><input id="chkHeartbeatAuto" type="checkbox" disabled> 自动心跳（约 1 Hz）</label>
-    </div>
-    <div class="kv">
-      <div class="item"><div class="k">心跳应答 ready</div><div class="v" id="hbReady">—</div></div>
-      <div class="item"><div class="k">应答延迟</div><div class="v" id="hbLatency">—</div></div>
-    </div>
-    <div class="row">
-      <button id="btnEnable" type="button" disabled>发送使能（0x9A）</button>
-      <span class="status-line">使能状态：<strong id="enableState">未使能</strong></span>
-    </div>
-    <div class="hint">使能帧 payload = [0x01]（A5 9A 01 01 F0），无应答；断连后固件清使能锁存，需重新发送。</div>
+  <section>
+    <div class="row split"><h2>请求与回执</h2><span class="hint">按 sid 和请求号匹配，仅 DONE 表示成功</span></div>
+    <div class="row"><label>原请求号 <input type="number" id="targetId" min="1" max="4294967295"></label><button id="query">查原结果</button></div>
+    <div class="scroll"><table><thead><tr><th>编号</th><th>命令</th><th>轴组</th><th>阶段</th><th>原因</th><th>触发轴</th><th>核对</th></tr></thead><tbody id="records"></tbody></table></div>
   </section>
-
-  <section class="panel" id="panel-feedback">
-    <h2>0x85 实时反馈 <span class="tag">35 B · ~66 Hz</span></h2>
-    <table class="feed-table">
-      <thead>
-        <tr>
-          <th>轴</th>
-          <th class="num">实测 cdeg</th>
-          <th class="num">实测 °</th>
-          <th class="num">目标 cdeg</th>
-          <th class="num">目标 °</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td>axis0（yaw / pan，M1）</td>
-          <td class="num" id="fbM0">—</td><td class="num" id="fbM0deg">—</td>
-          <td class="num" id="fbT0">—</td><td class="num" id="fbT0deg">—</td>
-        </tr>
-        <tr>
-          <td>axis1（pitch / tilt，M3 有刷）</td>
-          <td class="num" id="fbM1">—</td><td class="num" id="fbM1deg">—</td>
-          <td class="num" id="fbT1">—</td><td class="num" id="fbT1deg">—</td>
-        </tr>
-        <tr>
-          <td>axis2（roll，M2）</td>
-          <td class="num" id="fbM2">—</td><td class="num" id="fbM2deg">—</td>
-          <td class="num" id="fbT2">—</td><td class="num" id="fbT2deg">—</td>
-        </tr>
-      </tbody>
-    </table>
-    <div class="kv">
-      <div class="item"><div class="k">queueRemainingMs</div><div class="v" id="fbQueue">—</div></div>
-      <div class="item"><div class="k">statusFlags（p[14]/p[15]）</div><div class="v small" id="fbStatus">—</div></div>
-      <div class="item"><div class="k">mcuClock（ticks / ms）</div><div class="v small" id="fbClock">—</div></div>
-      <div class="item"><div class="k">上报频率</div><div class="v" id="fbRate">—</div></div>
-      <div class="item"><div class="k">0x85 帧计数</div><div class="v" id="fbCount">0</div></div>
-      <div class="item"><div class="k">静止就绪判据</div><div class="v small" id="fbReadiness">—</div></div>
-    </div>
-    <div class="hint">axis0=yaw/pan（M1）、axis1=pitch/tilt（M3 有刷）、axis2=roll（M2）。静止判据：queueRemainingMs=0、p[14]∈{17,33}、三轴误差连续 200 ms 不超过 ±0.20°。该显示仅供观察，定位结果按本次序号的回执判定。</div>
+  <details>
+    <summary>HEX 工具与协议自检</summary>
+    <p>可校验任意完整帧。手动发送限当前会话的 C4、C5、C6，统一分配新编号，防止绕过运动管理。</p>
+    <textarea id="raw" rows="2" spellcheck="false" aria-label="原始帧">A5 C6 08 34 12 02 00 00 00 01 02 D0</textarea>
+    <div class="row"><button id="inspect">解析</button><button id="send">按当前会话发送</button><button id="selfTest">离线自检</button></div>
+    <pre id="decoded"></pre>
+  </details>
+  <section>
+    <div class="row split"><h2>收发日志</h2><div class="row"><label><input type="checkbox" id="verbose">含心跳、样本及 D1</label><button id="copy">复制</button><button id="clear">清空</button></div></div>
+    <pre id="log"></pre>
   </section>
-
-  <section class="panel wide" id="panel-quick">
-    <h2>三电机快捷调试 <span class="tag">0xA0 短轨迹</span></h2>
-    <div class="row">
-      <label for="quickStep">步进</label>
-      <select id="quickStep">
-        <option value="100" selected>1°（100 cdeg）</option>
-        <option value="500">5°（500 cdeg）</option>
-      </select>
-      <button id="btnQuickStop" class="danger" type="button" disabled>全部停止（0xA0 STOP_ALL）</button>
-      <span id="quickHint" class="hint">尚未连接</span>
-    </div>
-    <div class="quick-grid">
-      <div class="quick-axis" id="quickCard0">
-        <h3>M1 · axis0 yaw / pan</h3>
-        <div class="kv">
-          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx0M">—</span> cdeg / <span id="qAx0Mdeg">—</span></div></div>
-          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx0T">—</span> cdeg / <span id="qAx0Tdeg">—</span></div></div>
-          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr0">—</div></div>
-        </div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-axis="0" data-quick-dir="-1" disabled>−步进</button>
-          <button type="button" data-quick-axis="0" data-quick-dir="1" disabled>+步进</button>
-          <button type="button" data-quick-home="0" disabled>回零</button>
-        </div>
-      </div>
-      <div class="quick-axis" id="quickCard1">
-        <h3>M3 · axis1 pitch / tilt（有刷）</h3>
-        <div class="kv">
-          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx1M">—</span> cdeg / <span id="qAx1Mdeg">—</span></div></div>
-          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx1T">—</span> cdeg / <span id="qAx1Tdeg">—</span></div></div>
-          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr1">—</div></div>
-        </div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-axis="1" data-quick-dir="-1" disabled>−步进</button>
-          <button type="button" data-quick-axis="1" data-quick-dir="1" disabled>+步进</button>
-          <button type="button" data-quick-home="1" disabled>回零</button>
-        </div>
-      </div>
-      <div class="quick-axis" id="quickCard2">
-        <h3>M2 · axis2 roll</h3>
-        <div class="kv">
-          <div class="item"><div class="k">实测</div><div class="v small"><span id="qAx2M">—</span> cdeg / <span id="qAx2Mdeg">—</span></div></div>
-          <div class="item"><div class="k">目标</div><div class="v small"><span id="qAx2T">—</span> cdeg / <span id="qAx2Tdeg">—</span></div></div>
-          <div class="item"><div class="k">实测 − 目标</div><div class="v small" id="qErr2">—</div></div>
-        </div>
-        <div class="quick-buttons">
-          <button type="button" data-quick-axis="2" data-quick-dir="-1" disabled>−步进</button>
-          <button type="button" data-quick-axis="2" data-quick-dir="1" disabled>+步进</button>
-          <button type="button" data-quick-home="2" disabled>回零</button>
-        </div>
-      </div>
-    </div>
-    <!-- 三轴以同一个请求发出，输入为空时禁止把缺失角度当成零。 -->
-    <h3>三轴绝对定位 · 本次上电零点</h3>
-    <div class="row">
-      <label>偏航 ° <input type="number" id="goal0" min="-90" max="90" step="0.01" placeholder="−90 … 90"></label>
-      <label>俯仰 ° <input type="number" id="goal1" min="-45" max="90" step="0.01" placeholder="−45 … 90"></label>
-      <label>横滚 ° <input type="number" id="goal2" min="-100" max="90" step="0.01" placeholder="−100 … 90"></label>
-      <label>计划时长 ms <input type="number" id="goalMs" min="1" max="4294967295" step="1" value="1000"></label>
-      <button type="button" id="btnPosition" class="primary" disabled>三轴一起定位</button>
-    </div>
-    <div class="hint">三轴同时进入 ±0.20° 并稳定 200 ms 后才算到位。M3 到位后滑行。请配套使用支持 0xA8 的固件。</div>
-    <div class="status-line" role="status" id="motionResult">等待定位指令</div>
-    <div id="quickError" class="error-text"></div>
-    <div class="hint">快捷运动以最近 0x85 实测位置为起点，经 0xA0 两关键帧短轨迹（500 ms）移动到目标；需先发送 0x9A 使能且心跳 ready=1。越界目标将拒绝。全部停止会关闭跟踪、清空三轴在途轨迹，M1/M2 保持，M3 滑行。</div>
-  </section>
-
-  <section class="panel" id="panel-session">
-    <h2>0x81 跟踪会话与 AC 目标 <span class="tag">enable / keepalive</span></h2>
-    <div class="row">
-      <button id="btnSessionOn" type="button" disabled>会话开（enable=1）</button>
-      <button id="btnSessionOff" type="button" disabled>会话关（enable=0）</button>
-      <label><input id="chkKeepalive" type="checkbox" checked> 自动 keepalive（700 ms）</label>
-    </div>
-    <div class="status-line">会话状态：<strong id="sessionState">未开启</strong></div>
-    <div class="hint">keepalive 每 700 ms 重发会话开帧；固件 1,000 ms 超时后停止伺服并保持姿态。关闭会话或断开时自动停止偏移流。</div>
-    <div class="sep"></div>
-    <h3>AC 目标命令（0x81 10 B payload）</h3>
-    <div class="row">
-      <label><input id="acIsSwitch" type="checkbox"> isSwitch</label>
-      <label>fieldA <input id="acFieldA" type="number" min="-32768" max="32767" value="-13314"></label>
-      <label>fieldB <input id="acFieldB" type="number" min="-32768" max="32767" value="-12282"></label>
-      <button id="btnAcSend" type="button" disabled>发送 AC 目标</button>
-    </div>
-    <div class="status-line">0x9B 回显：<strong id="acEcho">等待回显</strong></div>
-  </section>
-
-  <section class="panel" id="panel-offset">
-    <h2>0xA6 跟踪偏移流 <span class="tag">11 B payload</span></h2>
-    <div class="row">
-      <label><input id="leaseSwitch" type="checkbox"> 目标切换 bit0=0x01</label>
-      <label><input id="leaseYaw" type="checkbox" checked> yaw bit1=0x02</label>
-      <label><input id="leasePitch" type="checkbox"> pitch bit3=0x08</label>
-      <label><input id="leaseRoll" type="checkbox"> roll bit4=0x10（保留、不驱动；仅用于负向测试）</label>
-    </div>
-    <div class="status-line">flags：<strong id="leaseFlags">0x0002</strong></div>
-    <div class="row">
-      <label>offsetX（cdeg）<input id="offsetX" type="number" min="-2147483648" max="2147483647" value="800"></label>
-      <label>offsetY（cdeg）<input id="offsetY" type="number" min="-2147483648" max="2147483647" value="0"></label>
-      <label>observation <input id="offsetObs" type="number" min="0" max="255" value="0" readonly></label>
-      <label><input id="chkObsAuto" type="checkbox" checked> 自动递增</label>
-    </div>
-    <div class="row">
-      <button id="btnOffsetSend" type="button" disabled>发送一帧</button>
-    </div>
-    <div class="row">
-      <label for="offsetRate">周期发送</label>
-      <select id="offsetRate">
-        <option value="15" selected>15 Hz（追赶，约 67 ms）</option>
-        <option value="2">2 Hz（保持，500 ms）</option>
-        <option value="custom">自定义频率</option>
-      </select>
-      <label id="customRateWrap" hidden>频率 <input id="offsetHz" type="number" min="0.1" max="100" step="0.1" value="10"> Hz</label>
-      <button id="btnOffsetStart" type="button" disabled>开始周期发送</button>
-      <button id="btnOffsetStop" type="button" disabled>停止</button>
-    </div>
-    <div class="status-line">周期发送：<strong id="offsetStreamState">未运行</strong></div>
-    <div id="offsetError" class="error-text"></div>
-    <div class="hint">多圈协议 v2 已移除软件安全包络，偏移为 i32 cdeg（支持多圈）；0xA6 仅驱动 axis0/axis1，axis2 由 0xA0 轨迹驱动。固件死区 700 cdeg、增益 2.5 cdps/cdeg、速度帽 3,800 cdps。会话未建立时不驱动电机。</div>
-  </section>
-
-  <section class="panel" id="panel-direct">
-    <h2>直接轴控 <span class="tag">0xB0 角度 / 0xB1 速度</span></h2>
-    <div class="row">
-      <label for="directAxis">轴</label>
-      <select id="directAxis">
-        <option value="0">axis0 / yaw（M1 pan）</option>
-        <option value="1" selected>axis1 / pitch（M3 有刷）</option>
-        <option value="2">axis2 / roll（M2 roll）</option>
-      </select>
-    </div>
-    <h3>0xB0 直接角度</h3>
-    <div class="row">
-      <label>模式 <select id="directAngleMode">
-        <option value="abs" selected>绝对目标</option>
-        <option value="rel">相对增量</option>
-      </select></label>
-      <label>角度 ° <input id="directAngleDeg" type="number" step="0.01" value="0"></label>
-      <label>时长 ms <input id="directAngleMs" type="number" min="1" max="4294967295" step="1" value="1000"></label>
-      <button id="btnDirectAngle" type="button" class="primary" disabled>发送直接角度（0xB0）</button>
-    </div>
-    <h3>0xB1 直接速度</h3>
-    <div class="row">
-      <label>RPM（正数使协议角度增大） <input id="directSpeedRpm" type="number" step="1" value="5"></label>
-      <label>时长 ms（0=持续） <input id="directSpeedMs" type="number" min="0" max="4294967295" step="1" value="1000"></label>
-      <button id="btnDirectSpeed" type="button" class="primary" disabled>发送直接速度（0xB1）</button>
-      <button id="btnDirectStop" type="button" class="danger" disabled>停止全部（0xA0 STOP_ALL）</button>
-    </div>
-    <h3>0xB2 设置速度限幅</h3>
-    <div class="row">
-      <label>限幅 RPM <input id="directLimitRpm" type="number" min="1" max="3000" step="1" value="16"></label>
-      <button id="btnDirectLimit" type="button" class="primary" disabled>设置速度限幅（0xB2）</button>
-    </div>
-    <div class="hint">多圈协议 v2：角度 i32 cdeg（支持多圈，无软件包络），时长 u32 ms。0xB1 目标 RPM：axis1（M3）为输出轴 RPM，默认限幅 ±16、上限 ±21；axis0/2 为 FOC 电机轴 RPM，默认 ±382、上限 3000（均可用 0xB2 调整）。页面正 RPM 统一表示协议角度增大，axis0 自动换算电机符号。B1 为全局单实例，不支持三轴并行调速；定时时长 0 为持续运行。A1 受理、A7 完成、A8 拒绝/失败显示在日志与回执区；A8/回执缺失后先核对 0x85，禁止盲目重发。0xB2 成功回 0xB3。</div>
-    <div class="status-line" role="status" id="directResult">等待直接轴控指令</div>
-    <div id="directError" class="error-text"></div>
-  </section>
-
-  <section class="panel wide" id="panel-trajectory">
-    <h2>0xA0 关键帧轨迹与停止帧 <span class="tag">Hermite 关键帧</span></h2>
-    <div class="row">
-      <label for="trajAxis">轴</label>
-      <select id="trajAxis">
-        <option value="0" selected>axis0 / yaw（M1 pan，符号取反）</option>
-        <option value="1">axis1 / pitch（M3 tilt，直接映射）</option>
-        <option value="2">axis2 / roll（M2 roll，直接映射）</option>
-      </select>
-      <label>seq <input id="trajSeq" type="number" min="0" max="255" step="1" value="48"></label>
-      <span class="muted" id="trajSeqHex">0x30</span>
-      <label><input id="trajCont" type="checkbox"> continuation（续传，排入当前轨迹之后）</label>
-    </div>
-    <div class="hint">三轴均可执行 0xA0 轨迹（axis0=M1、axis1=M3、axis2=M2）。每轴 2 至 9 个关键帧，时间从 0 严格递增。超长轨迹共享边界点，每段到位后发送下一段；运动请求使用全局 seq 分配器，STOP_ALL 的 seq 仅作填充。停止帧会清空全部轴轨迹、直接速度和跟踪，不是单轴停止。</div>
-    <div class="preset-row">
-      <button type="button" class="small" data-preset="t8">T8 axis0 0→+1000（1 s）</button>
-      <button type="button" class="small" data-preset="t9neg">T9 axis1 0→−400（1 s）</button>
-      <button type="button" class="small" data-preset="t9pos">T9 axis1 0→+400（1 s）</button>
-      <button type="button" class="small" data-preset="t10rt">T10 axis0 往返 0→+500→0（2 s）</button>
-      <button type="button" class="small" data-preset="t10cont">T10 续传 axis0 +1000→+2000</button>
-    </div>
-    <table class="kf-table">
-      <thead>
-        <tr>
-          <th class="num">dtMs (u16)</th>
-          <th class="num">posCdeg (i16)</th>
-          <th class="num">tanIn (i16, cdps)</th>
-          <th class="num">tanOut (i16, cdps)</th>
-          <th>操作</th>
-        </tr>
-      </thead>
-      <tbody id="kfBody"></tbody>
-    </table>
-    <div class="row">
-      <button id="btnKfAdd" type="button" class="small">添加关键帧</button>
-      <button id="btnTrajSend" type="button" class="primary" disabled>发送轨迹（0xA0）</button>
-      <button id="btnTrajStop" type="button" class="danger" disabled>STOP_ALL 全部停止（4 B）</button>
-    </div>
-    <div id="trajError" class="error-text"></div>
-    <div class="hint">切线单位 cdps，固件按该轴当前速度限幅（RPM × 600）饱和；首尾切线为 0 形成 S 曲线。STOP_ALL 为 A5 A0 04 00 [seq] 00 00 CRC，停止全部轨迹、直接速度和跟踪；保留字节必须为 0，seq 仅作填充（页面仍递增以便日志区分）。</div>
-    <h3>0xA1 受理 / 0xA7 到位 / 0xA8 异常</h3>
-    <div id="trajAckList" class="acks">暂无应答</div>
-  </section>
-
-  <section class="panel" id="panel-raw">
-    <h2>原始帧收发 <span class="tag">HEX</span></h2>
-    <div class="row">
-      <input id="rawHex" class="raw-input" type="text" placeholder="例如 A5 86 00 46（空格可省略，大小写不限）">
-    </div>
-    <div class="row">
-      <button id="btnRawSend" type="button" disabled>发送原始帧</button>
-    </div>
-    <div id="rawError" class="error-text"></div>
-    <div class="hint">输入任意 HEX 字节直接写入 Write 特征；上限 260 字节。完整合法帧会在日志中附带命令名与解码摘要。</div>
-  </section>
-
-  <section class="panel" id="panel-selftest">
-    <h2>协议自检 <span class="tag">离线可用</span></h2>
-    <div class="row">
-      <button id="btnSelfTest" type="button" class="primary">运行协议自检</button>
-      <span class="status-line" id="selfTestSummary">尚未运行</span>
-    </div>
-    <ul id="selfTestList" class="selftest-list"></ul>
-    <div class="hint">校验 CRC-8/MAXIM、全部组包向量、0x85/0x86/0x9B/0xA1/0xA7/0xA8 解析、分片/噪声/坏帧重同步，以及 StandAxisMask/StandA6Flags 转换、逐轴能力与轴符号。</div>
-  </section>
-
-  <section class="panel wide" id="panel-log">
-    <h2>收发日志</h2>
-    <div class="row">
-      <label><input id="logAutoScroll" type="checkbox" checked> 自动滚动</label>
-      <button id="btnLogClear" type="button" class="small">清空日志</button>
-      <span class="muted">最多保留 500 行</span>
-    </div>
-    <div id="logBody" class="log-box"></div>
-  </section>
-
 </main>
-
 <script id="protocol-core">
-/**
- * BLE NUS 二进制线协议核心：纯函数实现组包、增量解帧与解析（不依赖 DOM，浏览器与 Node 均可复用）。
- * 帧格式：[0xA5][cmd:u8][len:u8][payload:len][crc8:u8]，CRC-8/MAXIM（反射多项式 0x8C、初值 0、无最终异或）。
- */
+/* BLE v3 纯协议层。单文件离线使用，同一份逻辑也供 Node 读取和向量测试。 */
 (function (root) {
   'use strict';
-
-  var SYNC = 0xA5;
-  var CMD = Object.freeze({
-    TRAJECTORY: 0xA0,
-    TRAJ_ACK: 0xA1,
-    TRACK_OFFSET: 0xA6,
-    TRAJ_DONE: 0xA7,
-    MOTION_ERROR: 0xA8,
-    SESSION: 0x81,
-    FEEDBACK: 0x85,
-    HEARTBEAT: 0x86,
-    ENABLE: 0x9A,
-    AC_ECHO: 0x9B,
-    DIRECT_ANGLE: 0xB0,
-    DIRECT_SPEED: 0xB1,
-    SPEED_LIMIT: 0xB2,
-    SPEED_LIMIT_ACK: 0xB3
-  });
-  var UUID = Object.freeze({
-    SERVICE: '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
-    WRITE: '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
-    NOTIFY: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
-  });
-  /* 兼容旧固件：UUID 第 3 段 F393 被写成 93F3（小端字节序笔误），网页同时接受该变体。 */
-  var UUID_LEGACY = Object.freeze({
-    SERVICE: '6e400001-b5a3-93f3-e0a9-e50e24dcca9e',
-    WRITE: '6e400002-b5a3-93f3-e0a9-e50e24dcca9e',
-    NOTIFY: '6e400003-b5a3-93f3-e0a9-e50e24dcca9e'
-  });
-  var ADV_SERVICE_UUID16 = 0xFEF5;
-  var DEVICE_NAME = 'OD-PTZ';
-  var MAX_PAYLOAD_BYTES = 255;
-  var MAX_FRAME_BYTES = 259;
-  var MAX_KEYFRAMES_PER_BLOCK = 9;
-  /* StandAxisMask 与 StandA6Flags 是两种位图，必须经转换函数显式转换。 */
-  var AXIS_MASK = Object.freeze({ YAW: 0x01, PITCH: 0x02, ROLL: 0x04, ALL: 0x07 });
-  var A6_FLAG = Object.freeze({ SWITCH: 0x0001, YAW: 0x0002, PITCH: 0x0008, ROLL: 0x0010 });
-  var A6_SUPPORTED_AXIS_MASK = AXIS_MASK.YAW | AXIS_MASK.PITCH;
-  /* 统一命令下的逐轴能力；rpmReference=motor/output，stopMode=hold/coast。 */
-  var AXIS_CAPABILITIES = Object.freeze([
-    Object.freeze({ axisId: 0, motor: 'M1', semantic: 'yaw', positionSign: -1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: true }),
-    Object.freeze({ axisId: 1, motor: 'M3', semantic: 'pitch', positionSign: 1, rpmReference: 'output', defaultLimitRpm: 16, maxLimitRpm: 21, stopMode: 'coast', a6Supported: true }),
-    Object.freeze({ axisId: 2, motor: 'M2', semantic: 'roll', positionSign: 1, rpmReference: 'motor', defaultLimitRpm: 382, maxLimitRpm: 3000, stopMode: 'hold', a6Supported: false })
-  ]);
-  var AXIS_SIGN = Object.freeze(AXIS_CAPABILITIES.map(function (axis) { return axis.positionSign; }));
-  /* 多圈协议 v2：移除软件安全包络，仅保留 i32 cdeg 可表示范围（约 ±2147 万°）。 */
-  var PROTOCOL_CDEG_MIN = -2147483648;
-  var PROTOCOL_CDEG_MAX = 2147483647;
-  var MAX_DURATION_MS = 4294967295;
-  var ENVELOPE = Object.freeze({
-    axis0: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX }),
-    axis1: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX }),
-    axis2: Object.freeze({ min: PROTOCOL_CDEG_MIN, max: PROTOCOL_CDEG_MAX })
-  });
-  /* 0x85 为实时观察值，只有匹配请求的完整 A7 才表示定位成功。 */
-  var READINESS = Object.freeze({ holdToleranceCdeg: 20, settleMs: 200, maxFrameGapMs: 100 });
-
-  /** 小端 u16 编码（i16 传入时按补码截断）。 */
-  function le16u(value) {
-    var v = value & 0xffff;
-    return [v & 0xff, (v >>> 8) & 0xff];
+  const C = { SESSION: 0xc0, BEAT: 0xc1, MOVE: 0xc2, UPDATE: 0xc3, STOP: 0xc4, LIMIT: 0xc5, QUERY: 0xc6 };
+  const D = { RESULT: 0xd0, STATE: 0xd1, DETAIL: 0xd2 };
+  const bits = [1, 2, 4];
+  const reasons = 'OK FORMAT RANGE VERSION SESSION NOT_READY BUSY UNSUPPORTED STALE_ID NO_RECORD RX_OVERFLOW FRAGMENT FRAG_TIMEOUT ACK_TIMEOUT PREP_TIMEOUT DRIVE FEEDBACK STALL OVERCURRENT MOVE_TIMEOUT HEARTBEAT_TIMEOUT AUTH_TIMEOUT INPUT_TIMEOUT STOPPED CLOSED STOP_UNCONFIRMED ZERO_CHANGED LINK_LOST'.split(' ');
+  const phases = ['—', 'ACCEPTED', 'DONE', 'REJECTED', 'FAILED', 'CANCELLED'];
+  const states = ['空闲', '准备', '运行', '稳定验收', '停止中', '位置保持', '故障'];
+  const modes = ['无组', '定位', '轨迹', '调速', '跟踪'];
+  /* 公共整数检查，禁止隐式截断和空字段变成 0。 */
+  function integer(n, min, max) {
+    if (!Number.isInteger(n) || n < min || n > max) throw Error('整数范围 ' + min + ' … ' + max);
+    return n;
   }
-  function le16s(value) {
-    return le16u(value & 0xffff);
+  /* 用同一份最低位优先算法覆盖帧头至正文末尾。 */
+  function crc8(data) {
+    let crc = 0;
+    for (const byte of data) {
+      crc ^= byte;
+      for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0x8c : 0);
+    }
+    return crc;
   }
-  function u16At(bytes, offset) {
-    return (bytes[offset] | (bytes[offset + 1] << 8)) & 0xffff;
+  /* 返回小端字节，供可变长正文拼接。 */
+  function u16(n) {
+    integer(n, 0, 65535);
+    return [n & 255, n >>> 8];
   }
-  function i16At(bytes, offset) {
-    var v = u16At(bytes, offset);
-    return v >= 0x8000 ? v - 0x10000 : v;
+  /* 处理完整无符号时长和编号。 */
+  function u32(n) {
+    integer(n, 0, 4294967295);
+    return [...u16(n & 65535), ...u16(n >>> 16)];
   }
-  function u32At(bytes, offset) {
-    return (bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24)) >>> 0;
+  /* 角度或切线均按 i32 编码。 */
+  function i32(n) {
+    return u32(integer(n, -2147483648, 2147483647) >>> 0);
   }
-  function i32At(bytes, offset) { return u32At(bytes, offset) | 0; }
-  function le32u(value) {
-    var v = value >>> 0;
-    return [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+  /* RPM 按协议正方向编码，M1 在固件侧转换。 */
+  function rpm(n, limit) {
+    if (!n) throw Error('速度不能为 0，请使用停止');
+    return u16(integer(n, -limit, limit) & 65535);
   }
-  function le32s(value) { return le32u(value); }
-  function isI32(value) {
-    return Number.isInteger(value) && value >= PROTOCOL_CDEG_MIN && value <= PROTOCOL_CDEG_MAX;
+  /* 非空轴选择始终按 yaw、pitch、roll 排列。 */
+  function axes(mask) {
+    integer(mask, 1, 7);
+    return bits.filter(bit => bit & mask);
   }
-  function isValidDuration(value, allowZero) {
-    return Number.isInteger(value) && value >= (allowZero ? 0 : 1) && value <= MAX_DURATION_MS;
+  /* 通用封包，id 和 sid 的业务作用域由发送调度层管理。 */
+  function encode(header, body = []) {
+    const {cmd, sid, id, mask} = header;
+    integer(body.length, 0, 242);
+    const bytes = [0xa5, integer(cmd, 0, 255), 7 + body.length, ...u16(sid), ...u32(id),
+      integer(mask, 0, 255), ...body];
+    return Uint8Array.from([...bytes, crc8(bytes)]);
   }
-  function hexByte(value) {
-    return '0x' + (value & 0xff).toString(16).toUpperCase().padStart(2, '0');
+  /* 保留通知 DataView 实际起始偏移，不能越过当前包边界。 */
+  function unpack(data) {
+    const a = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (a.length < 11 || a.length > 253 || a[0] !== 0xa5 || a[2] + 4 !== a.length || crc8(a)) {
+      throw Error('帧长度、同步字或 CRC 错误');
+    }
+    const v = new DataView(a.buffer, a.byteOffset, a.length);
+    return {cmd: a[1], sid: v.getUint16(3, true), id: v.getUint32(5, true), mask: a[9],
+      body: Array.from(a.slice(10, -1))};
   }
-  function hexWord(value) {
-    return '0x' + (value & 0xffff).toString(16).toUpperCase().padStart(4, '0');
+  /* D0、D1、D2 按方向、长度、子类型和字段约束逐个判别。 */
+  function decode(data) {
+    const f = unpack(data);
+    const b = f.body;
+    const v = new DataView(Uint8Array.from(b).buffer);
+    if (f.cmd === D.RESULT && b.length === 4 && [192,194,196,197,198].includes(b[0]) &&
+        phases[b[1]] && b[1] && reasons[b[2]] && b[3] <= 7) {
+      return {...f, original: b[0], phase: b[1], reason: b[2], cause: b[3]};
+    }
+    if (f.cmd === D.STATE && b.length === 27 && f.sid && f.mask <= 7) {
+      const axes = [];
+      for (let i = 0; i < 3; ++i) {
+        const offset = 9 * i;
+        axes.push({angle: f.mask & bits[i] ? v.getInt32(offset, true) : null,
+          owner: v.getUint32(offset + 4, true), state: integer(b[offset + 8], 0, 6)});
+      }
+      return {...f, axes};
+    }
+    if (f.cmd === D.DETAIL && f.sid && b[0] === 1 && b.length === 26 && f.mask === 7 && f.id) {
+      return {...f, kind: 1, major: b[1], trackMask: b[2], points: b[3],
+        values: Array.from({length: 11}, (_, i) => v.getUint16(4 + i * 2, true))};
+    }
+    if (f.cmd === D.DETAIL && f.sid && b[0] === 2 && b.length === 28 && bits.includes(f.mask) &&
+        b[1] <= 6 && b[2] <= 4 && b[3] <= 7 && b[4] <= 127 && reasons[b[5]]) {
+      return {...f, kind: 2, state: b[1], mode: b[2], group: b[3], flags: b[4], fault: b[5],
+        owner: v.getUint32(6, true), target: b[4] & 4 ? v.getInt32(10, true) : null,
+        speed: b[4] & 2 ? v.getInt32(14, true) / 1000 : null, limit: v.getUint16(18, true),
+        remaining: b[4] & 64 ? v.getUint32(20, true) : null, sample: v.getUint32(24, true)};
+    }
+    throw Error('不支持的通知或正文无效');
   }
-  function bytesToHex(bytes) {
-    return Array.from(bytes, function (b) {
-      return (b & 0xff).toString(16).toUpperCase().padStart(2, '0');
-    }).join(' ');
-  }
-  /** 把用户输入的 HEX 文本（空格/大小写容错）解析为字节数组。 */
-  function hexToBytes(text) {
-    var cleaned = String(text == null ? '' : text).replace(/\s+/g, '');
-    if (!cleaned) throw new Error('请输入十六进制字节');
-    if (!/^[0-9a-fA-F]+$/.test(cleaned)) throw new Error('包含非法字符（仅允许 0-9、A-F 与空白）');
-    if (cleaned.length % 2 !== 0) throw new Error('十六进制字符数必须为偶数');
-    var out = new Uint8Array(cleaned.length / 2);
-    for (var i = 0; i < out.length; i++) out[i] = parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
-    return out;
-  }
-
-  /** CRC-8/MAXIM：反射多项式 0x8C、初值 0、无最终异或；覆盖除末尾 CRC 外的全部帧字节。 */
-  function crc8Maxim(bytes) {
-    var crc = 0;
-    for (var i = 0; i < bytes.length; i++) {
-      crc ^= bytes[i] & 0xff;
-      for (var bit = 0; bit < 8; bit++) {
-        crc = (crc & 1) ? ((crc >>> 1) ^ 0x8C) : (crc >>> 1);
+  /* 校验轨迹表后按 40 字节最小写入能力切分，每片自带总长与偏移。 */
+  function trajectory(mask, rows) {
+    const width = 1 + 3 * axes(mask).length;
+    const data = [integer(rows.length, 1, 8)];
+    let previous = 0;
+    for (const row of rows) {
+      if (row.length !== width) throw Error('每个时间点应有 ' + width + ' 列');
+      previous = integer(row[0], previous + 1, 4294967295);
+      data.push(...u32(previous));
+      for (let j = 1; j < width; j++) {
+        if (row === rows[rows.length - 1] && !(j % 3) && row[j] !== 0) throw Error('末点出切线必须为 0');
+        data.push(...i32(row[j]));
       }
     }
-    return crc & 0xff;
-  }
-
-  /** 组包：[0xA5][cmd][len][payload][crc8]。 */
-  function buildFrame(cmd, payload) {
-    var data = Array.from(payload || [], function (b) { return b & 0xff; });
-    if (data.length > MAX_PAYLOAD_BYTES) throw new RangeError('payload 超过 255 字节');
-    var frame = [SYNC, cmd & 0xff, data.length].concat(data);
-    frame.push(crc8Maxim(frame));
-    return Uint8Array.from(frame);
-  }
-
-  /** 0x86 心跳查询（无 payload）。 */
-  function heartbeatFrame() { return buildFrame(CMD.HEARTBEAT, []); }
-  /** 0x9A 使能（payload=[0x01]，无应答）。 */
-  function enableFrame() { return buildFrame(CMD.ENABLE, [0x01]); }
-  /** 0x81 4 B 跟踪会话开关：[mode:u16=1][enable:u16]。 */
-  function sessionFrame(enable) {
-    return buildFrame(CMD.SESSION, [0x01, 0x00, enable ? 0x01 : 0x00, 0x00]);
-  }
-  /** 0x81 10 B AC 目标命令：[mode=1][isSwitch:u16]['AC'][fieldA:i16][fieldB:i16]。 */
-  function acTargetFrame(isSwitch, fieldA, fieldB) {
-    return buildFrame(CMD.SESSION, [0x01, 0x00, isSwitch ? 0x01 : 0x00, 0x00, 0x41, 0x43]
-      .concat(le16s(fieldA), le16s(fieldB)));
-  }
-  /** axisId 0..2 转 StandAxisMask；非法轴返回 0。 */
-  function axisToMask(axisId) {
-    return Number.isInteger(axisId) && axisId >= 0 && axisId <= 2 ? (1 << axisId) : 0;
-  }
-  /** StandAxisMask 转 StandA6Flags；仅转换位图，不表示 roll 支持 A6。 */
-  function axisMaskToA6Flags(mask) {
-    var flags = 0;
-    if (mask & AXIS_MASK.YAW) flags |= A6_FLAG.YAW;
-    if (mask & AXIS_MASK.PITCH) flags |= A6_FLAG.PITCH;
-    if (mask & AXIS_MASK.ROLL) flags |= A6_FLAG.ROLL;
-    return flags;
-  }
-  /** StandA6Flags 转 StandAxisMask；忽略切换标记和其它保留位。 */
-  function a6FlagsToAxisMask(flags) {
-    var mask = 0;
-    if (flags & A6_FLAG.YAW) mask |= AXIS_MASK.YAW;
-    if (flags & A6_FLAG.PITCH) mask |= AXIS_MASK.PITCH;
-    if (flags & A6_FLAG.ROLL) mask |= AXIS_MASK.ROLL;
-    return mask;
-  }
-  /** 0xA6 11 B 跟踪偏移流：[flags:u16][offsetX:i32 cdeg][offsetY:i32 cdeg][observation:u8]。 */
-  function trackOffsetFrame(flags, offsetX, offsetY, observation) {
-    if (!isI32(offsetX) || !isI32(offsetY)) throw new Error('A6 偏移超出 i32 cdeg 范围');
-    return buildFrame(CMD.TRACK_OFFSET, le16u(flags)
-      .concat(le32s(offsetX), le32s(offsetY), [observation & 0xff]));
-  }
-  /** 按轴 ID 集合生成 StandAxisMask（bit i ↔ 轴 i，仅 0..2）。 */
-  function completionAxisMask(axes) {
-    return axes.reduce(function (mask, axis) {
-      return mask | axisToMask(axis);
-    }, 0) & 0xff;
-  }
-  /** 0xA0 关键帧轨迹帧（单轴块）：[01][seq][completionAxisMask][continuation][axisId][count] + keyframes。 */
-  function trajectoryFrame(options) {
-    var seq = options.seq & 0xff;
-    var mask = options.completionAxisMask !== undefined
-      ? (options.completionAxisMask & 0xff)
-      : completionAxisMask([options.axis]);
-    var payload = [0x01, seq, mask, options.continuation ? 0x01 : 0x00, options.axis & 0xff, options.keyframes.length & 0xff];
-    for (var i = 0; i < options.keyframes.length; i++) {
-      var kf = options.keyframes[i];
-      if (!isValidDuration(kf.dtMs, true)) throw new Error('关键帧 dtMs 超出 u32 范围');
-      if (!isI32(kf.posCdeg) || !isI32(kf.tanIn) || !isI32(kf.tanOut)) throw new Error('关键帧角度/切线超出 i32 范围');
-      payload = payload.concat(le32u(kf.dtMs), le32s(kf.posCdeg), le32s(kf.tanIn), le32s(kf.tanOut));
+    const chunks = [];
+    for (let offset = 0; offset < data.length; offset += 24) {
+      chunks.push([2, ...u16(data.length), ...u16(offset), ...data.slice(offset, offset + 24)]);
     }
-    return buildFrame(CMD.TRAJECTORY, payload);
+    return chunks;
   }
-  /* 直接使用多轴 A0。每轴从最新实测角出发，三轴共用同一个序号和计划时长。 */
-  function positionFrame(seq, start, options) {
-    var payload = [1, seq & 255, 7, 0];
-    var ms = options.durationMs;
-    if (!isValidDuration(ms, false)) throw new Error('运动时长应为 1…4294967295 ms');
-    for (var axis = 0; axis < 3; axis++) {
-      payload.push(axis, 2);
-      [start[axis], options.target[axis]].forEach(function (pos, index) {
-        if (!isI32(pos)) throw new Error('axis' + axis + ' 角度超出 i32 cdeg 范围');
-        payload = payload.concat(le32u(index ? ms : 0), le32s(pos), le32s(0), le32s(0));
-      });
-    }
-    return buildFrame(CMD.TRAJECTORY, payload);
+  /* 生成每轴输入。每份样本必须完整，不能把局部更新发给联动组。 */
+  function values(group, inputs) {
+    const selected = axes(group.mask);
+    if (inputs.length !== selected.length) throw Error('缺少选中轴的参数');
+    return inputs.flatMap((n, index) => group.mode === 3 ?
+      rpm(n, group.limits[selected[index]]) : i32(n));
   }
-  /* 各分块共享边界关键帧，时间相对本段起点归零。即使只有一个新点也能形成两帧。 */
-  function trajectoryChunks(seqStart, options) {
-    var points = options.keyframes || [];
-    var axis = options.axis;
-    var env = ENVELOPE['axis' + axis];
-    var max = options.maxKeyframesPerBlock || MAX_KEYFRAMES_PER_BLOCK;
-    if (!env || !Number.isInteger(max) || max < 2 || max > 9 || points.length < 2) {
-      throw new Error('每段需 2 至 9 个关键帧');
-    }
-    points.forEach(function (p, i) {
-      if (!isValidDuration(p.dtMs, true)) throw new Error('关键帧 dtMs 超出 u32 范围');
-      if (i === 0 ? p.dtMs !== 0 : p.dtMs <= points[i - 1].dtMs) throw new Error('时间应从 0 开始严格递增');
-      if (!isI32(p.posCdeg)) throw new Error('关键帧 ' + (i + 1) + ' 位置超出 i32 cdeg 范围');
-    });
-    var frames = [];
-    for (var start = 0; start < points.length - 1; start += max - 1) {
-      var chunk = points.slice(start, start + max).map(function (p) {
-        return Object.assign({}, p, { dtMs: p.dtMs - points[start].dtMs });
-      });
-      var seq = (seqStart + frames.length) & 255;
-      var cont = !!options.continuation || start > 0;
-      frames.push({
-        seq: seq, continuation: cont, keyframeCount: chunk.length, durationMs: chunk[chunk.length - 1].dtMs,
-        bytes: trajectoryFrame({ seq: seq, completionAxisMask: options.completionAxisMask, continuation: cont,
-          axis: axis, keyframes: chunk })
-      });
-    }
-    return frames;
+  /* 所有新运动都从 C2 发起，返回正文列表供调度器逐片抢占。 */
+  function move(group) {
+    const {mask, mode, ms, relative, inputs} = group;
+    axes(mask);
+    if (mode === 1 && ms) return [[1, relative ? 1 : 0, ...u32(ms), ...values(group, inputs)]];
+    if (mode === 2) return trajectory(mask, inputs);
+    if (mode === 3) return [[3, ...u32(ms), ...values(group, inputs)]];
+    if (mode === 4 && !(mask & 4)) return [[4]];
+    throw Error('定位时长须大于 0，跟踪只支持 yaw 和 pitch');
   }
-  /** 0xA0 STOP_ALL：A5 A0 04 00 [seq] 00 00 CRC；保留字节必须为 0，不是单轴停止。 */
-  function trajectoryStopFrame(seq) {
-    return buildFrame(CMD.TRAJECTORY, [0x00, seq & 0xff, 0x00, 0x00]);
+  /* 使用大写 HEX 便于与协议文档逐字节核对。 */
+  function hex(bytes) {
+    return Array.from(bytes, n => n.toString(16).padStart(2, '0')).join(' ').toUpperCase();
   }
-  /** 0xB0 直接角度帧（11 B payload）：[seq][axisId][flags][value:i32 cdeg][durationMs:u32]。 */
-  function directAngleFrame(seq, axisId, relative, valueCdeg, durationMs) {
-    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
-    if (!isI32(valueCdeg)) throw new Error('角度值超出 i32 cdeg 范围');
-    if (!isValidDuration(durationMs, false)) throw new Error('直接角度时长应为 1..4294967295 ms');
-    return buildFrame(CMD.DIRECT_ANGLE, [seq & 0xff, axisId, relative ? 0x01 : 0x00]
-      .concat(le32s(valueCdeg), le32u(durationMs)));
+  /* 只接收完整字节。 */
+  function parseHex(text) {
+    if (!/^[\da-f]{2}(?:\s*[\da-f]{2})*$/i.test(text.trim())) throw Error('HEX 格式错误');
+    return Uint8Array.from(text.match(/[\da-f]{2}/ig), h => parseInt(h, 16));
   }
-  /** 0xB1 直接速度帧（8 B payload）：[seq][axisId][rpm:i16][durationMs:u32]。 */
-  function directSpeedFrame(seq, axisId, rpm, durationMs) {
-    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
-    if (!Number.isInteger(rpm) || rpm === 0 || rpm < -32768 || rpm > 32767) throw new Error('RPM 需为非 0 的 i16 整数');
-    if (!isValidDuration(durationMs, true)) throw new Error('时长应为 0..4294967295 ms（0=持续）');
-    return buildFrame(CMD.DIRECT_SPEED, [seq & 0xff, axisId].concat(le16s(rpm), le32u(durationMs)));
+  /* 离线自检用协议原始向量，避免编码和解码同时出错时误报通过。 */
+  function selfTest() {
+    const open = encode({cmd: C.SESSION, sid: 0, id: 1, mask: 0}, [1, 3]);
+    const pieces = trajectory(3, [[1000,100,0,0,-100,0,0],[2000,0,0,0,0,0,0]]);
+    const sample = decode(parseHex('A5 D2 23 34 12 10 00 00 00 04 02 02 03 04 1F 00 0E 00 00 00 FD FF FF FF 3C F6 FF FF 7E 01 00 00 00 00 01 00 00 00 DB'));
+    if (hex(open) !== 'A5 C0 09 00 00 01 00 00 00 00 01 03 A9' ||
+        hex(encode({cmd:C.MOVE, sid:4660, id:12, mask:3}, pieces[0])) !== 'A5 C2 24 34 12 0C 00 00 00 03 02 39 00 00 00 02 E8 03 00 00 64 00 00 00 00 00 00 00 00 00 00 00 9C FF FF FF 00 00 00 89' ||
+        pieces.length !== 3 || pieces[2][3] !== 48 || sample.target !== -3 || sample.speed !== -2.5 ||
+        sample.sample !== 1 || crc8([49,50,51,52,53,54,55,56,57]) !== 161) throw Error('协议向量不匹配');
+    open[5] ^= 1;
+    try { unpack(open); } catch (_) { return 'CRC、OPEN、轨迹分片、轴详情通过'; }
+    throw Error('错误 CRC 被接受');
   }
-  /** 0xB2 速度限幅配置帧（4 B payload）：[seq][axisId][limitRpm:u16]。 */
-  function speedLimitFrame(seq, axisId, limitRpm) {
-    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
-    if (!Number.isInteger(limitRpm) || limitRpm < 1 || limitRpm > 65535) throw new Error('速度限幅需为 1..65535 RPM 的整数');
-    return buildFrame(CMD.SPEED_LIMIT, [seq & 0xff, axisId].concat(le16u(limitRpm)));
-  }
-  /** 解析 0xB2/0xB3 payload：[seq][axisId][limitRpm:u16]。 */
-  function parseSpeedLimitPayload(payload) {
-    if (!payload || payload.length !== 4 || payload[1] > 2) return null;
-    return { seq: payload[0], axisId: payload[1], limitRpm: u16At(payload, 2) };
-  }
-  /** 页面轴角度正方向 RPM 换算到固件电机方向 RPM（axis0 取反），供 0xB1 组包使用。 */
-  function axisRpmToMotorRpm(axisId, axisRpm) {
-    if (!Number.isInteger(axisId) || axisId < 0 || axisId > 2) throw new Error('axisId 需为 0..2');
-    if (!Number.isInteger(axisRpm)) throw new Error('RPM 需为整数');
-    return AXIS_SIGN[axisId] * axisRpm;
-  }
-  /** 解析 0xB0 payload；长度/轴/flags 非法返回 null。 */
-  function parseDirectAnglePayload(payload) {
-    if (!payload || payload.length !== 11 || payload[1] > 2 || (payload[2] & 0xfe) !== 0) return null;
-    return { seq: payload[0], axisId: payload[1], relative: (payload[2] & 0x01) !== 0,
-      valueCdeg: i32At(payload, 3), durationMs: u32At(payload, 7) };
-  }
-  /** 解析 0xB1 payload；长度/轴非法返回 null。 */
-  function parseDirectSpeedPayload(payload) {
-    if (!payload || payload.length !== 8 || payload[1] > 2) return null;
-    return { seq: payload[0], axisId: payload[1], rpm: i16At(payload, 2), durationMs: u32At(payload, 4) };
-  }
-
-  /**
-   * 增量解帧器：任意分片重组、丢弃噪声、坏 CRC/长度滑动到下一个 0xA5 重新同步；
-   * 等待缓冲以单帧长度（≤259 B）为界，敌对噪声不会使其无限增长。
-   */
-  function FrameDecoder() {
-    this.buffer = [];
-    this.discardedBytes = 0;
-  }
-  FrameDecoder.prototype.reset = function () {
-    this.buffer = [];
-    this.discardedBytes = 0;
-  };
-  /* 丢弃 pending 中首个同步头之前的噪声字节。 */
-  FrameDecoder.prototype._slideToSync = function () {
-    var start = 0;
-    while (start < this.buffer.length && this.buffer[start] !== SYNC) start++;
-    if (start > 0) {
-      this.buffer.splice(0, start);
-      this.discardedBytes += start;
-    }
-  };
-  FrameDecoder.prototype.push = function (bytes) {
-    var frames = [];
-    if (!bytes) return frames;
-    for (var i = 0; i < bytes.length; i++) {
-      /* 缓冲以单帧长度为界，敌对噪声下不增长。 */
-      if (this.buffer.length >= MAX_FRAME_BYTES) {
-        this._slideToSync();
-        if (this.buffer.length >= MAX_FRAME_BYTES) {
-          this.discardedBytes += this.buffer.length;
-          this.buffer = [];
-        }
-      }
-      this.buffer.push(bytes[i] & 0xff);
-      for (;;) {
-        this._slideToSync();
-        if (this.buffer.length < 3) break;
-        var payloadLen = this.buffer[2];
-        var total = payloadLen + 4;
-        if (this.buffer.length < total) break;
-        if (this.buffer[total - 1] === crc8Maxim(this.buffer.slice(0, total - 1))) {
-          frames.push({
-            cmd: this.buffer[1],
-            payload: this.buffer.slice(3, 3 + payloadLen),
-            raw: Uint8Array.from(this.buffer.slice(0, total))
-          });
-          this.buffer.splice(0, total);
-        } else {
-          /* 坏帧：只丢弃同步头一字节，滑动到下一个 0xA5 重新同步。 */
-          this.buffer.shift();
-          this.discardedBytes++;
-        }
-      }
-    }
-    return frames;
-  };
-
-  /** 解析 0x86 应答 payload：[ready_lo][ready_hi]。 */
-  function parseHeartbeatReply(payload) {
-    if (!payload || payload.length < 2) return null;
-    return { ready: u16At(payload, 0) };
-  }
-  /** 解析 0x9B 回显 payload：41 43 [isSwitch:u16] 00 00 [fieldA:i16] [fieldB:i16] 00。 */
-  function parseAcEcho(payload) {
-    if (!payload || payload.length < 11) return null;
-    return {
-      tag: payload[0] === 0x41 && payload[1] === 0x43 ? 'AC' : bytesToHex(payload.slice(0, 2)),
-      isSwitch: u16At(payload, 2),
-      reserved: u16At(payload, 4),
-      fieldA: i16At(payload, 6),
-      fieldB: i16At(payload, 8),
-      trailer: payload[10]
-    };
-  }
-  /** 解析 0x85 35 B 多圈反馈 payload（三轴 i32 实测/目标、u32 queueRemainingMs、statusFlags、mcuClock、reserved）。 */
-  function parseFeedback(payload) {
-    if (!payload || payload.length !== 35) return null;
-    var measured = [i32At(payload, 0), i32At(payload, 4), i32At(payload, 8)];
-    var target = [i32At(payload, 12), i32At(payload, 16), i32At(payload, 20)];
-    var queueRemainingMs = u32At(payload, 24);
-    var statusFlags = [payload[28], payload[29]];
-    var mcuClock = u32At(payload, 30);
-    var reserved = payload[34];
-    var idleFlags = statusFlags[0] === 17 || statusFlags[0] === 33;
-    return {
-      measured: measured,
-      target: target,
-      queueRemainingMs: queueRemainingMs,
-      statusFlags: statusFlags,
-      statusByte: statusFlags[0],
-      statusSecond: statusFlags[1],
-      mcuClock: mcuClock,
-      reserved: reserved,
-      idleFlags: idleFlags,
-      idle: queueRemainingMs === 0 && idleFlags
-    };
-  }
-  /** 解析 0xA1 确认 payload：[seq] 00 00 [durMs:u32] 00 00。 */
-  function parseTrajAck(payload) {
-    if (!payload || payload.length !== 9) return null;
-    return { seq: payload[0], durMs: u32At(payload, 3) };
-  }
-  /** 解析 0xA7 完成 payload：[seq] 00 00 [axisOrMask] 00。 */
-  function parseTrajDone(payload) {
-    if (!payload || payload.length !== 5 || payload[3] < 1 || payload[3] > 7) return null;
-    return { seq: payload[0], axisOrMask: payload[3] };
-  }
-  /* 错误回执与成功回执分开解析，旧客户端也不会误判成功。 */
-  function parseMotionError(payload) {
-    if (!payload || payload.length !== 5 || payload[2] > 1) return null;
-    var reasons = ['未知', '格式错误', '角度越界', '未使能', '电机未就绪', '序号或队列忙', '驱动故障',
-      '反馈无效', '超时未到位', '已停止', '被新指令替换', '会话超时', '堵转', '接收溢出，请重新使能'];
-    return { seq: payload[0], mask: payload[1], phase: payload[2], code: payload[3], cause: payload[4],
-      reason: reasons[payload[3]] || hexByte(payload[3]) };
-  }
-  /** 解析 0xA0 payload（停止帧或轨迹帧的帧头 + 轴块 + 关键帧）。 */
-  function parseTrajectoryPayload(payload) {
-    if (!payload || payload.length < 4) return null;
-    if (payload[0] === 0x00) return { type: 'stop', seq: payload[1] };
-    if (payload[0] !== 0x01) return { type: 'unknown', header: payload[0] };
-    var result = {
-      type: 'trajectory',
-      seq: payload[1],
-      completionAxisMask: payload[2],
-      continuation: payload[3] === 0x01,
-      blocks: []
-    };
-    var offset = 4;
-    while (offset + 2 <= payload.length) {
-      var axis = payload[offset];
-      var count = payload[offset + 1];
-      offset += 2;
-      if (offset + count * 16 > payload.length) {
-        result.truncated = true;
-        break;
-      }
-      var keyframes = [];
-      for (var i = 0; i < count; i++) {
-        keyframes.push({
-          dtMs: u32At(payload, offset),
-          posCdeg: i32At(payload, offset + 4),
-          tanIn: i32At(payload, offset + 8),
-          tanOut: i32At(payload, offset + 12)
-        });
-        offset += 16;
-      }
-      result.blocks.push({ axis: axis, keyframes: keyframes });
-    }
-    return result;
-  }
-  function statusLabel(statusByte) {
-    if (statusByte === 0x00) return '0x00 反馈无效或故障';
-    if (statusByte === 0x02) return '0x02 等待实测稳定';
-    if (statusByte === 0x11) return '0x11 静止就绪';
-    if (statusByte === 0x01) return '0x01 运动中';
-    return hexByte(statusByte);
-  }
-  function axisMaskLabel(mask) {
-    var names = [];
-    for (var axis = 0; axis < 3; axis++) {
-      if (mask & (1 << axis)) names.push('axis' + axis);
-    }
-    return names.length ? names.join('+') : '无';
-  }
-  /** 生成日志/界面使用的中文解码摘要。 */
-  function summarizeFrame(cmd, payload) {
-    var p = payload || [];
-    switch (cmd) {
-      case CMD.HEARTBEAT: {
-        if (p.length === 0) return '0x86 心跳查询';
-        var reply = parseHeartbeatReply(p);
-        return reply ? ('0x86 心跳应答 ready=' + reply.ready) : ('0x86 心跳长度异常（' + p.length + ' B）');
-      }
-      case CMD.ENABLE:
-        return '0x9A 使能' + (p[0] === 0x01 ? '（payload=0x01）' : ' payload=' + bytesToHex(p));
-      case CMD.SESSION: {
-        if (p.length === 4) return '0x81 跟踪会话 ' + (u16At(p, 2) ? '开（enable=1）' : '关（enable=0）');
-        if (p.length === 10 && p[4] === 0x41 && p[5] === 0x43) {
-          return '0x81 AC 目标 isSwitch=' + u16At(p, 2) + ' fieldA=' + i16At(p, 6) + ' fieldB=' + i16At(p, 8);
-        }
-        return '0x81 未知会话帧（' + p.length + ' B）';
-      }
-      case CMD.AC_ECHO: {
-        var echo = parseAcEcho(p);
-        return echo
-          ? ('0x9B AC 回显 tag=' + echo.tag + ' isSwitch=' + echo.isSwitch + ' fieldA=' + echo.fieldA + ' fieldB=' + echo.fieldB)
-          : ('0x9B 长度异常（' + p.length + ' B）');
-      }
-      case CMD.TRACK_OFFSET: {
-        if (p.length !== 11) return '0xA6 偏移长度异常（' + p.length + ' B）';
-        return '0xA6 跟踪偏移 flags=' + hexWord(u16At(p, 0)) + ' offsetX=' + i32At(p, 2)
-          + ' offsetY=' + i32At(p, 6) + ' obs=' + p[10];
-      }
-      case CMD.TRAJECTORY: {
-        var parsed = parseTrajectoryPayload(p);
-        if (!parsed) return '0xA0 轨迹长度异常（' + p.length + ' B）';
-        if (parsed.type === 'stop') return '0xA0 STOP_ALL（全部轨迹/直接速度/跟踪） seq=' + hexByte(parsed.seq);
-        if (parsed.type === 'trajectory') {
-          var blocks = parsed.blocks.map(function (b) { return 'axis' + b.axis + '×' + b.keyframes.length; }).join('+') || '无轴块';
-          return '0xA0 轨迹 seq=' + hexByte(parsed.seq) + ' mask=' + hexByte(parsed.completionAxisMask)
-            + ' cont=' + (parsed.continuation ? 1 : 0) + ' ' + blocks;
-        }
-        return '0xA0 未知轨迹帧 header=' + hexByte(parsed.header);
-      }
-      case CMD.TRAJ_ACK: {
-        var ack = parseTrajAck(p);
-        return ack ? ('0xA1 轨迹确认 seq=' + hexByte(ack.seq) + ' durMs=' + ack.durMs) : ('0xA1 长度异常（' + p.length + ' B）');
-      }
-      case CMD.MOTION_ERROR: {
-        var failure = parseMotionError(p);
-        if (!failure) return '0xA8 长度或阶段异常';
-        return '0xA8 ' + (failure.phase ? '执行失败' : '拒绝') + ' seq=' + hexByte(failure.seq)
-          + ' ' + axisMaskLabel(failure.mask) + ' ' + failure.reason
-          + (failure.cause ? '（触发 ' + axisMaskLabel(failure.cause) + '）' : '');
-      }
-      case CMD.TRAJ_DONE: {
-        var done = parseTrajDone(p);
-        return done
-          ? ('0xA7 轨迹完成 seq=' + hexByte(done.seq) + ' axisOrMask=' + hexByte(done.axisOrMask) + '（' + axisMaskLabel(done.axisOrMask) + '）')
-          : ('0xA7 长度异常（' + p.length + ' B）');
-      }
-      case CMD.FEEDBACK: {
-        var fb = parseFeedback(p);
-        if (!fb) return '0x85 反馈长度异常（' + p.length + ' B）';
-        return '0x85 反馈 axis0 实测=' + fb.measured[0] + ' 目标=' + fb.target[0]
-          + ' axis1 实测=' + fb.measured[1] + ' 目标=' + fb.target[1]
-          + ' axis2 实测=' + fb.measured[2] + ' 目标=' + fb.target[2]
-          + ' queue=' + fb.queueRemainingMs + 'ms status=' + hexByte(fb.statusByte) + ' clock=' + fb.mcuClock;
-      }
-      case CMD.DIRECT_ANGLE: {
-        var da = parseDirectAnglePayload(p);
-        return da
-          ? ('0xB0 直接角度 seq=' + hexByte(da.seq) + ' axis' + da.axisId + ' '
-            + (da.relative ? '相对' : '绝对') + ' value=' + da.valueCdeg + 'cdeg durMs=' + da.durationMs)
-          : ('0xB0 直接角度长度/字段异常（' + p.length + ' B）');
-      }
-      case CMD.DIRECT_SPEED: {
-        var ds = parseDirectSpeedPayload(p);
-        return ds
-          ? ('0xB1 直接速度 seq=' + hexByte(ds.seq) + ' axis' + ds.axisId + ' rpm=' + ds.rpm
-            + ' durMs=' + ds.durationMs + (ds.durationMs === 0 ? '（持续）' : '（定时）'))
-          : ('0xB1 直接速度长度/字段异常（' + p.length + ' B）');
-      }
-      case CMD.SPEED_LIMIT: {
-        var sl = parseSpeedLimitPayload(p);
-        return sl
-          ? ('0xB2 设置速度限幅 seq=' + hexByte(sl.seq) + ' axis' + sl.axisId + ' limit=' + sl.limitRpm + 'RPM')
-          : ('0xB2 速度限幅长度/字段异常（' + p.length + ' B）');
-      }
-      case CMD.SPEED_LIMIT_ACK: {
-        var sla = parseSpeedLimitPayload(p);
-        return sla
-          ? ('0xB3 速度限幅回执 seq=' + hexByte(sla.seq) + ' axis' + sla.axisId + ' limit=' + sla.limitRpm + 'RPM')
-          : ('0xB3 速度限幅回执长度/字段异常（' + p.length + ' B）');
-      }
-      default:
-        return '0x' + (cmd & 0xff).toString(16).toUpperCase().padStart(2, '0') + ' 未知命令（' + p.length + ' B）';
-    }
-  }
-  /** 校验单帧字节（同步头/长度/CRC）并返回 {cmd, payload, summary}；不合法返回 null。 */
-  function describeFrameBytes(bytes) {
-    var arr = Uint8Array.from(bytes || []);
-    if (arr.length < 4 || arr[0] !== SYNC) return null;
-    var len = arr[2];
-    if (arr.length !== len + 4) return null;
-    if (crc8Maxim(arr.subarray(0, arr.length - 1)) !== arr[arr.length - 1]) return null;
-    var payload = Array.from(arr.subarray(3, 3 + len));
-    return { cmd: arr[1], payload: payload, summary: summarizeFrame(arr[1], payload) };
-  }
-
-  /* 以实际时间累计容差窗口，丢帧、换目标或超差都重新计时。 */
-  function FeedbackReadiness() {
-    this.reset();
-  }
-  FeedbackReadiness.prototype.reset = function () {
-    this.lastTime = null;
-    this.since = null;
-    this.commanded = null;
-    this.consecutive = 0;
-    this.idleNow = false;
-    this.elapsedMs = 0;
-  };
-  FeedbackReadiness.prototype.observe = function (sample, nowMs) {
-    if (this.lastTime !== null && (nowMs <= this.lastTime || nowMs - this.lastTime > READINESS.maxFrameGapMs)) {
-      this.reset();
-    }
-    var idle = !!sample && sample.queueRemainingMs === 0 && [17, 33].indexOf(sample.statusFlags[0]) >= 0;
-    var valid = idle && [0, 1, 2].every(function (axis) {
-      var env = ENVELOPE['axis' + axis];
-      var target = sample.target[axis];
-      return target >= env.min && target <= env.max &&
-        Math.abs(target - sample.measured[axis]) <= READINESS.holdToleranceCdeg;
-    });
-    if (!valid || !this.commanded || this.commanded.join() !== sample.target.join()) this.reset();
-    this.idleNow = idle;
-    this.lastTime = nowMs;
-    if (valid) {
-      if (this.since === null) this.since = nowMs;
-      this.commanded = sample.target.slice();
-      this.elapsedMs = nowMs - this.since;
-      this.consecutive++;
-    }
-    return this.snapshot();
-  };
-  FeedbackReadiness.prototype.snapshot = function () {
-    return { settled: this.elapsedMs >= READINESS.settleMs, elapsedMs: this.elapsedMs,
-      consecutive: this.consecutive, idleNow: this.idleNow, targetCommanded: this.commanded };
-  };
-
-  function expectHex(actual, expectedHex) {
-    var actualHex = bytesToHex(actual);
-    if (actualHex !== expectedHex) throw new Error('期望 ' + expectedHex + '，实际 ' + actualHex);
-    return actualHex;
-  }
-  function testCase(name, fn) {
-    try {
-      var detail = fn();
-      return { name: name, ok: true, detail: typeof detail === 'string' ? detail : '' };
-    } catch (err) {
-      return { name: name, ok: false, detail: err && err.message ? err.message : String(err) };
-    }
-  }
-  /** 运行离线协议自检：CRC、速查表全部组包向量、解析与解帧鲁棒性用例。 */
-  function runSelfTest() {
-    var results = [];
-    function add(name, fn) { results.push(testCase(name, fn)); }
-
-    add('CRC-8/MAXIM "123456789" = 0xA1', function () {
-      var value = crc8Maxim(Array.from('123456789', function (ch) { return ch.charCodeAt(0); }));
-      if (value !== 0xA1) throw new Error('实际 ' + hexByte(value));
-      return '0xA1';
-    });
-    add('组包 0x86 心跳', function () { return expectHex(heartbeatFrame(), 'A5 86 00 46'); });
-    add('组包 0x9A 使能', function () { return expectHex(enableFrame(), 'A5 9A 01 01 F0'); });
-    add('组包 0x81 会话开', function () { return expectHex(sessionFrame(true), 'A5 81 04 01 00 01 00 38'); });
-    add('组包 0x81 会话关', function () { return expectHex(sessionFrame(false), 'A5 81 04 01 00 00 00 FC'); });
-    add('组包 0x81 AC 目标', function () {
-      return expectHex(acTargetFrame(false, -13314, -12282), 'A5 81 0A 01 00 00 00 41 43 FE CB 06 D0 D3');
-    });
-    add('StandAxisMask / StandA6Flags 转换与逐轴能力', function () {
-      if (axisToMask(0) !== 0x01 || axisToMask(1) !== 0x02 || axisToMask(2) !== 0x04 || axisToMask(3) !== 0 ||
-          completionAxisMask([0, 1, 2]) !== 0x07 || completionAxisMask([3]) !== 0) {
-        throw new Error('StandAxisMask 生成错误');
-      }
-      var allFlags = A6_FLAG.YAW | A6_FLAG.PITCH | A6_FLAG.ROLL;
-      if (axisMaskToA6Flags(AXIS_MASK.ALL) !== allFlags ||
-          a6FlagsToAxisMask(A6_FLAG.SWITCH | allFlags) !== AXIS_MASK.ALL ||
-          (A6_SUPPORTED_AXIS_MASK & AXIS_MASK.ROLL) !== 0) {
-        throw new Error('A0/A6 位图转换或 roll 支持标记错误');
-      }
-      if (AXIS_CAPABILITIES[0].positionSign !== -1 || AXIS_CAPABILITIES[0].maxLimitRpm !== 3000 ||
-          AXIS_CAPABILITIES[1].rpmReference !== 'output' || AXIS_CAPABILITIES[1].defaultLimitRpm !== 16 ||
-          AXIS_CAPABILITIES[1].maxLimitRpm !== 21 || AXIS_CAPABILITIES[1].stopMode !== 'coast' ||
-          AXIS_CAPABILITIES[2].a6Supported || axisRpmToMotorRpm(0, 5) !== -5) {
-        throw new Error('逐轴能力表错误');
-      }
-      return 'A0=01/02/04，A6=02/08/10；roll 不驱动；逐轴限幅/停止/方向正确';
-    });
-    add('组包 0xA6 yaw +800', function () { return expectHex(trackOffsetFrame(0x02, 800, 0, 0), 'A5 A6 0B 02 00 20 03 00 00 00 00 00 00 00 B6'); });
-    add('组包 0xA6 yaw -800', function () { return expectHex(trackOffsetFrame(0x02, -800, 0, 0), 'A5 A6 0B 02 00 E0 FC FF FF 00 00 00 00 00 4C'); });
-    add('组包 0xA6 yaw +500', function () { return expectHex(trackOffsetFrame(0x02, 500, 0, 0), 'A5 A6 0B 02 00 F4 01 00 00 00 00 00 00 00 5F'); });
-    add('组包 0xA6 pitch +1000', function () { return expectHex(trackOffsetFrame(0x08, 0, 1000, 0), 'A5 A6 0B 08 00 00 00 00 00 E8 03 00 00 00 3F'); });
-    add('组包 0xA6 pitch -1000', function () { return expectHex(trackOffsetFrame(0x08, 0, -1000, 0), 'A5 A6 0B 08 00 00 00 00 00 18 FC FF FF 00 21'); });
-    add('组包 0xA6 lease=0 +800', function () { return expectHex(trackOffsetFrame(0x00, 800, 0, 0), 'A5 A6 0B 00 00 20 03 00 00 00 00 00 00 00 05'); });
-    add('组包 0xA6 多圈 offsetY=72000', function () { return expectHex(trackOffsetFrame(0x08, 0, 72000, 0), 'A5 A6 0B 08 00 00 00 00 00 40 19 01 00 00 BA'); });
-    add('组包 0xA6 多圈 offsetX=-108000', function () { return expectHex(trackOffsetFrame(0x02, -108000, 0, 0), 'A5 A6 0B 02 00 20 5A FE FF 00 00 00 00 00 AF'); });
-    add('组包 0xA0 axis0 seq=0x30', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x30, completionAxisMask: 0x01, continuation: false, axis: 0,
-        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 1000, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 26 01 30 01 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 81');
-    });
-    add('组包 0xA0 axis1 seq=0x31', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x31, completionAxisMask: 0x02, continuation: false, axis: 1,
-        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: -400, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 26 01 31 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 70 FE FF FF 00 00 00 00 00 00 00 00 7D');
-    });
-    add('组包 0xA0 axis1 seq=0x34', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x34, completionAxisMask: 0x02, continuation: false, axis: 1,
-        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 400, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 26 01 34 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 90 01 00 00 00 00 00 00 00 00 00 00 97');
-    });
-    add('组包 0xA0 往返 seq=0x33', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x33, completionAxisMask: 0x01, continuation: false, axis: 0,
-        keyframes: [
-          { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 },
-          { dtMs: 1000, posCdeg: 500, tanIn: 0, tanOut: 0 },
-          { dtMs: 2000, posCdeg: 0, tanIn: 0, tanOut: 0 }
-        ]
-      }), 'A5 A0 36 01 33 01 00 00 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 F4 01 00 00 00 00 00 00 00 00 00 00 D0 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 A0');
-    });
-    add('组包 0xA0 续传 seq=0x35', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x35, completionAxisMask: 0x01, continuation: true, axis: 0,
-        keyframes: [{ dtMs: 0, posCdeg: 1000, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 2000, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 26 01 35 01 01 00 02 00 00 00 00 E8 03 00 00 00 00 00 00 00 00 00 00 E8 03 00 00 D0 07 00 00 00 00 00 00 00 00 00 00 34');
-    });
-    add('组包 0xA0 多圈 720° seq=0x36', function () {
-      return expectHex(trajectoryFrame({
-        seq: 0x36, completionAxisMask: 0x02, continuation: false, axis: 1,
-        keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 2000, posCdeg: 72000, tanIn: 0, tanOut: 0 }]
-      }), 'A5 A0 26 01 36 02 00 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 D0 07 00 00 40 19 01 00 00 00 00 00 00 00 00 00 C5');
-    });
-    add('组包 0xA0 停止 seq=0x32', function () { return expectHex(trajectoryStopFrame(0x32), 'A5 A0 04 00 32 00 00 63'); });
-    add('组包 0xB0 直接角度 绝对 axis1', function () {
-      return expectHex(directAngleFrame(0x31, 1, false, 300, 1000), 'A5 B0 0B 31 01 00 2C 01 00 00 E8 03 00 00 E8');
-    });
-    add('组包 0xB0 直接角度 相对 axis0', function () {
-      return expectHex(directAngleFrame(0x32, 0, true, -200, 500), 'A5 B0 0B 32 00 01 38 FF FF FF F4 01 00 00 64');
-    });
-    add('组包 0xB0 直接角度 多圈 720°', function () {
-      return expectHex(directAngleFrame(0x33, 1, false, 72000, 2000), 'A5 B0 0B 33 01 00 40 19 01 00 D0 07 00 00 72');
-    });
-    add('组包 0xB0 直接角度 u32 长时长', function () {
-      return expectHex(directAngleFrame(0x34, 2, false, -36000, 100000000), 'A5 B0 0B 34 02 00 60 73 FF FF 00 E1 F5 05 CD');
-    });
-    add('组包 0xB1 直接速度 M3 持续', function () {
-      return expectHex(directSpeedFrame(0x33, 1, -10, 0), 'A5 B1 08 33 01 F6 FF 00 00 00 00 06');
-    });
-    add('组包 0xB1 直接速度 M1 定时', function () {
-      return expectHex(directSpeedFrame(0x34, 0, 100, 1500), 'A5 B1 08 34 00 64 00 DC 05 00 00 DB');
-    });
-    add('组包 0xB1 直接速度 u32 长定时', function () {
-      return expectHex(directSpeedFrame(0x35, 1, 16, 100000000), 'A5 B1 08 35 01 10 00 00 E1 F5 05 F2');
-    });
-    add('组包 0xB2 设置速度限幅', function () {
-      return expectHex(speedLimitFrame(0x36, 1, 20), 'A5 B2 04 36 01 14 00 FA');
-    });
-    add('组包 0xB2 FOC 3000 RPM', function () {
-      return expectHex(speedLimitFrame(0x37, 0, 3000), 'A5 B2 04 37 00 B8 0B 5D');
-    });
-    add('解析 0xB0/0xB1/0xB2 与摘要', function () {
-      var f0 = new FrameDecoder().push(directAngleFrame(0x32, 0, true, -36000, 500))[0];
-      var f1 = new FrameDecoder().push(directSpeedFrame(0x33, 1, -10, 0))[0];
-      var f2 = new FrameDecoder().push(speedLimitFrame(0x36, 1, 20))[0];
-      var da = parseDirectAnglePayload(f0.payload);
-      var ds = parseDirectSpeedPayload(f1.payload);
-      var sl = parseSpeedLimitPayload(f2.payload);
-      if (!da || da.seq !== 0x32 || da.axisId !== 0 || !da.relative || da.valueCdeg !== -36000 || da.durationMs !== 500) {
-        throw new Error('B0 解析异常');
-      }
-      if (!ds || ds.seq !== 0x33 || ds.axisId !== 1 || ds.rpm !== -10 || ds.durationMs !== 0) {
-        throw new Error('B1 解析异常');
-      }
-      if (!sl || sl.seq !== 0x36 || sl.axisId !== 1 || sl.limitRpm !== 20) throw new Error('B2 解析异常');
-      var rejected = false;
-      try { directAngleFrame(0x35, 1, false, 2147483648, 1000); } catch (e) { rejected = true; }
-      if (!rejected) throw new Error('超出 i32 角度未拒绝');
-      var sum = summarizeFrame(CMD.DIRECT_SPEED, f1.payload);
-      if (sum.indexOf('0xB1') !== 0) throw new Error('摘要异常');
-      var sum2 = summarizeFrame(CMD.SPEED_LIMIT_ACK, f2.payload);
-      if (sum2.indexOf('0xB3') !== 0) throw new Error('B3 摘要异常');
-      return 'B0/B1/B2/B3 解析与摘要通过';
-    });
-    add('解析 0x86 应答 ready=1', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A586020100BA'));
-      if (frames.length !== 1) throw new Error('未解出帧');
-      var r = parseHeartbeatReply(frames[0].payload);
-      if (!r || r.ready !== 1) throw new Error('ready 解析错误');
-      return 'ready=1';
-    });
-    add('解析 0x86 应答 ready=0', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A5860200007E'));
-      var r = frames.length === 1 ? parseHeartbeatReply(frames[0].payload) : null;
-      if (!r || r.ready !== 0) throw new Error('ready 解析错误');
-      return 'ready=0';
-    });
-    add('解析 0x9B AC 回显', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A59B0B414300000000FECB06D0004E'));
-      var r = frames.length === 1 ? parseAcEcho(frames[0].payload) : null;
-      if (!r || r.tag !== 'AC' || r.isSwitch !== 0 || r.fieldA !== -13314 || r.fieldB !== -12282) {
-        throw new Error(JSON.stringify(r));
-      }
-      return 'AC isSwitch=0 fieldA=-13314 fieldB=-12282';
-    });
-    add('解析 0xA1 确认', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A5A1093000006C070000000033'));
-      var ack = frames.length === 1 ? parseTrajAck(frames[0].payload) : null;
-      if (!ack || ack.seq !== 0x30 || ack.durMs !== 1900) throw new Error(JSON.stringify(ack));
-      return 'seq=0x30 durMs=1900';
-    });
-    add('解析 0xA7 完成', function () {
-      var frames = new FrameDecoder().push(hexToBytes('A5A70530000001000C'));
-      var done = frames.length === 1 ? parseTrajDone(frames[0].payload) : null;
-      if (!done || done.seq !== 0x30 || done.axisOrMask !== 1) throw new Error(JSON.stringify(done));
-      return 'seq=0x30 axisOrMask=0x01';
-    });
-    add('解析 0x85 35 B 多圈反馈', function () {
-      var payload = [156, 255, 255, 255, 200, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44, 1, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 17, 0, 8, 52, 5, 0, 0];
-      var fb = parseFeedback(payload);
-      if (!fb) throw new Error('解析返回 null');
-      if (fb.measured[0] !== -100 || fb.measured[1] !== 200 || fb.measured[2] !== 0) throw new Error('measured 错误');
-      if (fb.target[0] !== 0 || fb.target[1] !== 300 || fb.target[2] !== 0) throw new Error('target 错误');
-      if (fb.queueRemainingMs !== 0 || fb.statusByte !== 0x11 || fb.mcuClock !== 341000 || fb.reserved !== 0) {
-        throw new Error('其它字段错误');
-      }
-      if (!fb.idle) throw new Error('idle 应为 true');
-      return '实测/目标/queue/status/clock/idle 正确';
-    });
-    add('分片 + 噪声 + 坏 CRC/坏长度重同步', function () {
-      var good1 = heartbeatFrame();
-      var badCrc = Uint8Array.from(hexToBytes('A5860047'));
-      var badLen = Uint8Array.from(hexToBytes('A586050102030405FF'));
-      var good2 = hexToBytes('A586020100BA');
-      var stream = Uint8Array.from([0x00, 0x11, 0xFF].concat(
-        Array.from(good1), Array.from(badCrc), Array.from(badLen), Array.from(good2)));
-      var decoder = new FrameDecoder();
-      var frames = [];
-      for (var i = 0; i < stream.length; i += 3) {
-        frames = frames.concat(decoder.push(stream.subarray(i, Math.min(i + 3, stream.length))));
-      }
-      if (frames.length !== 2) throw new Error('期望 2 帧，实际 ' + frames.length);
-      if (frames[0].cmd !== 0x86 || frames[1].cmd !== 0x86 || frames[1].payload[0] !== 1) throw new Error('帧内容错误');
-      return '丢弃噪声与坏帧后恢复 2 帧';
-    });
-    add('pending 缓冲不超过单帧长度', function () {
-      var decoder = new FrameDecoder();
-      var maxLen = 0;
-      var noise = [0xA5, 0xFF, 0xFE].concat(new Array(400).fill(0x00));
-      for (var i = 0; i < noise.length; i++) {
-        decoder.push(Uint8Array.from([noise[i]]));
-        if (decoder.buffer.length > maxLen) maxLen = decoder.buffer.length;
-      }
-      if (maxLen > MAX_FRAME_BYTES) throw new Error('缓冲越界：' + maxLen);
-      if (decoder.discardedBytes === 0) throw new Error('噪声未被丢弃');
-      return '敌对噪声下最大 pending=' + maxLen + ' B';
-    });
-    add('噪声后恢复解析', function () {
-      var decoder = new FrameDecoder();
-      decoder.push(new Uint8Array(600).fill(0xFF));
-      var frames = decoder.push(heartbeatFrame());
-      if (frames.length !== 1 || frames[0].cmd !== 0x86) throw new Error('噪声后未能恢复心跳帧');
-      return '600 B 0xFF 噪声后恢复心跳帧';
-    });
-    add('静止就绪判据连续 20 帧', function () {
-      var readiness = new FeedbackReadiness();
-      function makeSample(m0, t0) {
-        return { measured: [m0, 100, 0], target: [t0, 100, 0], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
-      }
-      var snap = null;
-      for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0), i * 15);
-      if (!snap.settled) throw new Error('20 帧后应判定静止就绪');
-      snap = readiness.observe(makeSample(600, 0), 21 * 15);
-      if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差后应清零');
-      return '20 帧稳定判定通过';
-    });
-    add('解析 0x85 三轴多圈反馈', function () {
-      var payload = [100, 0, 0, 0, 96, 115, 255, 255, 136, 19, 0, 0, 200, 0, 0, 0, 96, 115, 255, 255, 136, 19, 0, 0,
-        0, 0, 0, 0, 17, 0, 8, 52, 5, 0, 0];
-      var fb = parseFeedback(payload);
-      if (!fb) throw new Error('解析返回 null');
-      if (fb.measured[0] !== 100 || fb.measured[1] !== -36000 || fb.measured[2] !== 5000) throw new Error('measured 字段错误');
-      if (fb.target[1] !== -36000 || fb.target[2] !== 5000) throw new Error('target 字段错误');
-      return '三轴 i32 多圈实测/目标解析正确';
-    });
-    add('三轴静止就绪判据与多圈目标', function () {
-      var readiness = new FeedbackReadiness();
-      function makeSample(m0, t0, m2, t2) {
-        return { measured: [m0, 100, m2], target: [t0, 100, t2], queueRemainingMs: 0, statusFlags: [0x11, 0], idle: true };
-      }
-      var snap = null;
-      for (var i = 0; i < 20; i++) snap = readiness.observe(makeSample(i % 2, 0, 5000 + (i % 2), 5000), i * 15);
-      if (!snap.settled) throw new Error('axis2 非零稳定样本应判定静止就绪');
-      for (var j = 0; j < 20; j++) snap = readiness.observe(makeSample(0, 0, 72000, 72000), 1000 + j * 15);
-      if (!snap.settled) throw new Error('多圈目标应判定静止就绪');
-      snap = readiness.observe(makeSample(0, 0, 9500, 0), 2000);
-      if (snap.settled || snap.consecutive !== 0) throw new Error('超出容差应清零');
-      return '多圈目标与容差判据通过';
-    });
-    add('关键帧超过 9 个自动分块续传', function () {
-      var kfs = [];
-      for (var i = 0; i < 11; i++) kfs.push({ dtMs: i * 100, posCdeg: i * 10, tanIn: 0, tanOut: 0 });
-      var chunks = trajectoryChunks(0x40, { axis: 0, completionAxisMask: 0x01, continuation: false, keyframes: kfs });
-      if (chunks.length !== 2 || chunks[0].keyframeCount !== 9 || chunks[1].keyframeCount !== 3) {
-        throw new Error('分块错误：' + chunks.map(function (c) { return c.keyframeCount; }).join(','));
-      }
-      if (chunks[1].seq !== 0x41 || !chunks[1].continuation) throw new Error('续传帧 seq/continuation 错误');
-      var head = parseTrajectoryPayload(Array.from(chunks[0].bytes.subarray(3, chunks[0].bytes.length - 1)));
-      if (!head || head.blocks[0].keyframes.length !== 9 || head.continuation) throw new Error('首帧解析错误');
-      var tail = parseTrajectoryPayload(Array.from(chunks[1].bytes.subarray(3, chunks[1].bytes.length - 1)));
-      if (!tail || tail.blocks[0].keyframes.length !== 3 || !tail.continuation ||
-          tail.blocks[0].keyframes[0].dtMs !== 0 || tail.blocks[0].keyframes[2].dtMs !== 200) throw new Error('续传帧解析错误');
-      return '9 + 3 分块与时间归零通过';
-    });
-
-    /* 三轴同帧、失败回执、容差边界和单点尾段回归。 */
-    add('三轴多圈绝对定位与 i32 越界拒绝', function () {
-      var bytes = positionFrame(0x40, [0, 0, 0], {target: [72000, -72000, 36000], durationMs: 1000});
-      var parsed = parseTrajectoryPayload(new FrameDecoder().push(bytes)[0].payload);
-      if (bytes.length !== 110 || parsed.completionAxisMask !== 7 || parsed.blocks.length !== 3 ||
-          parsed.blocks[1].keyframes[1].posCdeg !== -72000 || parsed.blocks[2].keyframes[1].posCdeg !== 36000) {
-        throw new Error('三轴多圈帧异常');
-      }
-      try { positionFrame(1, [0, 0, 0], {target: [0, 2147483648, 0], durationMs: 1000}); }
-      catch (err) { return '三轴多圈命令与 i32 越界拒绝通过'; }
-      throw new Error('越界未拒绝');
-    });
-    add('解析 0xA8 失败事件', function () {
-      var err = parseMotionError([64, 7, 1, 8, 2]);
-      if (err.seq !== 64 || err.mask !== 7 || err.code !== 8 || err.phase !== 1 || err.cause !== 2 ||
-          parseMotionError([64, 7, 1, 8])) throw new Error('错误事件异常');
-      return err.reason;
-    });
-    add('±0.20° 连续 200 ms 边界', function () {
-      var r = new FeedbackReadiness();
-      var fb = {queueRemainingMs: 0, statusFlags:[17,0], measured:[20,-20,0], target:[0,0,0]};
-      r.observe(fb, 0);
-      r.observe(fb, 100);
-      if (r.observe(fb, 199).settled || !r.observe(fb, 200).settled) throw new Error('时间边界错误');
-      fb.measured[2] = 21;
-      if (r.observe(fb, 215).settled) throw new Error('超差未清零');
-      return '时间和误差边界通过';
-    });
-    add('十个关键帧保留最后一点', function () {
-      var points = Array.from({length:10}, function (_, i) { return {dtMs:i*50,posCdeg:i,tanIn:0,tanOut:0}; });
-      var chunks = trajectoryChunks(255, {axis: 2, keyframes: points});
-      if (chunks[1].seq !== 0 || chunks[1].keyframeCount !== 2 || chunks[1].durationMs !== 50) throw new Error('尾段错误');
-      return '续传和序号回绕通过';
-    });
-    var passed = results.filter(function (r) { return r.ok; }).length;
-    return { passed: passed, total: results.length, allPassed: passed === results.length, results: results };
-  }
-
-  var api = {
-    SYNC: SYNC,
-    CMD: CMD,
-    UUID: UUID,
-    UUID_LEGACY: UUID_LEGACY,
-    ADV_SERVICE_UUID16: ADV_SERVICE_UUID16,
-    DEVICE_NAME: DEVICE_NAME,
-    ENVELOPE: ENVELOPE,
-    READINESS: READINESS,
-    MAX_FRAME_BYTES: MAX_FRAME_BYTES,
-    MAX_KEYFRAMES_PER_BLOCK: MAX_KEYFRAMES_PER_BLOCK,
-    AXIS_MASK: AXIS_MASK,
-    A6_FLAG: A6_FLAG,
-    A6_SUPPORTED_AXIS_MASK: A6_SUPPORTED_AXIS_MASK,
-    AXIS_CAPABILITIES: AXIS_CAPABILITIES,
-    crc8Maxim: crc8Maxim,
-    buildFrame: buildFrame,
-    bytesToHex: bytesToHex,
-    hexToBytes: hexToBytes,
-    heartbeatFrame: heartbeatFrame,
-    enableFrame: enableFrame,
-    sessionFrame: sessionFrame,
-    acTargetFrame: acTargetFrame,
-    trackOffsetFrame: trackOffsetFrame,
-    positionFrame: positionFrame,
-    parseMotionError: parseMotionError,
-    trajectoryFrame: trajectoryFrame,
-    trajectoryChunks: trajectoryChunks,
-    trajectoryStopFrame: trajectoryStopFrame,
-    directAngleFrame: directAngleFrame,
-    directSpeedFrame: directSpeedFrame,
-    speedLimitFrame: speedLimitFrame,
-    parseSpeedLimitPayload: parseSpeedLimitPayload,
-    PROTOCOL_CDEG_MIN: PROTOCOL_CDEG_MIN,
-    PROTOCOL_CDEG_MAX: PROTOCOL_CDEG_MAX,
-    MAX_DURATION_MS: MAX_DURATION_MS,
-    parseDirectAnglePayload: parseDirectAnglePayload,
-    parseDirectSpeedPayload: parseDirectSpeedPayload,
-    completionAxisMask: completionAxisMask,
-    axisToMask: axisToMask,
-    axisMaskToA6Flags: axisMaskToA6Flags,
-    a6FlagsToAxisMask: a6FlagsToAxisMask,
-    AXIS_SIGN: AXIS_SIGN,
-    axisRpmToMotorRpm: axisRpmToMotorRpm,
-    FrameDecoder: FrameDecoder,
-    parseHeartbeatReply: parseHeartbeatReply,
-    parseAcEcho: parseAcEcho,
-    parseFeedback: parseFeedback,
-    parseTrajAck: parseTrajAck,
-    parseTrajDone: parseTrajDone,
-    parseTrajectoryPayload: parseTrajectoryPayload,
-    summarizeFrame: summarizeFrame,
-    describeFrameBytes: describeFrameBytes,
-    FeedbackReadiness: FeedbackReadiness,
-    statusLabel: statusLabel,
-    axisMaskLabel: axisMaskLabel,
-    hexByte: hexByte,
-    hexWord: hexWord,
-    runSelfTest: runSelfTest
-  };
+  const api = {C, D, states, phases, reasons, modes, bits, integer, axes, u16, u32, i32, crc8, hex,
+    parseHex, encode, unpack, decode, move, values, selfTest};
   root.BleDebugProtocol = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-})(typeof globalThis !== 'undefined' ? globalThis : this);
+})(typeof window === 'undefined' ? globalThis : window);
 </script>
-
 <script id="app">
-/**
- * 页面交互逻辑：Web Bluetooth 连接管理、命令控制面板、0x85 反馈显示、
- * 原始帧收发日志与离线协议自检。
- */
+/* 页面控制器。每次订阅独立维护写队列、计数器、运动授权与原号查询。 */
 (function () {
   'use strict';
-
-  var P = window.BleDebugProtocol;
-  /* 三轴同帧定位、逐轴误差与终态关联。 */
-  var PAGE_VERSION = '2.1.0';
-  /* 当前环境是否为 iPhone/iPad（用于给出 Bluefy/WebBLE 专用引导）。 */
-  var IS_IOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || '') ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  var MAX_LOG_LINES = 500;
-  var MAX_RAW_BYTES = 260;
-  var MAX_TRAJ_ACKS = 30;
-
-  function byId(id) { return document.getElementById(id); }
-
-  var els = {
-    connBadge: byId('connBadge'),
-    pageVersion: byId('pageVersion'),
-    envWarning: byId('envWarning'),
-    scanMode: byId('scanMode'),
-    btnConnect: byId('btnConnect'),
-    btnReconnect: byId('btnReconnect'),
-    btnDisconnect: byId('btnDisconnect'),
-    connDevice: byId('connDevice'),
-    connNotify: byId('connNotify'),
-    connMessage: byId('connMessage'),
-    btnHeartbeat: byId('btnHeartbeat'),
-    chkHeartbeatAuto: byId('chkHeartbeatAuto'),
-    hbReady: byId('hbReady'),
-    hbLatency: byId('hbLatency'),
-    btnEnable: byId('btnEnable'),
-    enableState: byId('enableState'),
-    fbM0: byId('fbM0'), fbM0deg: byId('fbM0deg'), fbT0: byId('fbT0'), fbT0deg: byId('fbT0deg'),
-    fbM1: byId('fbM1'), fbM1deg: byId('fbM1deg'), fbT1: byId('fbT1'), fbT1deg: byId('fbT1deg'),
-    fbM2: byId('fbM2'), fbM2deg: byId('fbM2deg'), fbT2: byId('fbT2'), fbT2deg: byId('fbT2deg'),
-    fbQueue: byId('fbQueue'),
-    fbStatus: byId('fbStatus'),
-    fbClock: byId('fbClock'),
-    fbRate: byId('fbRate'),
-    fbCount: byId('fbCount'),
-    fbReadiness: byId('fbReadiness'),
-    btnSessionOn: byId('btnSessionOn'),
-    btnSessionOff: byId('btnSessionOff'),
-    chkKeepalive: byId('chkKeepalive'),
-    sessionState: byId('sessionState'),
-    acIsSwitch: byId('acIsSwitch'),
-    acFieldA: byId('acFieldA'),
-    acFieldB: byId('acFieldB'),
-    btnAcSend: byId('btnAcSend'),
-    acEcho: byId('acEcho'),
-    leaseSwitch: byId('leaseSwitch'),
-    leaseYaw: byId('leaseYaw'),
-    leasePitch: byId('leasePitch'),
-    leaseRoll: byId('leaseRoll'),
-    leaseFlags: byId('leaseFlags'),
-    offsetX: byId('offsetX'),
-    offsetY: byId('offsetY'),
-    offsetObs: byId('offsetObs'),
-    chkObsAuto: byId('chkObsAuto'),
-    btnOffsetSend: byId('btnOffsetSend'),
-    offsetRate: byId('offsetRate'),
-    customRateWrap: byId('customRateWrap'),
-    offsetHz: byId('offsetHz'),
-    btnOffsetStart: byId('btnOffsetStart'),
-    btnOffsetStop: byId('btnOffsetStop'),
-    offsetStreamState: byId('offsetStreamState'),
-    offsetError: byId('offsetError'),
-    trajAxis: byId('trajAxis'),
-    trajSeq: byId('trajSeq'),
-    trajSeqHex: byId('trajSeqHex'),
-    trajCont: byId('trajCont'),
-    kfBody: byId('kfBody'),
-    btnKfAdd: byId('btnKfAdd'),
-    btnTrajSend: byId('btnTrajSend'),
-    btnTrajStop: byId('btnTrajStop'),
-    trajError: byId('trajError'),
-    trajAckList: byId('trajAckList'),
-    directAxis: byId('directAxis'),
-    directAngleMode: byId('directAngleMode'),
-    directAngleDeg: byId('directAngleDeg'),
-    directAngleMs: byId('directAngleMs'),
-    btnDirectAngle: byId('btnDirectAngle'),
-    directSpeedRpm: byId('directSpeedRpm'),
-    directSpeedMs: byId('directSpeedMs'),
-    btnDirectSpeed: byId('btnDirectSpeed'),
-    directLimitRpm: byId('directLimitRpm'),
-    btnDirectLimit: byId('btnDirectLimit'),
-    btnDirectStop: byId('btnDirectStop'),
-    directResult: byId('directResult'),
-    directError: byId('directError'),
-    rawHex: byId('rawHex'),
-    btnRawSend: byId('btnRawSend'),
-    rawError: byId('rawError'),
-    btnSelfTest: byId('btnSelfTest'),
-    selfTestSummary: byId('selfTestSummary'),
-    selfTestList: byId('selfTestList'),
-    logAutoScroll: byId('logAutoScroll'),
-    btnLogClear: byId('btnLogClear'),
-    logBody: byId('logBody'),
-    quickStep: byId('quickStep'),
-    btnQuickStop: byId('btnQuickStop'),
-    btnPosition: byId('btnPosition'),
-    motionResult: byId('motionResult'),
-    goalMs: byId('goalMs'),
-    goals: [byId('goal0'), byId('goal1'), byId('goal2')],
-    errors: [byId('qErr0'), byId('qErr1'), byId('qErr2')],
-    quickHint: byId('quickHint'),
-    quickError: byId('quickError'),
-    qAx0M: byId('qAx0M'), qAx0Mdeg: byId('qAx0Mdeg'), qAx0T: byId('qAx0T'), qAx0Tdeg: byId('qAx0Tdeg'),
-    qAx1M: byId('qAx1M'), qAx1Mdeg: byId('qAx1Mdeg'), qAx1T: byId('qAx1T'), qAx1Tdeg: byId('qAx1Tdeg'),
-    qAx2M: byId('qAx2M'), qAx2Mdeg: byId('qAx2Mdeg'), qAx2T: byId('qAx2T'), qAx2Tdeg: byId('qAx2Tdeg'),
-    quickMoveButtons: Array.prototype.slice.call(document.querySelectorAll('[data-quick-axis], [data-quick-home]'))
-  };
-
-  var state = {
-    supported: false,
-    device: null,
-    server: null,
-    writeChar: null,
-    notifyChar: null,
-    connected: false,
-    connecting: false,
-    hasLastDevice: false,
-    gattOnly: false,
-    enabled: false,
-    sessionOpen: false,
-    heartbeat: { auto: false, autoTimer: null, lastSentAt: null, pending: false, ready: null, latencyMs: null },
-    keepaliveTimer: null,
-    offset: { timer: null, running: false, hz: 0, sent: 0 },
-    feedback: { last: null, count: 0, timestamps: [], readiness: new P.FeedbackReadiness(), readinessSnapshot: null, renderTimer: null },
-    tx: { queue: [], busy: false, epoch: 0 },
-    decoder: new P.FrameDecoder(),
-    trajAcks: [],
-    motion: null, /* 每次等待一个请求的全部回执，停止和断连会取消后续分块。 */
-    nextSeq: 48
-  };
-
-  function pad(value, width) { return String(value).padStart(width, '0'); }
-  function hex2(value) { return '0x' + (value & 0xff).toString(16).toUpperCase().padStart(2, '0'); }
-  function degText(cdeg) { return (cdeg / 100).toFixed(2) + '°'; }
-  function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
-  function nowStamp() {
-    var d = new Date();
-    return pad(d.getHours(), 2) + ':' + pad(d.getMinutes(), 2) + ':' + pad(d.getSeconds(), 2) + '.' + pad(d.getMilliseconds(), 3);
+  const P = window.BleDebugProtocol;
+  const {C, D, bits} = P;
+  const names = {1:'yaw · M1', 2:'pitch · M3', 4:'roll · M2'};
+  const suffix = '-b5a3-f393-e0a9-e50e24dcca9e';
+  const service = '6e400001' + suffix;
+  const requests = new Map();
+  const queries = new Map();
+  const feedback = new Map();
+  const details = new Map();
+  const limitPending = new Map();
+  const archive = [];
+  const stops = [];
+  const queue = [];
+  const messages = [];
+  let device, rx, tx, sid = 0, counter = 0, beat = 0, echoed = 0;
+  let generation = 0, busy = false, writing = false, caps = false, closing = false, opening = false;
+  let lastState = 0, lastEcho = 0, nextBeat = 0, sequence = 0, choreo = null;
+  let dirty = true, logDirty = false, lost = false;
+  /* 从固定页面 id 取元素。 */
+  function $(id) { return document.getElementById(id); }
+  /* 格式化事件，避免在通知回调中重绘长日志。 */
+  function log(event, message) {
+    messages.push(new Date().toLocaleTimeString() + '  ' + event + '  ' + message);
+    if (messages.length > 320) messages.shift();
+    logDirty = true;
   }
-  /** 读取并校验整数范围（u8/i16/u16 等字段共用）。 */
-  function readInt(raw, name, min, max) {
-    var text = String(raw == null ? '' : raw).trim();
-    if (!/^-?\d+$/.test(text)) throw new Error(name + ' 必须是 ' + min + '..' + max + ' 的整数');
-    var value = Number(text);
-    if (!Number.isInteger(value) || value < min || value > max) {
-      throw new Error(name + ' 超出范围（' + min + '..' + max + '）');
-    }
-    return value;
+  /* 操作提示和失败信息分别着色。 */
+  function notice(message, error = false) {
+    $('message').textContent = message;
+    $('message').className = error ? 'red' : '';
+    log(error ? 'ERROR' : 'INFO', message);
   }
-
-  /* ---------------- 日志 ---------------- */
-  function log(direction, bytes, summary) {
-    var line = document.createElement('div');
-    line.className = 'log-line log-' + String(direction).toLowerCase();
-    var time = document.createElement('span');
-    time.className = 'log-time';
-    time.textContent = nowStamp();
-    var dir = document.createElement('span');
-    dir.className = 'log-dir';
-    dir.textContent = direction;
-    line.appendChild(time);
-    line.appendChild(dir);
-    if (bytes) {
-      var hex = document.createElement('span');
-      hex.className = 'log-hex';
-      hex.textContent = P.bytesToHex(bytes);
-      line.appendChild(hex);
-    }
-    if (summary) {
-      var sum = document.createElement('span');
-      sum.className = 'log-summary';
-      sum.textContent = summary;
-      line.appendChild(sum);
-    }
-    els.logBody.appendChild(line);
-    while (els.logBody.childElementCount > MAX_LOG_LINES) els.logBody.removeChild(els.logBody.firstElementChild);
-    if (els.logAutoScroll.checked) els.logBody.scrollTop = els.logBody.scrollHeight;
+  /* 集中显示交互事件中的异常，不对写入进行重试。 */
+  function action(id, callback) {
+    $(id).onclick = async () => {
+      try { await callback(); } catch (err) { notice(err.message, true); }
+    };
   }
-
-  /* ---------------- 环境检测 ---------------- */
-  function initEnvironmentCheck() {
-    var hasBluetooth = !!(navigator.bluetooth);
-    var secure = window.isSecureContext;
-    state.supported = hasBluetooth && secure;
-    if (state.supported) return;
-    var reasons = [];
-    if (!hasBluetooth) {
-      if (IS_IOS) {
-        reasons.push('iPhone/iPad 自带 Safari（及 iOS 上的 Chrome/Edge）不支持 Web Bluetooth（navigator.bluetooth 不可用）');
-      } else {
-        reasons.push('当前浏览器不支持 Web Bluetooth（navigator.bluetooth 不可用）');
+  /* 轴掩码只在发起运动时强制非空，紧急全停始终独立。 */
+  function selection() {
+    return Array.from(document.querySelectorAll('#axes input:checked')).reduce((m, el) => m | Number(el.value), 0);
+  }
+  /* 显示轴集合，与所有参数输入的顺序一致。 */
+  function label(mask) {
+    return bits.filter(bit => bit & mask).map(bit => names[bit].split(' ')[0]).join(' + ') || '—';
+  }
+  /* 输入框缺值不得当成 0。 */
+  function number(id) {
+    const val = $(id).value.trim();
+    if (!val || !Number.isFinite(Number(val))) throw Error('请填写有效数字');
+    return Number(val);
+  }
+  /* 半值远离零，保持正负方向对称。 */
+  function cdeg(value) {
+    return Math.sign(value) * Math.round(Math.abs(value) * 100);
+  }
+  /* 每轴保留独立输入值，切换选择不会改写运行组。 */
+  function makeCards() {
+    for (const bit of bits) {
+      const article = document.createElement('article');
+      article.innerHTML = '<div class="row split"><h3>' + names[bit] +
+        '</h3><button class="red" id="stop' + bit + '">停止</button></div>' +
+        '<div class="row split"><span class="angle" id="angle' + bit + '">—</span><span id="state' + bit + '">—</span></div>' +
+        '<p id="detail' + bit + '">未读取详情</p><div class="row"><button id="select' + bit + '">单选</button>' +
+        '<button id="info' + bit + '">详情</button><button id="read' + bit + '">读限速</button></div>' +
+        '<div class="row"><label>RPM <input type="number" min="1" max="' + (bit === 2 ? 21 : 3000) +
+        '" id="limit' + bit + '" placeholder="上限"></label><button id="set' + bit + '">写限速</button></div>';
+      $('cards').appendChild(article);
+      for (const mode of [1, 3, 4]) {
+        const field = document.createElement('label');
+        field.id = 'field' + mode + bit;
+        field.textContent = names[bit] + (mode === 1 ? ' °' : mode === 3 ? ' RPM' : ' 偏差 cdeg');
+        const input = document.createElement('input');
+        input.type = 'number';
+        input.id = 'v' + mode + bit;
+        input.step = mode === 1 ? '0.01' : '1';
+        input.value = mode === 3 ? '1' : '0';
+        field.appendChild(input);
+        $('values').appendChild(field);
       }
-    }
-    if (!secure) {
-      reasons.push(IS_IOS ? '当前页面不是安全上下文（iPhone 需通过 HTTPS 地址打开）' : '当前页面不是安全上下文（需要 HTTPS 或 localhost）');
-    }
-    els.envWarning.hidden = false;
-    if (IS_IOS) {
-      els.envWarning.innerHTML = '<strong>无法使用蓝牙连接：</strong>' + reasons.join('；')
-        + '。请在 App Store 安装 <strong>Bluefy</strong> 或 <strong>WebBLE</strong>，把本页部署到 HTTPS 地址后在该浏览器中打开（'
-        + '<code>http://</code>/<code>file://</code> 在 iOS 上通常无法启用蓝牙）；协议自检仍可离线使用。';
-    } else {
-      els.envWarning.innerHTML = '<strong>无法使用蓝牙连接：</strong>' + reasons.join('；')
-        + '。请使用桌面版 Chrome / Edge，并在仓库根目录运行 <code>python -m http.server 8000</code> 后访问 '
-        + '<code>http://localhost:8000/tools/ble_debug_ios.html</code>（协议自检仍可离线使用）。';
+      action('select' + bit, () => select(bit));
+      action('stop' + bit, () => stop(bit));
+      action('info' + bit, () => query(2, bit));
+      action('read' + bit, () => request(C.LIMIT, bit, {bodies:[[1]], kind:2}));
+      action('set' + bit, () => setLimit(bit, number('limit' + bit)));
     }
   }
-
-  /* ---------------- Write 串行队列与重试 ---------------- */
-  function summarizeAny(bytes) {
-    var described = P.describeFrameBytes(bytes);
-    return described ? described.summary : '原始字节（非完整/校验未知帧）';
+  /* 快捷选择单轴或三轴。 */
+  function select(mask) {
+    for (const el of document.querySelectorAll('#axes input')) el.checked = !!(mask & Number(el.value));
+    fields();
   }
-  /* 运动命令只写一次，避免写入结果不明时重复执行；大帧按 20 B 连续分片。 */
-  async function writeWithRetry(bytes, epoch) {
-    if (bytes[0] === P.SYNC && bytes[1] === P.CMD.TRAJECTORY) {
-      var port = state.writeChar;
-      for (var offset = 0; offset < bytes.length; offset += 20) {
-        if (epoch !== state.tx.epoch || !port || port !== state.writeChar) throw new Error('连接已断开');
-        var part = bytes.slice(offset, offset + 20);
-        if (port.properties.write) await port.writeValueWithResponse(part);
-        else await port.writeValueWithoutResponse(part);
-      }
-      return;
+  /* 模式切换只更新可见输入，不会自动产生运动。 */
+  function fields() {
+    const mode = Number($('mode').value), mask = selection();
+    $('selection').textContent = label(mask);
+    for (const bit of bits) {
+      for (const m of [1, 3, 4]) $('field' + m + bit).hidden = mode !== m || !(bit & mask);
     }
-    var lastError = null;
-    for (var attempt = 0; attempt < 5; attempt++) {
-      if (epoch !== state.tx.epoch || !state.connected || !state.writeChar) throw new Error('连接已断开');
-      var char = state.writeChar;
-      var props = char.properties || {};
-      try {
-        if (props.writeWithoutResponse) {
-          try {
-            await char.writeValueWithoutResponse(bytes);
-            return;
-          } catch (err) {
-            lastError = err;
-            if (!props.write) throw err;
-          }
-        }
-        if (props.write) {
-          await char.writeValueWithResponse(bytes);
-          return;
-        }
-        throw new Error('写特征不支持 Write / Write Without Response');
-      } catch (err) {
-        lastError = err;
-        if (!state.connected || !state.writeChar) throw err;
-        await sleep(15 * (attempt + 1));
-      }
-    }
-    throw lastError || new Error('写入失败');
+    $('values').hidden = mode === 2;
+    $('trajectory').hidden = mode !== 2;
+    $('columns').textContent = '每行以逗号分隔，先填时刻 ms，再按 ' + label(mask) + ' 顺序各填绝对角 cdeg、入切线和出切线 cdps。';
+    $('refField').hidden = $('avgField').hidden = $('home').hidden = mode !== 1;
+    $('timeField').hidden = mode === 2 || mode === 4 || (mode === 1 && $('byRpm').checked);
+    $('update').hidden = mode < 3;
+    $('stream').hidden = $('rateField').hidden = mode !== 4;
+    $('modeHelp').textContent = ['', '正值增加协议角度。估时按最大轴行程计算，最终以实测验收为准。',
+      '共享一条时间轴，设备自动补入当前实测起点。', '速度须非零。时长 0 表示持续运行，由心跳授权，主动停止请按停止键。',
+      '仅支持 yaw、pitch。受理后请发送偏差，1 秒无新样本会结束该组。开启偏差流会连续发送当前输入。'][mode];
+    dirty = true;
   }
-  function enqueueWrite(item) {
-    state.tx.queue.push(item);
-    processTxQueue();
+  /* 当前窗口内的运动须有能力响应、新鲜快照和心跳回显。 */
+  function ready() {
+    return !!(tx && sid && caps && echoed && !lost && !closing && performance.now() - lastState < 750);
   }
-  function processTxQueue() {
-    if (state.tx.busy) return;
-    state.tx.busy = true;
-    (async function () {
-      try {
-        while (state.tx.queue.length > 0) {
-          var item = state.tx.queue.shift();
-          if (item.epoch !== state.tx.epoch || !state.connected || !state.writeChar) {
-            item.reject(new Error('连接已断开'));
-            continue;
-          }
-          try {
-            await writeWithRetry(item.bytes, item.epoch);
-            log('TX', item.bytes, item.summary || summarizeAny(item.bytes));
-            item.resolve();
-          } catch (err) {
-            log('ERR', item.bytes, '发送失败：' + (err && err.message ? err.message : String(err)));
-            item.reject(err);
-          }
-        }
-      } finally {
-        state.tx.busy = false;
-        if (state.tx.queue.length > 0) processTxQueue();
-      }
-    })();
+  /* 每笔运动使用原始选轴和模式。更新不能切换组。 */
+  function active(mask, mode) {
+    return Array.from(requests.values()).find(r => r.cmd === C.MOVE && r.mask === mask &&
+      r.mode === mode && r.accepted && !r.final && !r.stopping && !r.unknown);
   }
-  function sendBytes(bytes, summary) {
-    if (!state.connected || !state.writeChar) return Promise.reject(new Error('未连接设备'));
-    var item = { bytes: Uint8Array.from(bytes), summary: summary || '', epoch: state.tx.epoch, resolve: null, reject: null };
-    var promise = new Promise(function (resolve, reject) {
-      item.resolve = resolve;
-      item.reject = reject;
-    });
-    enqueueWrite(item);
-    return promise;
+  /* 计算所有未决事务的并集，任何单条回执只允许解除自己的限制。 */
+  function blocked() {
+    let mask = 0;
+    for (const item of requests.values()) if (item.sid === sid) mask |= item.locked || 0;
+    for (const item of stops) if (item.sid === sid) mask |= item.locked;
+    return mask;
   }
-
-  /* ---------------- 连接管理 ---------------- */
-  function showConnMessage(text, isError) {
-    els.connMessage.textContent = text || '';
-    els.connMessage.className = isError ? 'error-text' : 'hint';
+  /* 只存展示字段，不保留发送数据、授权或跨会话查询入口。 */
+  function remember(item) {
+    const {id, sid, cmd, mode, mask, actual, reason, cause, phase, final} = item;
+    archive.unshift({id, sid, cmd, mode, mask, actual, reason, cause, archived:true,
+      phase:final ? phase : id ? 'UNKNOWN' : '未发出 · 停止未确认'});
+    if (archive.length > 40) archive.pop();
   }
-  function requestDeviceByFilter() {
-    /* 旧固件 UUID 变体加入可访问服务，否则浏览器不会暴露该服务。 */
-    var optionalServices = [P.UUID.SERVICE, P.UUID_LEGACY.SERVICE, P.ADV_SERVICE_UUID16, 'battery_service', 'device_information', 'generic_access'];
-    var mode = els.scanMode.value;
-    if (mode === 'service-fef5') {
-      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.ADV_SERVICE_UUID16] }], optionalServices: optionalServices });
-    }
-    if (mode === 'service-nus') {
-      /* 两个过滤器取并集，兼容标准 NUS UUID 与旧固件 93F3 变体。 */
-      return navigator.bluetooth.requestDevice({ filters: [{ services: [P.UUID.SERVICE] }, { services: [P.UUID_LEGACY.SERVICE] }], optionalServices: optionalServices });
-    }
-    if (mode === 'all') {
-      return navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: optionalServices });
-    }
-    return navigator.bluetooth.requestDevice({ filters: [{ namePrefix: P.DEVICE_NAME }], optionalServices: optionalServices });
+  /* 旧订阅有可能存在没有获得事务号的紧急请求。 */
+  function abandonStops() {
+    for (const item of stops) remember(item);
+    stops.length = 0;
   }
-  /* 协议功能就绪：GATT 已连接且拿到 NUS Write/Notify（仅 GATT 降级连接时为 false）。 */
-  function protocolReady() {
-    return state.connected && !state.gattOnly && !!state.writeChar;
+  /* 清理控制引用前将未结束请求归档。 */
+  function reset() {
+    for (const item of requests.values()) remember(item);
+    abandonStops();
+    limitPending.clear();
+    generation++;
+    queue.length = 0;
+    queries.clear();
+    requests.clear();
+    feedback.clear();
+    details.clear();
+    sid = counter = beat = echoed = 0;
+    caps = closing = opening = lost = writing = false;
+    choreo = null;
+    tx = rx = null;
+    sequence++;
+    dirty = true;
+    $('capabilities').textContent = '尚未取得本次会话能力';
+    for (const bit of bits) $('limit' + bit).value = '';
   }
-  function friendlyConnectError(err) {
-    var message = err && err.message ? err.message : String(err);
-    if (err && err.name === 'NotFoundError') return '已取消设备选择';
-    if (/No Services matching/i.test(message)) return '未找到 NUS Service（6E400001-…）：请确认固件 GATT 服务已注册';
-    if (/No Characteristics matching/i.test(message)) return '未找到 NUS Write/Notify 特征（…0002 / …0003）';
-    if (err && err.name === 'SecurityError') return '缺少蓝牙权限或当前上下文不安全：' + message;
-    if (err && err.name === 'NetworkError') return 'GATT 连接失败：' + message;
-    return '连接失败：' + message;
+  /* GATT 断开不能作为停机成功。 */
+  function disconnected(event) {
+    if (event.target !== device) return;
+    reset();
+    notice('连接已断开，未收到终态的动作结果未知', true);
   }
-  function resetTransientState() {
-    stopAllPeriodic();
-    state.enabled = false;
-    state.sessionOpen = false;
-    state.heartbeat.ready = null;
-    state.heartbeat.latencyMs = null;
-    state.heartbeat.pending = false;
-    state.heartbeat.lastSentAt = null;
-    state.heartbeat.auto = false;
-    state.offset.sent = 0;
-    state.trajAcks = [];
-    els.motionResult.textContent = '等待定位指令';
-    state.decoder.reset();
-    state.feedback.last = null;
-    state.feedback.count = 0;
-    state.feedback.timestamps = [];
-    state.feedback.readiness.reset();
-    state.feedback.readinessSnapshot = null;
-    els.acEcho.textContent = '等待回显';
-    els.offsetObs.value = '0';
-    renderFeedback();
-    renderTrajAcks();
-  }
-  async function connectDevice(reuseLast) {
-    if (!state.supported) {
-      showConnMessage(IS_IOS
-        ? '当前环境不支持 Web Bluetooth：iPhone 请在 Bluefy / WebBLE 中通过 HTTPS 地址打开本页（Safari 不支持）；离线协议自检可用。'
-        : '当前环境不支持 Web Bluetooth，请使用桌面 Chrome/Edge 并通过 HTTPS 或 localhost 打开页面。', true);
-      return;
-    }
-    if (state.connecting || state.connected) return;
-    state.connecting = true;
-    state.gattOnly = false;
-    showConnMessage('', false);
-    updateConnectionUi();
-    var device = null;
+  /* 订阅成功后打开会话，单次写入方式只选择一次。 */
+  async function connect(reuse) {
+    if (busy || tx) return;
+    if (!navigator.bluetooth) throw Error('当前浏览器未提供 Web Bluetooth，请检查浏览器及 HTTPS 环境');
+    busy = true;
+    reset();
+    const epoch = generation;
     try {
-      device = (reuseLast && state.device) ? state.device : await requestDeviceByFilter();
-      state.device = device;
-      state.hasLastDevice = true;
-      device.addEventListener('gattserverdisconnected', handleServerDisconnected);
-      if (!device.gatt) throw new Error('设备不支持 GATT');
-      var server = await device.gatt.connect();
-      var service;
-      var uuidSet = P.UUID;
-      var legacyUuid = false;
-      try {
-        service = await server.getPrimaryService(P.UUID.SERVICE);
-      } catch (err) {
-        try {
-          service = await server.getPrimaryService(P.UUID_LEGACY.SERVICE);
-          uuidSet = P.UUID_LEGACY;
-          legacyUuid = true;
-        } catch (legacyErr) {
-          /* 非 NUS 设备：保持 GATT 连接并进入降级状态，协议功能不可用。 */
-          await enterGattOnlyMode(server, device);
-          return;
-        }
+      if (!reuse) {
+        const filters = {name: {namePrefix: 'OD-PTZ'}, adv: {services:[0xfef5]}, nus: {services:[service]}};
+        const filter = filters[$('filter').value];
+        device = await navigator.bluetooth.requestDevice({optionalServices:[service],
+          ...(filter ? {filters:[filter]} : {acceptAllDevices:true})});
       }
-      var writeChar;
-      try {
-        writeChar = await service.getCharacteristic(uuidSet.WRITE);
-      } catch (err) {
-        throw new Error('未找到 NUS Write 特征（…0002）');
-      }
-      var notifyChar;
-      try {
-        notifyChar = await service.getCharacteristic(uuidSet.NOTIFY);
-      } catch (err) {
-        throw new Error('未找到 NUS Notify 特征（…0003）');
-      }
-      var propsW = writeChar.properties || {};
-      var propsN = notifyChar.properties || {};
-      if (!propsW.write && !propsW.writeWithoutResponse) throw new Error('写特征不支持 Write / Write Without Response');
-      if (!propsN.notify && !propsN.indicate) throw new Error('Notify 特征不支持 Notify / Indicate');
-      state.server = server;
-      state.writeChar = writeChar;
-      state.notifyChar = notifyChar;
-      state.tx.epoch++;
-      notifyChar.addEventListener('characteristicvaluechanged', handleNotification);
-      await notifyChar.startNotifications();
-      state.connected = true;
-      resetTransientState();
-      updateConnectionUi();
-      updateBasicUi();
-      updateSessionUi();
-      updateOffsetUi();
-      log('SYS', null, '已连接设备：' + (device.name || '(未命名)') + '，NUS Service/Write/Notify 就绪，已订阅通知');
-      if (legacyUuid) log('SYS', null, '检测到旧固件 NUS UUID 变体（…93F3）：已按兼容特征继续使用协议功能');
+      if (!device) throw Error('请先选择设备');
+      device.addEventListener('gattserverdisconnected', disconnected);
+      const server = await device.gatt.connect();
+      const nus = await server.getPrimaryService(service);
+      const write = await nus.getCharacteristic('6e400002' + suffix);
+      const notify = await nus.getCharacteristic('6e400003' + suffix);
+      const props = write.properties || {};
+      const method = props.write && write.writeValueWithResponse ? 'writeValueWithResponse' :
+        props.writeWithoutResponse && write.writeValueWithoutResponse ? 'writeValueWithoutResponse' : 'writeValue';
+      if (!write[method]) throw Error('设备没有可用的完整帧写入方式');
+      notify.addEventListener('characteristicvaluechanged', receive);
+      await notify.startNotifications();
+      if (epoch !== generation) return;
+      rx = notify;
+      tx = bytes => write[method](bytes);
+      log('SUBSCRIBED', method);
+      open();
     } catch (err) {
-      state.connected = false;
-      state.writeChar = null;
-      state.notifyChar = null;
-      state.server = null;
-      if (device && device.gatt && device.gatt.connected) {
-        try { device.gatt.disconnect(); } catch (ignored) { /* 忽略清理失败 */ }
+      if (epoch === generation && device && device.gatt.connected) device.gatt.disconnect();
+      throw err;
+    } finally { busy = false; dirty = true; }
+  }
+  /* 限制近期列表长度，未结束请求不能被淘汰。 */
+  function trim() {
+    for (const [id, item] of requests) {
+      if (requests.size <= 40) break;
+      if (item.final && !item.locked && !queries.has(id) && limitPending.get(item.mask) !== item) {
+        requests.delete(id);
       }
-      var message = friendlyConnectError(err);
-      var cancelled = !!(err && err.name === 'NotFoundError');
-      showConnMessage(message, !cancelled);
-      log('SYS', null, message);
+    }
+  }
+  /* 只在准备写入首包时取事务号，STOP 插队不会使未发的独立请求变成旧号。 */
+  function request(cmd, mask, options) {
+    if (!tx || (!sid && cmd !== C.SESSION && cmd !== C.STOP)) throw Error('请先建立会话');
+    if (closing && cmd !== C.STOP) throw Error('正在关闭会话');
+    const item = {cmd, mask, sid, generation, id:0, cursor:0, sample:0, phase:'排队', ...options};
+    if (cmd === C.STOP) stops.push(item);
+    else queue.push(item);
+    pump();
+    return item;
+  }
+  /* 会话心跳只列仍获授权的持续调速，更新与分片均不延长授权。 */
+  function heartbeat() {
+    if (!sid || closing || lost || queue.some(r => r.cmd === C.BEAT)) return;
+    nextBeat = performance.now() + 250;
+    queue.push({cmd:C.BEAT, sid, mask:0});
+    pump();
+  }
+  /* 为 C1、C3 和事务分别编码计数器。 */
+  function packet(item) {
+    if (item.cmd === C.BEAT) {
+      const ids = Array.from(requests.values()).filter(r => r.sid === sid && r.authorized &&
+        !r.stopping && !r.unknown && !r.final && !(blocked() & r.mask)).map(r => r.id);
+      return P.encode({...item, id:++beat}, ids.flatMap(P.u32));
+    }
+    if (item.cmd === C.UPDATE) return P.encode(item, item.body);
+    if (!item.id) {
+      item.id = P.integer(++counter, 1, 4294967295);
+      if (item.limitWrite) limitPending.set(item.mask, item);
+      requests.set(item.id, item);
+      trim();
+      dirty = true;
+    }
+    item.phase = item.bodies.length > 1 ? '上传 ' + (item.cursor + 1) + '/' + item.bodies.length : '等待回执';
+    item.deadline = performance.now() + 1250;
+    return P.encode(item, item.bodies[item.cursor++]);
+  }
+  /* 写失败或回执缺失后暂停依赖动作，用 QUERY 找回原号结果，不自动重发。 */
+  function unknown(item) {
+    if (!item || item.final) return;
+    item.authorized = item.stream = false;
+    item.phase = 'UNKNOWN';
+    item.unknown = true;
+    item.deadline = 0;
+    if (item.cmd === C.MOVE && !item.stopping) item.locked = item.mask & ~(item.confirmedLater || 0);
+    if (choreo?.item === item) abortChoreo();
+    if (item.limitWrite) {
+      if (item.gotDetail) resolveLimit(item);
+      else refreshLimit(item);
+    }
+    if (item.cmd === C.SESSION) {
+      if (!lost) loseSession();
+      closing = opening = false;
+    }
+    if (item.target) queries.delete(item.target);
+    dirty = true;
+    notice('请求 ' + item.id + ' 的结果未知，请查原结果或全停后核对设备', true);
+  }
+  /* GATT 只有一个在途写。异常收尾后总是重新选择 STOP、CLOSE、心跳和普通命令。 */
+  async function pump() {
+    if (!tx || writing || (!stops.length && !queue.length)) return;
+    let index = queue.findIndex(r => r.close);
+    if (index < 0) index = queue.findIndex(r => r.cmd === C.BEAT);
+    if (index < 0) index = queue.findIndex(r => r.cmd !== C.UPDATE);
+    const item = stops.shift() || queue.splice(Math.max(index, 0), 1)[0];
+    const epoch = generation;
+    writing = true;
+    try {
+      // OPEN 写入期间的无会话全停可在同一订阅首次发出时绑定新 sid。
+      if (item.cmd === C.STOP && !item.sid && item.mask === 7 && item.generation === generation) item.sid = sid;
+      if (item.sid !== sid || item.final || item.stopping || item.unknown || lost) return;
+      const motion = item.cmd === C.UPDATE ? requests.get(item.id) : item;
+      if (item.cmd === C.UPDATE && (!motion || motion.final || motion.stopping || motion.unknown)) return;
+      const limited = motion.mode === 3 && P.axes(item.mask).some(bit =>
+        limitPending.has(bit) || motion.limits[bit] !== details.get(bit)?.limit);
+      if (item.cmd === C.UPDATE && (limited || (blocked() & item.mask))) return;
+      if (item.cmd === C.MOVE && (!ready() || limited || (blocked() & item.mask))) {
+        if (item.id) unknown(item);
+        else {
+          item.final = true;
+          item.phase = '取消排队';
+          notice('控制条件已变化，取消尚未发出的运动', true);
+        }
+        return;
+      }
+      const bytes = packet(item);
+      if ($('verbose').checked || ![C.BEAT,C.UPDATE].includes(item.cmd)) log('TX', P.hex(bytes));
+      await tx(bytes);
+      if (epoch === generation && item.sid === sid && !item.final && !item.stopping && !lost &&
+          item.bodies && item.cursor < item.bodies.length) queue.push(item);
+    } catch (err) {
+      if (epoch === generation && item.sid === sid && !lost) {
+        if (device?.gatt?.connected === false) loseSession();
+        else if (item.cmd === C.UPDATE) {
+          /* 输入是否到达未知，仅中止本组。不要重复发送用户已经排队的停止。 */
+          const group = requests.get(item.id);
+          if (group && !group.final && !group.stopping) stop(group.mask);
+        } else if (item.cmd !== C.BEAT) unknown(item);
+        // 单次心跳失败交给下一次新编号心跳和 D1 回显超时裁决。
+        log('WRITE_FAILED', 'cmd=' + item.cmd + ' id=' + (item.id || 0));
+        notice('写入失败，未自动重试。' + err.message, true);
+      }
     } finally {
-      state.connecting = false;
-      updateConnectionUi();
-    }
-  }
-  /* 仅 GATT 降级连接：无 NUS Service 的设备保持连接并展示可访问服务，协议功能禁用。 */
-  async function enterGattOnlyMode(server, device) {
-    var serviceUuids = [];
-    try {
-      var services = await server.getPrimaryServices();
-      services.forEach(function (svc) { serviceUuids.push(svc.uuid); });
-    } catch (ignored) {
-      /* 无法枚举服务时保持空清单，不影响降级连接 */
-    }
-    state.server = server;
-    state.writeChar = null;
-    state.notifyChar = null;
-    state.tx.epoch++;
-    state.connected = true;
-    state.gattOnly = true;
-    resetTransientState();
-    updateConnectionUi();
-    updateBasicUi();
-    updateSessionUi();
-    updateOffsetUi();
-    var listText = serviceUuids.length ? serviceUuids.join('、') : '（浏览器未暴露任何可访问服务）';
-    var message = '已连接 ' + (device.name || '(未命名)') + '：未找到 NUS Service（6E400001-…），已进入仅 GATT 连接，协议调试不可用。可访问服务：' + listText + '（浏览器仅显示 optionalServices 中声明的服务）';
-    showConnMessage(message, false);
-    log('SYS', null, message);
-  }
-  function handleServerDisconnected() {
-    var wasConnected = state.connected;
-    var wasGattOnly = state.gattOnly;
-    /* 断连当场终止等待，旧定位结果和旧角度不得用于重连后的指令。 */
-    state.tx.epoch++;
-    finishMotion('连接已断开，本次定位结果未知');
-    state.feedback.last = null;
-    state.feedback.timestamps = [];
-    state.feedback.readiness.reset();
-    state.feedback.readinessSnapshot = null;
-    renderFeedback();
-    var pending = state.tx.queue.splice(0);
-    pending.forEach(function (item) { item.reject(new Error('连接已断开')); });
-    state.connected = false;
-    state.gattOnly = false;
-    state.writeChar = null;
-    state.notifyChar = null;
-    state.server = null;
-    stopAllPeriodic();
-    state.enabled = false;
-    state.sessionOpen = false;
-    state.decoder.reset();
-    updateConnectionUi();
-    updateBasicUi();
-    updateSessionUi();
-    updateOffsetUi();
-    if (wasConnected && wasGattOnly) {
-      log('SYS', null, '仅 GATT 连接已断开');
-      showConnMessage('连接已断开，可点击“重连上次设备”重新连接。', false);
-    } else if (wasConnected) {
-      log('SYS', null, '连接已断开：已停止周期发送并复位使能/会话状态（固件保持当前姿态）');
-      showConnMessage('连接已断开，可点击“重连上次设备”重新连接。', false);
-    }
-  }
-  function disconnectDevice() {
-    var wasConnected = state.connected;
-    try {
-      if (state.device && state.device.gatt && state.device.gatt.connected) state.device.gatt.disconnect();
-    } catch (ignored) { /* 忽略断开异常 */ }
-    if (wasConnected) handleServerDisconnected();
-    else updateConnectionUi();
-  }
-
-  /* ---------------- 周期发送管理 ---------------- */
-  function stopHeartbeatAuto() {
-    if (state.heartbeat.autoTimer) {
-      clearInterval(state.heartbeat.autoTimer);
-      state.heartbeat.autoTimer = null;
-    }
-    state.heartbeat.auto = false;
-  }
-  function startHeartbeatAuto() {
-    stopHeartbeatAuto();
-    state.heartbeat.auto = true;
-    state.heartbeat.autoTimer = setInterval(function () {
-      if (!state.connected) {
-        stopHeartbeatAuto();
-        updateBasicUi();
-        return;
+      if (epoch === generation) {
+        writing = false;
+        if (stops.length || queue.length) setTimeout(pump, 0);
       }
-      sendHeartbeat();
-    }, 1000);
-    sendHeartbeat();
-  }
-  function stopKeepalive() {
-    if (state.keepaliveTimer) {
-      clearInterval(state.keepaliveTimer);
-      state.keepaliveTimer = null;
     }
   }
-  function startKeepalive() {
-    stopKeepalive();
-    if (!state.sessionOpen || !state.connected || !els.chkKeepalive.checked) return;
-    state.keepaliveTimer = setInterval(function () {
-      if (!state.connected || !state.sessionOpen) {
-        stopKeepalive();
-        updateSessionUi();
-        return;
+  /* 编排和普通运动共用取消入口，只中断命中的当前步骤。 */
+  function abortChoreo() {
+    sequence++;
+    choreo = null;
+  }
+  /* 按当前组完整掩码撤销授权，保留独立组的样本与事务。 */
+  function cancel(mask) {
+    let affected = mask;
+    if (choreo) {
+      choreo.cancelled |= mask;
+      if (mask === 7 || (!choreo.item?.final && (choreo.item?.mask & mask))) abortChoreo();
+    }
+    for (const r of requests.values()) {
+      if (r.cmd === C.MOVE && !r.final && !r.stopConfirmed && (r.mask & mask)) {
+        affected |= r.mask;
+        r.stopping = true;
+        r.authorized = r.stream = false;
+        if (!r.unknown) r.deadline = performance.now() + 1300;
       }
-      sendBytes(P.sessionFrame(true), '0x81 keepalive（enable=1）').catch(function () { /* 失败已记入日志 */ });
-    }, 700);
-  }
-  function stopOffsetStreamCore() {
-    if (state.offset.timer) {
-      clearInterval(state.offset.timer);
-      state.offset.timer = null;
     }
-    state.offset.running = false;
+    for (let i = queue.length - 1; i >= 0; --i) {
+      if ([C.MOVE,C.UPDATE].includes(queue[i].cmd) && (queue[i].mask & affected)) queue.splice(i, 1);
+    }
+    // 本地记录不完整时，按 D1 的同一非零 owner 展开联动范围。
+    for (const [bit, axis] of feedback) {
+      if (!(bit & mask) || !axis.owner) continue;
+      for (const [other, peer] of feedback) if (peer.owner === axis.owner) affected |= other;
+    }
+    dirty = true;
+    return affected;
   }
-  function stopOffsetStream() {
-    stopOffsetStreamCore();
-    updateOffsetUi();
+  /* 全停不读取运动输入，不等待受理结果，关闭会话另有独立编号。 */
+  function stop(mask) {
+    P.axes(mask);
+    if (!sid && mask !== 7) throw Error('无会话只能全停');
+    if (lost) throw Error('会话已失效，停止未确认，请重新订阅');
+    const locked = cancel(mask);
+    request(C.STOP, mask, {bodies:[[]], locked});
+    notice('已请求停止 ' + label(mask) + '，等待设备确认');
   }
-  function stopAllPeriodic() {
-    stopHeartbeatAuto();
-    stopKeepalive();
-    stopOffsetStreamCore();
+  /* 同一次订阅再次 OPEN 不重置事务高水位。 */
+  function open() {
+    if (!tx || sid || opening || lost) throw Error('需要重新订阅或先关闭旧会话');
+    opening = true;
+    request(C.SESSION, 0, {bodies:[[1,3]], open:true, kind:1});
   }
-
-  /* ---------------- 通知接收与分发 ---------------- */
-  function handleNotification(event) {
-    /* 同一设备再次连接时忽略旧特征迟到的通知。 */
-    if (event.target !== state.notifyChar) return;
-    var value = event.target.value;
-    if (!value) return;
-    var bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    var frames = state.decoder.push(bytes);
-    for (var i = 0; i < frames.length; i++) handleRxFrame(frames[i]);
-  }
-  function pushTrajAck(text) {
-    state.trajAcks.push({ time: nowStamp(), text: text });
-    if (state.trajAcks.length > MAX_TRAJ_ACKS) state.trajAcks.shift();
-    renderTrajAcks();
-  }
-  function renderTrajAcks() {
-    els.trajAckList.innerHTML = '';
-    if (state.trajAcks.length === 0) {
-      els.trajAckList.textContent = '暂无应答';
+  /* CLOSE 清除剩余队列，等待设备对全部组确认。 */
+  function close(disconnect) {
+    if (!tx || !sid || closing || lost) {
+      if (disconnect && device && device.gatt.connected) device.gatt.disconnect();
       return;
     }
-    for (var i = state.trajAcks.length - 1; i >= 0; i--) {
-      var div = document.createElement('div');
-      div.className = 'ack-item';
-      div.textContent = state.trajAcks[i].time + '  ' + state.trajAcks[i].text;
-      els.trajAckList.appendChild(div);
-    }
+    cancel(7);
+    queue.length = 0;
+    request(C.SESSION, 0, {bodies:[[2]], close:true, disconnect});
+    closing = true;
+    dirty = true;
   }
-  function handleRxFrame(frame) {
-    log('RX', frame.raw, P.summarizeFrame(frame.cmd, frame.payload));
-    switch (frame.cmd) {
-      case P.CMD.HEARTBEAT: {
-        var reply = P.parseHeartbeatReply(frame.payload);
-        if (reply) {
-          state.heartbeat.ready = reply.ready;
-          if (state.heartbeat.pending && state.heartbeat.lastSentAt != null) {
-            state.heartbeat.latencyMs = Math.max(0, performance.now() - state.heartbeat.lastSentAt);
-          }
-          state.heartbeat.pending = false;
-          updateBasicUi();
-        }
-        break;
-      }
-      case P.CMD.FEEDBACK: {
-        var fb = P.parseFeedback(frame.payload);
-        if (fb) {
-          var now = performance.now();
-          state.feedback.count++;
-          state.feedback.last = fb;
-          state.feedback.timestamps.push(now);
-          var cutoff = now - 1000;
-          while (state.feedback.timestamps.length && state.feedback.timestamps[0] < cutoff) state.feedback.timestamps.shift();
-          state.feedback.readinessSnapshot = state.feedback.readiness.observe(fb, now);
-          scheduleFeedbackRender();
-        }
-        break;
-      }
-      case P.CMD.AC_ECHO: {
-        var echo = P.parseAcEcho(frame.payload);
-        if (echo) {
-          els.acEcho.textContent = 'tag=' + echo.tag + ' isSwitch=' + echo.isSwitch
-            + ' fieldA=' + echo.fieldA + ' fieldB=' + echo.fieldB;
-        }
-        break;
-      }
-      case P.CMD.SPEED_LIMIT_ACK: {
-        var sla = P.parseSpeedLimitPayload(frame.payload);
-        if (sla) {
-          if (els.directLimitRpm && Number(els.directAxis.value) === sla.axisId) {
-            els.directLimitRpm.value = String(sla.limitRpm);
-          }
-          if (els.directResult) {
-            els.directResult.className = 'status-line ok-text';
-            els.directResult.textContent = '速度限幅已设置 seq ' + hex2(sla.seq) + ' axis' + sla.axisId + ' ±' + sla.limitRpm + ' RPM';
-          }
-          pushTrajAck('0xB3 速度限幅回执 seq=' + hex2(sla.seq) + ' axis' + sla.axisId + ' limit=' + sla.limitRpm + 'RPM');
-        }
-        break;
-      }
-      case P.CMD.TRAJ_ACK: {
-        var ack = P.parseTrajAck(frame.payload);
-        if (ack && state.motion && state.motion.seq === ack.seq) {
-          state.motion.accepted = true;
-          extendMotionTimeout(state.motion, ack.durMs);
-          els.motionResult.textContent = '已受理 ' + hex2(ack.seq) + '，等待实测到位';
-          if (state.motion.direct && els.directResult) {
-            els.directResult.className = 'status-line ok-text';
-            els.directResult.textContent = '已受理 ' + hex2(ack.seq) + (ack.durMs ? '，durMs=' + ack.durMs : '，持续运行中');
-          }
-        }
-        if (ack) pushTrajAck('0xA1 确认 seq=' + hex2(ack.seq) + ' durMs=' + ack.durMs);
-        break;
-      }
-      case P.CMD.MOTION_ERROR: {
-        var failure = P.parseMotionError(frame.payload);
-        if (failure) {
-          /* 溢出或未使能时撤销页面的使能标志，等待用户显式重新使能。 */
-          if (failure.code === 13 || failure.code === 3) {
-            state.enabled = false;
-            updateBasicUi();
-          }
-          var detail = P.summarizeFrame(frame.cmd, frame.payload);
-          pushTrajAck(detail);
-          if (state.motion && state.motion.seq === failure.seq) {
-            finishMotion(detail + '；电机可能已运动，请核对 0x85 实测位置并用新 seq 决策，禁止原样重发');
-          }
-        }
-        break;
-      }
-      case P.CMD.TRAJ_DONE: {
-        var done = P.parseTrajDone(frame.payload);
-        if (done) {
-          /* 同一序号的完成位收齐才能宣布成功，重复和无关通知不会推进其它轴。 */
-          var motion = state.motion;
-          if (motion && motion.accepted && motion.seq === done.seq) {
-            motion.done |= done.axisOrMask & motion.mask;
-            if (motion.done === motion.mask) finishMotion('');
-          }
-          pushTrajAck('0xA7 完成 seq=' + hex2(done.seq) + ' axisOrMask=' + hex2(done.axisOrMask)
-            + '（' + P.axisMaskLabel(done.axisOrMask) + '）');
-        }
-        break;
-      }
-      default:
-        break;
+  /* 回显停止增长时撤销所有授权，禁止旧队列在重连后继续写。 */
+  function loseSession() {
+    if (lost) return;
+    lost = true;
+    cancel(7);
+    abandonStops();
+    queue.length = 0;
+    for (const r of requests.values()) if (!r.final && !r.unknown && r.cmd !== C.QUERY) unknown(r);
+    notice('会话回显中断，运动结果未知。请核对设备并重新订阅', true);
+  }
+  /* 同一目标号只允许一条在途结果查询。 */
+  function query(kind, value = 0) {
+    if (kind === 3) {
+      P.integer(value, 1, 4294967295);
+      if (queries.has(value)) throw Error('正在查询该原请求');
+      const item = request(C.QUERY, 0, {bodies:[[3,...P.u32(value)]], kind, target:value});
+      queries.set(value, item);
+    } else request(C.QUERY, value, {bodies:[[kind]], kind});
+  }
+  /* 限幅写入和运动共用首次心跳门槛。 */
+  function setLimit(bit, limit) {
+    if (!ready()) throw Error('请等待心跳和能力确认');
+    P.integer(limit, 1, bit === 2 ? 21 : 3000);
+    if (limitPending.has(bit) || queue.some(r => r.limitWrite && r.mask === bit)) {
+      throw Error('该轴限速正在确认，请先查询实际配置');
+    }
+    request(C.LIMIT, bit, {bodies:[[2,...P.u16(limit)]], kind:2, limitWrite:true});
+  }
+  /* D0 不能替代实际配置。丢失 D2 时只查当前值，绝不重发写操作。 */
+  function refreshLimit(item) {
+    if (lost || closing || !sid || item.sid !== sid || item.refreshing || item.gotDetail) return;
+    item.refreshing = true;
+    query(2, item.mask);
+  }
+  /* 只有同号成功或后发的详情查询才能确认写入后的实际限速。 */
+  function resolveLimit(item) {
+    if (limitPending.get(item.mask) !== item) return;
+    if (item.phase === 'REJECTED' || item.gotDetail) {
+      limitPending.delete(item.mask);
+      item.detailDeadline = 0;
+    } else {
+      item.detailDeadline = performance.now() + 500;
     }
   }
 
-  /* ---------------- 界面刷新 ---------------- */
-  function scheduleFeedbackRender() {
-    if (state.feedback.renderTimer) return;
-    state.feedback.renderTimer = setTimeout(function () {
-      state.feedback.renderTimer = null;
-      renderFeedback();
-    }, 80);
-  }
-  function renderFeedback() {
-    var fb = state.feedback.last;
-    if (!fb) {
-      ['fbM0', 'fbM0deg', 'fbT0', 'fbT0deg', 'fbM1', 'fbM1deg', 'fbT1', 'fbT1deg',
-        'fbM2', 'fbM2deg', 'fbT2', 'fbT2deg'].forEach(function (id) { els[id].textContent = '—'; });
-      els.fbQueue.textContent = '—';
-      els.fbStatus.textContent = '—';
-      els.fbClock.textContent = '—';
-      els.fbRate.textContent = '—';
-      els.fbCount.textContent = String(state.feedback.count);
-      els.fbReadiness.textContent = '—';
-      els.fbReadiness.className = 'v small';
-      renderQuickUi();
+  /* 会话和原命令必须共同匹配，拒绝迟到的受理覆盖终态。 */
+  function result(f) {
+    const r = requests.get(f.id);
+    const pending = queries.get(f.id);
+    if (!r && pending && f.sid === sid) {
+      pending.phase = '#' + f.id + ' ' + P.phases[f.phase];
+      pending.reason = P.reasons[f.reason];
+      pending.cause = f.cause;
+      pending.final = true;
+      queries.delete(f.id);
       return;
     }
-    for (var axis = 0; axis < 3; axis++) {
-      els['fbM' + axis].textContent = String(fb.measured[axis]);
-      els['fbM' + axis + 'deg'].textContent = degText(fb.measured[axis]);
-      els['fbT' + axis].textContent = String(fb.target[axis]);
-      els['fbT' + axis + 'deg'].textContent = degText(fb.target[axis]);
+    if (!r || r.generation !== generation || r.cmd !== f.original ||
+        (r.cmd !== C.STOP && r.mask !== f.mask)) return;
+    const opened = r.open && opening && f.phase === 2 && f.sid && !lost;
+    if (!opened && (r.sid !== f.sid || f.sid !== sid)) return;
+    if (pending) {
+      pending.phase = '已回放 #' + f.id;
+      pending.final = true;
+      queries.delete(f.id);
     }
-    els.fbQueue.textContent = fb.queueRemainingMs + ' ms';
-    els.fbStatus.textContent = P.statusLabel(fb.statusByte) + ' / p[15]=' + hex2(fb.statusSecond);
-    els.fbClock.textContent = fb.mcuClock + ' / ' + (fb.mcuClock / 341).toFixed(1) + ' ms';
-    var ts = state.feedback.timestamps;
-    var hz = 0;
-    if (ts.length >= 2) hz = (ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000);
-    else if (ts.length === 1) hz = 1;
-    els.fbRate.textContent = hz > 0 ? hz.toFixed(1) + ' Hz' : '—';
-    els.fbCount.textContent = String(state.feedback.count);
-    var snap = state.feedback.readinessSnapshot;
-    if (!snap) {
-      els.fbReadiness.textContent = '—';
-    } else if (snap.settled) {
-      els.fbReadiness.textContent = '三轴误差 ≤ 0.20° 已持续 200 ms';
-      els.fbReadiness.className = 'v small ok-text';
-    } else if (snap.idleNow) {
-      els.fbReadiness.textContent = '容差内累计 ' + Math.floor(snap.elapsedMs) + ' / 200 ms';
-      els.fbReadiness.className = 'v small warn-text';
-    } else {
-      els.fbReadiness.textContent = '运动中 / 未满足静止条件';
-      els.fbReadiness.className = 'v small';
+    if (r.final || (r.cmd !== C.MOVE && (f.phase === 1 || f.phase === 5))) return;
+    // 停止、失联或结果已未知后收到迟到的受理，不得重新开放授权。
+    if (f.phase === 1 && (r.stopping || lost || (r.unknown && !pending))) return;
+    const wasUnknown = r.unknown;
+    r.phase = P.phases[f.phase];
+    r.reason = P.reasons[f.reason];
+    r.cause = f.cause;
+    r.actual = f.mask;
+    r.deadline = 0;
+    r.unknown = false;
+    if (f.phase === 1) {
+      if (r.accepted && !wasUnknown) return;
+      r.accepted = true;
+      r.authorized = r.mode === 3 && !r.ms && !wasUnknown;
+      r.since = performance.now();
+      notice('#' + r.id + ' 已受理 ' + label(r.mask) + '，等待终态');
+      return;
     }
-    renderQuickUi();
-  }
-  function updateBasicUi() {
-    if (state.heartbeat.ready === null) {
-      els.hbReady.textContent = '—';
-      els.hbReady.className = 'v';
-    } else if (state.heartbeat.ready === 1) {
-      els.hbReady.textContent = 'ready=1（电机就绪）';
-      els.hbReady.className = 'v ok-text';
-    } else {
-      els.hbReady.textContent = 'ready=' + state.heartbeat.ready + '（未就绪）';
-      els.hbReady.className = 'v warn-text';
+    r.final = true;
+    r.stream = r.authorized = false;
+    if (r.target) {
+      queries.delete(r.target);
+      const original = requests.get(r.target);
+      if (f.reason === 9 && original && !original.final) unknown(original);
     }
-    els.hbLatency.textContent = state.heartbeat.latencyMs != null
-      ? state.heartbeat.latencyMs.toFixed(1) + ' ms' : '—';
-    els.enableState.textContent = state.enabled ? '已发送使能（0x9A）' : '未使能';
-    els.enableState.className = state.enabled ? 'ok-text' : '';
-    els.chkHeartbeatAuto.checked = state.heartbeat.auto;
-    renderQuickUi();
-  }
-  function updateSessionUi() {
-    var proto = protocolReady();
-    els.btnSessionOn.disabled = !proto;
-    els.btnSessionOff.disabled = !proto;
-    if (!state.sessionOpen) {
-      els.sessionState.textContent = '未开启';
-      els.sessionState.className = '';
-    } else if (state.keepaliveTimer) {
-      els.sessionState.textContent = '已开启（keepalive 每 700 ms）';
-      els.sessionState.className = 'ok-text';
-    } else {
-      els.sessionState.textContent = '已开启（keepalive 关闭，1 s 后固件超时）';
-      els.sessionState.className = 'warn-text';
+    if (r.open) opening = false;
+    if (opened) {
+      // 同一次订阅可以多次 OPEN。仅保留本次会话的在途记录，事务号继续递增。
+      for (const [id, old] of requests) {
+        if (old !== r && old.sid !== f.sid) {
+          remember(old);
+          requests.delete(id);
+        }
+      }
+      queries.clear();
+      limitPending.clear();
+      lastState = 0;
+      sid = r.sid = f.sid;
+      beat = echoed = 0;
+      lastEcho = performance.now();
+      heartbeat();
+      notice('会话 ' + sid + ' 已打开，等待能力和首个心跳回显');
+      return;
     }
-  }
-  function updateOffsetUi() {
-    var proto = protocolReady();
-    els.btnOffsetSend.disabled = !proto;
-    els.btnOffsetStart.disabled = !proto || state.offset.running;
-    els.btnOffsetStop.disabled = !state.offset.running;
-    els.customRateWrap.hidden = els.offsetRate.value !== 'custom';
-    if (state.offset.running) {
-      els.offsetStreamState.textContent = '运行中：' + state.offset.hz + ' Hz，已发送 ' + state.offset.sent + ' 帧';
-      els.offsetStreamState.className = 'ok-text';
-    } else {
-      els.offsetStreamState.textContent = '未运行';
-      els.offsetStreamState.className = '';
+    if (r.close) {
+      closing = false;
+      if (f.phase === 3) {
+        loseSession();
+        return;
+      }
+      caps = false;
+      sid = 0;
+      abandonStops();
+      queue.length = 0;
+      limitPending.clear();
+      feedback.clear();
+      details.clear();
+      if (r.disconnect && device && device.gatt.connected) device.gatt.disconnect();
     }
-  }
-  function updateConnectionUi() {
-    var connected = state.connected;
-    var connecting = state.connecting;
-    var proto = protocolReady();
-    els.btnConnect.disabled = !state.supported || connected || connecting;
-    els.btnReconnect.disabled = !state.supported || connected || connecting || !state.hasLastDevice;
-    els.btnDisconnect.disabled = !connected;
-    els.scanMode.disabled = connected || connecting;
-    els.btnConnect.textContent = connecting ? '连接中…' : '扫描并连接';
-    els.connDevice.textContent = connected && state.device ? (state.device.name || state.device.id || '未知设备') : '—';
-    els.connNotify.textContent = connected ? (state.gattOnly ? '未订阅（无 NUS）' : '已订阅') : '未订阅';
-    if (connected && state.gattOnly) {
-      els.connBadge.className = 'badge badge-on';
-      els.connBadge.textContent = '仅 GATT 连接';
-    } else if (connected) {
-      els.connBadge.className = 'badge badge-on';
-      els.connBadge.textContent = '已连接';
-    } else if (connecting) {
-      els.connBadge.className = 'badge badge-pending';
-      els.connBadge.textContent = '连接中…';
-    } else {
-      els.connBadge.className = 'badge badge-off';
-      els.connBadge.textContent = '未连接';
-    }
-    els.btnHeartbeat.disabled = !proto;
-    els.chkHeartbeatAuto.disabled = !proto;
-    els.btnEnable.disabled = !proto;
-    els.btnSessionOn.disabled = !proto;
-    els.btnSessionOff.disabled = !proto;
-    els.btnAcSend.disabled = !proto;
-    els.btnOffsetSend.disabled = !proto;
-    els.btnOffsetStart.disabled = !proto || state.offset.running;
-    els.btnOffsetStop.disabled = !state.offset.running;
-    els.btnTrajSend.disabled = !proto;
-    els.btnTrajStop.disabled = !proto;
-    els.btnRawSend.disabled = !proto;
-    renderQuickUi();
-  }
-
-  /* ---------------- 三电机快捷调试 ---------------- */
-  /* 快捷运动门控原因：返回空串表示允许发送 0xA0 快捷轨迹。 */
-  function quickGateReason() {
-    if (!state.connected) return '未连接设备';
-    if (state.gattOnly || !state.writeChar) return '仅 GATT 连接，协议不可用';
-    if (!state.enabled) return '未发送 0x9A 使能';
-    if (state.heartbeat.ready !== 1) return '心跳未就绪（0x86 ready≠1）';
-    if (!state.feedback.last) return '尚未收到 0x85 反馈';
-    if (state.sessionOpen || state.offset.running) return '请先关闭跟踪会话与偏移流';
-    if (state.motion) return '正在等待 ' + hex2(state.motion.seq) + ' 的定位结果';
-    var times = state.feedback.timestamps;
-    if (!times.length || performance.now() - times[times.length - 1] > 250) return '位置反馈已过期';
-    if (state.feedback.last.statusByte === 0) return '反馈无效或电机故障';
-    return '';
-  }
-  /* 按当前连接/使能/就绪/反馈状态刷新快捷区文本、禁用态与卡片数值。 */
-  function renderQuickUi() {
-    if (!els.quickStep) return;
-    var fb = state.feedback.last;
-    for (var axis = 0; axis < 3; axis++) {
-      var prefix = 'qAx' + axis;
-      var delta = fb ? fb.measured[axis] - fb.target[axis] : 0;
-      els.errors[axis].textContent = fb ? degText(delta) : '—';
-      els.errors[axis].className = 'v small ' + (fb ? (Math.abs(delta) <= 20 ? 'ok-text' : 'warn-text') : '');
-      if (fb) {
-        els[prefix + 'M'].textContent = String(fb.measured[axis]);
-        els[prefix + 'Mdeg'].textContent = degText(fb.measured[axis]);
-        els[prefix + 'T'].textContent = String(fb.target[axis]);
-        els[prefix + 'Tdeg'].textContent = degText(fb.target[axis]);
-      } else {
-        els[prefix + 'M'].textContent = '—';
-        els[prefix + 'Mdeg'].textContent = '—';
-        els[prefix + 'T'].textContent = '—';
-        els[prefix + 'Tdeg'].textContent = '—';
+    if (r.cmd === C.MOVE) {
+      // 终态后立即撤掉排队样本，不再占用其他轴的写入时间。
+      for (let i = queue.length - 1; i >= 0; --i) {
+        if (queue[i].cmd === C.UPDATE && queue[i].id === r.id) queue.splice(i, 1);
       }
     }
-    var reason = quickGateReason();
-    els.quickMoveButtons.forEach(function (btn) { btn.disabled = reason !== ''; });
-    els.btnPosition.disabled = !!reason;
-    els.btnQuickStop.disabled = !protocolReady();
-    if (els.btnDirectAngle) els.btnDirectAngle.disabled = reason !== '';
-    if (els.btnDirectSpeed) els.btnDirectSpeed.disabled = reason !== '';
-    if (els.btnDirectLimit) els.btnDirectLimit.disabled = reason !== '';
-    if (els.btnDirectStop) els.btnDirectStop.disabled = !protocolReady();
-    if (reason) {
-      els.quickHint.textContent = '快捷运动不可用：' + reason;
-      els.quickHint.className = 'hint warn-text';
+    if (r.limitWrite) resolveLimit(r);
+    if (r.cmd === C.STOP && f.phase === 2) {
+      const covered = r.mask | f.mask;
+      r.locked = 0;
+      for (const item of requests.values()) {
+        if (item.sid !== sid || item.id >= r.id) continue;
+        // 只允许更新的明确停机确认化解旧风险，不能覆盖更新的 STOP。
+        if (item.cmd === C.STOP || item.cmd === C.MOVE) {
+          item.confirmedLater = (item.confirmedLater || 0) | covered;
+          item.locked &= ~covered;
+        }
+        if (item.cmd === C.MOVE && item.stopping && !item.final && (item.mask & covered)) {
+          item.stopConfirmed = true;
+          item.unknown = true;
+          item.deadline = 0;
+          item.phase = 'UNKNOWN';
+          item.locked = 0;
+        }
+      }
+    } else if (r.cmd === C.MOVE) {
+      r.locked = 0;
+    }
+    // 拒绝停止不代表停机成功。后端部分超时只隔离未确认轴。
+    if (f.reason === 25) r.locked = (f.cause || r.mask) & ~(r.confirmedLater || 0);
+    notice('#' + r.id + ' ' + r.phase + ' · ' + r.reason +
+      (r.cmd === C.STOP ? ' · ' + label(f.mask) : ''), f.phase !== 2 && f.phase !== 5);
+    if ([10,20].includes(f.reason) || (f.reason === 4 && !r.open && sid)) loseSession();
+  }
+  /* 能力与轴详情只接受相符的 sid、查询号、子类型及轴。 */
+  function detail(f) {
+    const r = requests.get(f.id);
+    if (f.id && (!r || r.sid !== sid || r.kind !== f.kind ||
+        (f.kind === 2 && r.mask !== f.mask) || r.gotDetail)) return;
+    if (f.kind === 2 && (!f.limit || f.limit > (f.mask === 2 ? 21 : 3000))) return;
+    if (r) {
+      r.gotDetail = true;
+      if (r.limitWrite && (r.final || r.unknown)) resolveLimit(r);
+      if (r.cmd === C.QUERY) {
+        r.final = true;
+        r.phase = '已读取';
+      }
+    }
+    if (f.kind === 1) {
+      caps = f.major === 3 && f.trackMask === 3 && f.points === 8 &&
+        f.values.join() === '250,1000,1000,500,321,1,3000,1,21,1,3000';
+      $('capabilities').textContent = caps ?
+        'v3 · 轨迹 ≤ 8 点 / 321 B · 跟踪 yaw + pitch · 心跳及输入有效期 1000 ms' :
+        '未识别的能力响应，禁止启动运动';
+      if (caps && !closing) for (const bit of bits) query(2, bit);
     } else {
-      els.quickHint.textContent = '快捷运动可用：以最近 0x85 实测位置为起点发送 0xA0 短轨迹';
-      els.quickHint.className = 'hint ok-text';
+      const pending = limitPending.get(f.mask);
+      if (pending && pending !== r) {
+        if (r?.cmd !== C.QUERY || r.id <= pending.id) return;
+        limitPending.delete(f.mask);
+        pending.detailDeadline = 0;
+      }
+      const old = details.get(f.mask);
+      if (f.id && old?.confirmedId > f.id) return;
+      f.confirmedId = f.id || old?.confirmedId || 0;
+      f.received = performance.now();
+      details.set(f.mask, f);
+      const field = $('limit' + f.mask);
+      if (document.activeElement !== field && (f.id || !field.value)) field.value = f.limit;
     }
   }
-  /* 快捷区域显示错误信息（空串清空）。 */
-  function setQuickError(message) {
-    els.quickError.textContent = message || '';
-  }
-  /* 取轨迹面板当前 seq，作为快捷动作与轨迹面板共享序号。 */
-  function readSharedSeq() {
-    return readInt(els.trajSeq.value, 'seq', 0, 255);
-  }
-  /* 统一释放等待状态。丢回执时结果未知，不靠静止状态或时间猜测成功。 */
-  function finishMotion(error) {
-    var item = state.motion;
-    if (!item) return;
-    clearTimeout(item.timer);
-    state.motion = null;
-    els.motionResult.className = 'status-line ' + (error ? 'warn-text' : 'ok-text');
-    els.motionResult.textContent = error || ('已到位 ' + hex2(item.seq) + ' · ' + P.axisMaskLabel(item.mask));
-    if (item.direct && els.directResult) {
-      els.directResult.className = 'status-line ' + (error ? 'warn-text' : 'ok-text');
-      els.directResult.textContent = error || ('已完成 ' + hex2(item.seq) + ' · ' + P.axisMaskLabel(item.mask));
-    }
-    renderQuickUi();
-    if (error) item.reject(new Error(error));
-    else item.resolve();
-  }
-  /* 客户端回执超时：按 A1 预计时长延长，避免物理耗时更久时页面提前判未知。 */
-  function armMotionTimeout(item, waitMs) {
-    clearTimeout(item.timer);
-    item.timer = setTimeout(function () {
-      if (state.motion === item) finishMotion('未收到完整回执，结果 UNKNOWN；先核对 0x85 实测位置，禁止盲目重发');
-    }, waitMs);
-  }
-  function extendMotionTimeout(item, ackDurMs) {
-    if (!item || !(ackDurMs > 0)) return;
-    var current = item.timeoutMs || 0;
-    var target = Math.max(current, ackDurMs + 3000);
-    if (target <= current) return;
-    item.timeoutMs = target;
-    armMotionTimeout(item, target);
-  }
-  /* 发送前登记请求，兼容第一条回执先于 Web Bluetooth 写 Promise 返回的情况。 */
-  function sendMotion(bytes, durationMs, summary) {
-    if (state.motion) return Promise.reject(new Error('已有运动指令，请等待回执或先停止'));
-    var seq = bytes[4];
-    var mask = bytes[5];
-    return new Promise(function (resolve, reject) {
-      var item = { seq:seq, mask:mask, accepted:false, done:0, timeoutMs: durationMs + 4500, resolve:resolve, reject:reject };
-      state.motion = item;
-      setSeq(seq + 1);
-      els.motionResult.className = 'status-line';
-      els.motionResult.textContent = '等待受理 ' + hex2(seq);
-      renderQuickUi();
-      armMotionTimeout(item, durationMs + 4500);
-      sendBytes(bytes, summary).catch(function (err) {
-        if (state.motion === item) finishMotion('写入结果 UNKNOWN：' + (err.message || '未知写入错误') + '；先核对 0x85，禁止盲目重发');
-      });
+  /* D1 只提供快照。接受后长时间看不到原号意味着结果未知，不能推断 DONE。 */
+  function state(f) {
+    if (f.id < echoed || f.id > beat) return;
+    lastState = performance.now();
+    if (f.id > echoed) lastEcho = lastState;
+    echoed = f.id;
+    bits.forEach((bit, i) => {
+      const axis = f.axes[i];
+      const d = details.get(bit);
+      if (d && (d.owner !== axis.owner || d.state !== axis.state)) d.stale = true;
+      feedback.set(bit, axis);
     });
+    for (const r of requests.values()) {
+      if (!r.accepted || r.final || r.unknown || r.stopping) continue;
+      if (f.axes.some(a => a.owner === r.id)) r.since = lastState;
+      else if (lastState - r.since > 800) unknown(r);
+    }
   }
-  function setDirectError(message) {
-    if (els.directError) els.directError.textContent = message || '';
+  /* 只有特征通知可以更新会话，离线 HEX 查看不触发业务。 */
+  function receive(event) {
+    if (event.target !== rx) return;
+    try {
+      const bytes = event.target.value;
+      const f = P.decode(bytes);
+      if (f.cmd !== D.STATE || $('verbose').checked) {
+        log('RX', P.hex(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)));
+      }
+      if (f.cmd === D.RESULT) result(f);
+      else if (f.sid === sid && sid && !lost) {
+        if (f.cmd === D.STATE) state(f);
+        else detail(f);
+      }
+      dirty = true;
+    } catch (err) { log('DISCARD', err.message); }
   }
-  /* 统一发送直接轴控请求（B0/B1）：seq 在 bytes[3]，mask=1<<axis，回执走 A1/A7/A8。 */
-  function sendDirectMotion(bytes, seq, mask, timeoutMs, summary) {
-    if (state.motion) return Promise.reject(new Error('已有运动指令，请等待回执或先停止'));
-    return new Promise(function (resolve, reject) {
-      var item = { seq: seq, mask: mask, direct: true, accepted: false, done: 0, resolve: resolve, reject: reject };
-      state.motion = item;
-      setSeq(seq + 1);
-      els.motionResult.className = 'status-line';
-      els.motionResult.textContent = '等待受理 ' + hex2(seq);
-      if (els.directResult) {
-        els.directResult.className = 'status-line';
-        els.directResult.textContent = '等待受理 ' + hex2(seq);
-      }
-      renderQuickUi();
-      if (timeoutMs > 0) {
-        item.timeoutMs = timeoutMs;
-        armMotionTimeout(item, timeoutMs);
-      }
-      sendBytes(bytes, summary).catch(function (err) {
-        if (state.motion === item) finishMotion('写入结果 UNKNOWN：' + (err.message || '未知写入错误') + '；先核对 0x85，禁止盲目重发');
-      });
+  /* 只采集所选轴参数。三轴轨迹每个时刻共用一行。 */
+  function inputs(mask, mode) {
+    if (mode === 2) {
+      const raw = $('points').value.trim();
+      if (!raw) throw Error('请填写轨迹');
+      return raw.split(/\r?\n/).map(row => row.split(/[,，]/).map(v => v.trim() ? Number(v) : NaN));
+    }
+    return P.axes(mask).map(bit => mode === 1 ? cdeg(number('v1' + bit)) : number('v' + mode + bit));
+  }
+  /* 相对角按输入距离估时，绝对角必须减去最新有效实测位置。 */
+  function duration(group) {
+    if (group.mode === 3 || !$('byRpm').checked) return number('ms');
+    const average = number('avg');
+    if (average <= 0) throw Error('平均 RPM 须为正数');
+    let max = 0;
+    P.axes(group.mask).forEach((bit, i) => {
+      const start = group.relative ? 0 : feedback.get(bit)?.angle;
+      if (start == null) throw Error('实测位置无效，无法估时');
+      max = Math.max(max, Math.abs(group.inputs[i] - start));
     });
+    return Math.max(1, Math.ceil(max * 1000 / (600 * average)));
   }
-  function readAngleDegAsCdeg(raw, name) {
-    var text = String(raw == null ? '' : raw).trim();
-    if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(text)) throw new Error(name + ' 请输入角度，最多两位小数');
-    return Math.round(Number(text) * 100);
-  }
-  function isValidCdeg(value) {
-    return Number.isInteger(value) && value >= P.PROTOCOL_CDEG_MIN && value <= P.PROTOCOL_CDEG_MAX;
-  }
-  async function sendDirectAngle() {
-    setDirectError('');
-    try {
-      var reason = quickGateReason();
-      if (reason) throw new Error(reason);
-      var axis = readInt(els.directAxis.value, '轴', 0, 2);
-      var relative = els.directAngleMode.value === 'rel';
-      var valueCdeg = readAngleDegAsCdeg(els.directAngleDeg.value, '角度');
-      var duration = readInt(els.directAngleMs.value, '直接角度时长', 1, P.MAX_DURATION_MS);
-      var target = relative ? (state.feedback.last.measured[axis] + valueCdeg) : valueCdeg;
-      if (!isValidCdeg(valueCdeg)) throw new Error('角度值超出 i32 cdeg 范围');
-      if (!isValidCdeg(target)) throw new Error('目标超出 i32 cdeg 范围');
-      var seq = readSharedSeq();
-      var bytes = P.directAngleFrame(seq, axis, relative, valueCdeg, duration);
-      await sendDirectMotion(bytes, seq, P.axisToMask(axis), duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
-        '0xB0 直接角度 seq=' + hex2(seq) + ' axis' + axis + ' ' + (relative ? '相对' : '绝对')
-        + ' ' + valueCdeg + 'cdeg durMs=' + duration);
-    } catch (err) {
-      setDirectError(err.message);
-    }
-  }
-  async function sendDirectSpeed() {
-    setDirectError('');
-    try {
-      var reason = quickGateReason();
-      if (reason) throw new Error(reason);
-      var axis = readInt(els.directAxis.value, '轴', 0, 2);
-      var capability = P.AXIS_CAPABILITIES[axis];
-      var axisRpm = readInt(els.directSpeedRpm.value, 'RPM', -32768, 32767);
-      if (axisRpm === 0) throw new Error('RPM 不能为 0（停止请用 STOP_ALL）');
-      if (Math.abs(axisRpm) > capability.maxLimitRpm) {
-        throw new Error(capability.motor + ' RPM 硬件上限为 ±' + capability.maxLimitRpm + '（默认限幅 ±' + capability.defaultLimitRpm + '，可用 0xB2 调整）');
+  /* 同轴已有待处理请求时不允许替换，其他轴仍可单独发起。 */
+  function start(group) {
+    if (!ready() || (blocked() & group.mask)) throw Error('请先确认会话、反馈和未决结果');
+    const conflicts = [...requests.values(), ...queue].some(r => r.cmd === C.MOVE && !r.final &&
+      !r.unknown && (r.mask & group.mask));
+    if (conflicts) throw Error('所选轴仍有在途运动，请先停止并确认');
+    group.limits = {};
+    for (const bit of P.axes(group.mask)) {
+      const f = feedback.get(bit);
+      if (!f || f.angle == null || f.owner || ![0,5].includes(f.state)) throw Error(names[bit] + ' 尚未就绪');
+      const current = details.get(bit);
+      if (group.mode === 3 && (!current?.limit || limitPending.has(bit) ||
+          queue.some(r => r.limitWrite && r.mask === bit))) {
+        throw Error('请先确认该轴实际限速');
       }
-      var motorRpm = P.axisRpmToMotorRpm(axis, axisRpm);
-      var duration = readInt(els.directSpeedMs.value, '直接速度时长', 0, P.MAX_DURATION_MS);
-      var seq = readSharedSeq();
-      var bytes = P.directSpeedFrame(seq, axis, motorRpm, duration);
-      await sendDirectMotion(bytes, seq, P.axisToMask(axis), duration > 0 && duration < 2000000000 ? duration + 4500 : 0,
-        '0xB1 直接速度 seq=' + hex2(seq) + ' axis' + axis + ' axisRpm=' + axisRpm + ' motorRpm=' + motorRpm + ' durMs=' + duration
-        + (duration === 0 ? '（持续）' : '（定时）'));
-    } catch (err) {
-      setDirectError(err.message);
+      group.limits[bit] = current?.limit;
     }
+    return request(C.MOVE, group.mask, {...group, bodies:P.move(group)});
   }
-  async function sendDirectSpeedLimit() {
-    setDirectError('');
-    try {
-      var reason = quickGateReason();
-      if (reason) throw new Error(reason);
-      var axis = readInt(els.directAxis.value, '轴', 0, 2);
-      var maxRpm = P.AXIS_CAPABILITIES[axis].maxLimitRpm;
-      var limitRpm = readInt(els.directLimitRpm.value, '速度限幅', 1, maxRpm);
-      var seq = readSharedSeq();
-      setSeq(seq + 1);
-      var bytes = P.speedLimitFrame(seq, axis, limitRpm);
-      await sendBytes(bytes, '0xB2 设置速度限幅 seq=' + hex2(seq) + ' axis' + axis + ' limit=' + limitRpm + 'RPM');
-      if (els.directResult) {
-        els.directResult.className = 'status-line';
-        els.directResult.textContent = '已发送速度限幅 seq=' + hex2(seq) + '，等待 0xB3 回执';
+  /* 快捷回零只覆盖所选轴，使用绝对定位。 */
+  function move(home) {
+    const mask = selection(), mode = home ? 1 : Number($('mode').value);
+    const group = {mask, mode, relative:!home && $('ref').value === '1'};
+    group.inputs = home ? P.axes(mask).map(() => 0) : inputs(mask, mode);
+    if (mode === 1 || mode === 3) group.ms = duration(group);
+    start(group);
+  }
+  /* 同一组最多缓存一份待写样本，不因旧偏差排队而持续运动。 */
+  function update(group) {
+    if (!ready() || !group || group.stopping || group.final) throw Error('请选择已受理的完整原组和相同模式');
+    if (blocked() & group.mask) throw Error('该运动组仍在等待确认');
+    if (group.mode === 3) {
+      for (const bit of P.axes(group.mask)) {
+        if (limitPending.has(bit) || !details.get(bit)?.limit) throw Error('请先确认实际限速');
+        group.limits[bit] = details.get(bit).limit;
       }
-    } catch (err) {
-      setDirectError(err.message);
     }
+    const values = P.values(group, inputs(group.mask, group.mode));
+    const body = [group.mode, ...P.u32(++group.sample), ...values];
+    const cached = queue.find(r => r.cmd === C.UPDATE && r.id === group.id);
+    if (cached) cached.body = body;
+    else queue.push({cmd:C.UPDATE, mask:group.mask, id:group.id, sid, body});
+    pump();
   }
-  /* 角度输入单位为度，转换到 cdeg 前检查空白值和小数位。 */
-  async function sendPosition() {
-    setQuickError('');
-    try {
-      var reason = quickGateReason();
-      if (reason) throw new Error(reason);
-      var target = els.goals.map(function (field, i) {
-        var raw = field.value.trim();
-        if (!/^[+-]?\d+(?:\.\d{1,2})?$/.test(raw)) throw new Error('axis' + i + ' 请输入角度，最多两位小数');
-        return Math.round(Number(raw) * 100);
-      });
-      var duration = readInt(els.goalMs.value, '计划时长', 1, P.MAX_DURATION_MS);
-      var seq = readSharedSeq();
-      var bytes = P.positionFrame(seq, state.feedback.last.measured, { target: target, durationMs: duration });
-      await sendMotion(bytes, duration, '0xA0 三轴定位 seq=' + hex2(seq) + ' cdeg=' + target.join(','));
-    } catch (err) {
-      setQuickError(err.message);
-    }
+  /* 跟踪按组发送。关闭流时明确请求停止，切换表单不会影响另一组。 */
+  function stream() {
+    const group = active(selection(), 4);
+    if (!group) throw Error('请先启动并等待原跟踪组受理');
+    if (group.stream) return stop(group.mask);
+    group.interval = 1000 / P.integer(number('rate'), 1, 30);
+    update(group);
+    group.stream = true;
+    group.next = performance.now() + group.interval;
+    dirty = true;
   }
-  /* 发送单轴 0xA0 两关键帧短轨迹：从最近实测位置移动到目标位置，500 ms。 */
-  async function sendQuickMove(axis, targetCdeg) {
-    var reason = quickGateReason();
-    if (reason) {
-      setQuickError('无法发送快捷运动：' + reason);
-      return;
+  /* 手动 HEX 同样走受管队列，不复用样例中的 sid、id。 */
+  function raw(send) {
+    const data = P.parseHex($('raw').value);
+    const f = P.unpack(data);
+    $('decoded').textContent = JSON.stringify(f.cmd >= D.RESULT ? P.decode(data) : f, null, 2);
+    if (!send) return;
+    const [op, lo, hi] = f.body;
+    const n = f.body.length;
+    if (f.cmd === C.STOP && !n) return stop(f.mask);
+    if (f.cmd === C.LIMIT && bits.includes(f.mask)) {
+      if (op === 1 && n === 1) return request(C.LIMIT, f.mask, {bodies:[[1]], kind:2});
+      if (op === 2 && n === 3) return setLimit(f.mask, lo + hi * 256);
     }
-    var fb = state.feedback.last;
-    if (!fb) {
-      setQuickError('无法发送快捷运动：无 0x85 反馈');
-      return;
+    if (f.cmd === C.QUERY) {
+      if (op === 1 && n === 1 && !f.mask) return query(1);
+      if (op === 2 && n === 1 && bits.includes(f.mask)) return query(2, f.mask);
+      if (op === 3 && n === 5 && !f.mask) return query(3, new DataView(data.buffer).getUint32(11,true));
     }
-    if (axis < 0 || axis > 2) {
-      setQuickError('未知轴：' + axis);
-      return;
-    }
-    var seq;
-    try {
-      seq = readSharedSeq();
-    } catch (err) {
-      setQuickError(err.message);
-      return;
-    }
-    var start = fb.measured[axis];
-    var target = targetCdeg;
-    if (!isValidCdeg(target) || !isValidCdeg(start)) {
-      setQuickError('起点或目标超出 i32 cdeg 范围，未发送');
-      return;
-    }
-    if (target === start) {
-      setQuickError('目标与当前实测位置相同，未发送轨迹');
-      return;
-    }
-    var keyframes = [
-      { dtMs: 0, posCdeg: start, tanIn: 0, tanOut: 0 },
-      { dtMs: 500, posCdeg: target, tanIn: 0, tanOut: 0 }
-    ];
-    var chunks = P.trajectoryChunks(seq, { axis: axis, completionAxisMask: P.axisToMask(axis), continuation: false, keyframes: keyframes });
-    setQuickError('');
-    try {
-      await sendMotion(chunks[0].bytes, 500, '0xA0 快捷轨迹 seq=' + hex2(seq) + ' axis' + axis
-        + ' ' + start + '→' + target + ' cdeg');
-    } catch (err) {
-      setQuickError('快捷轨迹发送失败：' + (err && err.message ? err.message : String(err)));
-    }
+    throw Error('仅允许格式正确的 STOP、LIMIT 和 QUERY');
   }
-  /* 快捷步进：以最近实测位置为起点增加/减少一个步长（cdeg）。 */
-  function handleQuickStep(axis, direction) {
-    if (!state.feedback.last) {
-      setQuickError('无法发送快捷运动：无 0x85 反馈');
-      return;
-    }
-    var step = Number(els.quickStep.value);
-    if (!Number.isFinite(step) || step <= 0) {
-      setQuickError('步进值非法');
-      return;
-    }
-    sendQuickMove(axis, state.feedback.last.measured[axis] + direction * step);
+  /* 不把旧详情的目标和样本号显示到新组名下。 */
+  function renderAxis(bit) {
+    const f = feedback.get(bit), d = details.get(bit);
+    const online = !!(sid && !lost && performance.now() - lastState < 750);
+    $('angle' + bit).textContent = !online || f?.angle == null ? '—' : (f.angle / 100).toFixed(2) + '°';
+    $('state' + bit).textContent = !online || !f ? '—' : P.states[f.state] + (f.owner ? ' #' + f.owner : '');
+    const limitText = limitPending.has(bit) ? '实际限速待确认' : '限速 ' + (d?.limit ?? '—') + ' RPM';
+    const age = d ? Math.max(0, Math.round(performance.now() - d.received)) : 0;
+    const stale = !d || d.stale || d.owner !== f?.owner || d.state !== f?.state;
+    $('detail' + bit).textContent = !online ? '等待详情' : limitText + ' · ' +
+      (stale ? '请刷新详情' : '快照 ' + age + ' ms 前 · ' + P.modes[d.mode] + ' ' + label(d.group) +
+       ' · EN ' + Number(!!(d.flags & 8)) + ' · ' + P.reasons[d.fault] +
+       ' · 目标 ' + (d.target == null ? '—' : d.target + (d.mode === 3 ? ' RPM' : ' cdeg')) +
+       ' · 实测 ' + (d.speed ?? '—') + ' RPM · 余 ' + (d.remaining ?? '—') + ' ms · 样本 ' + d.sample);
+    $('stop' + bit).disabled = !sid || closing || lost;
+    $('read' + bit).disabled = $('info' + bit).disabled = !sid || lost || closing;
+    $('set' + bit).disabled = !ready() || limitPending.has(bit);
   }
-  /* 快捷回零：以最近实测位置为起点移动到 0 cdeg。 */
-  function handleQuickHome(axis) {
-    if (!state.feedback.last) {
-      setQuickError('无法发送快捷运动：无 0x85 反馈');
-      return;
+  /* 回执记录按最近请求倒序排列，保留活动项。 */
+  function records() {
+    const rows = [];
+    for (const r of [...Array.from(requests.values()).reverse(), ...archive]) {
+      const name = r.cmd === C.MOVE ? P.modes[r.mode] : Object.keys(C).find(k => C[k] === r.cmd);
+      const lookup = !r.archived && !lost && r.sid === sid && sid && r.cmd !== C.QUERY && !r.open;
+      rows.push('<tr><td>' + (r.archived ? '历史 ' : '') + r.sid + ' / ' + (r.id || '—') + '</td><td>' + name + '</td><td>' +
+        label(r.actual ?? r.mask) + '</td><td>' + r.phase + (r.stream ? ' · 偏差流' : r.authorized ? ' · 持续授权' : '') +
+        '</td><td>' + (r.reason || '—') + '</td><td>' + label(r.cause) + '</td><td>' +
+        (lookup ? '<button data-query="' + r.id + '">查询</button>' : '—') + '</td></tr>');
     }
-    sendQuickMove(axis, 0);
+    const html = rows.join('');
+    if ($('records').innerHTML !== html) $('records').innerHTML = html;
   }
-  /* 停止无需等待就绪、最新反馈或有效输入框，防止继续续传与重发跟踪偏移。 */
-  async function handleQuickStop() {
-    if (!protocolReady()) return;
-    stopOffsetStream();
-    stopKeepalive();
-    state.sessionOpen = false;
-    updateSessionUi();
-    finishMotion('已请求停止，未确认到位');
-    var seq = Number(els.trajSeq.value) & 255;
-    setSeq(seq + 1);
-    try {
-      await sendBytes(P.trajectoryStopFrame(seq), '0xA0 STOP_ALL seq=' + hex2(seq));
-    } catch (err) {
-      setQuickError('停止帧发送失败：' + err.message);
+  /* 固定频率刷新，通知回调只记录数据。 */
+  function render() {
+    const ok = ready();
+    $('status').textContent = busy ? '正在连接' : !tx ? '未连接' : lost ? '状态未知，请重新订阅' :
+      closing ? '正在停止并关闭' : !sid ? (opening ? '等待 OPEN' : '已订阅') :
+      'sid ' + sid + (ok ? ' · 就绪' : ' · 等待确认');
+    $('status').className = ok ? 'ready' : '';
+    $('live').textContent = sid ? '心跳 ' + echoed + ' / ' + beat + ' · D1 ' +
+      (lastState ? Math.round(performance.now() - lastState) + ' ms 前' : '未收到') : '等待 D1';
+    $('connect').disabled = !!tx || busy;
+    $('reuse').disabled = !!tx || busy || !device;
+    $('disconnect').disabled = !tx;
+    $('open').disabled = !tx || !!sid || lost || opening;
+    $('close').disabled = $('caps').disabled = $('query').disabled = !sid || closing || lost;
+    $('stopAll').disabled = !tx || lost;
+    $('stop').disabled = !sid || !selection() || closing || lost;
+    $('move').disabled = $('home').disabled = !ok || !selection() || !!(selection() & blocked());
+    $('update').disabled = !ok || !active(selection(), Number($('mode').value));
+    const tracking = active(selection(), 4);
+    $('stream').disabled = !ok || !tracking;
+    $('stream').textContent = tracking?.stream ? '停止跟踪组' : '开启偏差流';
+    if ($('btnBabyCharge')) {
+      $('btnBabyCharge').disabled = $('btnBabyChargeFull').disabled = !ok || !!choreo || !!blocked();
+      $('btnChoreoStop').disabled = !choreo;
+    }
+    bits.forEach(renderAxis);
+    records();
+  }
+  /* 统一时钟检查心跳、输入源和结果。页面卡顿恢复时不补发积压样本。 */
+  function tick() {
+    const now = performance.now();
+    // 即使 CLOSE 正在等待前一笔写入，也不能无限期挂起 STOP。
+    if (sid && !lost) {
+      if (now - lastEcho >= 1000) loseSession();
+      else if (!closing && now >= nextBeat) heartbeat();
+    }
+    for (const item of requests.values()) {
+      if (!item.final && item.deadline && now > item.deadline) unknown(item);
+      if (item.detailDeadline && now >= item.detailDeadline) {
+        item.detailDeadline = 0;
+        refreshLimit(item);
+      }
+      if (item.stream && now >= item.next) {
+        try {
+          update(item);
+          item.next = now + item.interval;
+        } catch (_) { stop(item.mask); }
+      }
     }
   }
 
-  /* ---------------- 心跳 / 使能 ---------------- */
-  async function sendHeartbeat() {
-    if (!state.connected) return;
-    state.heartbeat.lastSentAt = performance.now();
-    state.heartbeat.pending = true;
-    try {
-      await sendBytes(P.heartbeatFrame(), '0x86 心跳查询');
-    } catch (err) {
-      state.heartbeat.pending = false;
-    }
-  }
-  async function sendEnable() {
-    if (!state.connected) return;
-    try {
-      await sendBytes(P.enableFrame(), '0x9A 使能（payload=0x01）');
-      state.enabled = true;
-    } catch (err) { /* 失败已记入日志 */ }
-    updateBasicUi();
-    renderQuickUi();
-  }
 
-  /* ---------------- 0x81 会话与 AC ---------------- */
-  async function openTrackingSession() {
-    if (!state.connected) return;
-    try {
-      await sendBytes(P.sessionFrame(true), '0x81 跟踪会话 开（enable=1）');
-      state.sessionOpen = true;
-      if (els.chkKeepalive.checked) startKeepalive();
-    } catch (err) { /* 失败已记入日志 */ }
-    updateSessionUi();
-  }
-  async function closeTrackingSession() {
-    if (!state.connected) return;
-    stopOffsetStream();
-    stopKeepalive();
-    state.sessionOpen = false;
-    updateSessionUi();
-    try {
-      await sendBytes(P.sessionFrame(false), '0x81 跟踪会话 关（enable=0）');
-    } catch (err) { /* 失败已记入日志 */ }
-  }
-  function handleKeepaliveToggle() {
-    if (els.chkKeepalive.checked) {
-      if (state.sessionOpen && state.connected) startKeepalive();
-    } else {
-      stopKeepalive();
-    }
-    updateSessionUi();
-  }
-  async function sendAcTarget() {
-    if (!state.connected) return;
-    var isSwitch = els.acIsSwitch.checked;
-    var fieldA;
-    var fieldB;
-    try {
-      fieldA = readInt(els.acFieldA.value, 'fieldA', -32768, 32767);
-      fieldB = readInt(els.acFieldB.value, 'fieldB', -32768, 32767);
-    } catch (err) {
-      els.acEcho.textContent = err.message;
-      return;
-    }
-    try {
-      await sendBytes(P.acTargetFrame(isSwitch, fieldA, fieldB),
-        '0x81 AC 目标 isSwitch=' + (isSwitch ? 1 : 0) + ' fieldA=' + fieldA + ' fieldB=' + fieldB);
-    } catch (err) { /* 失败已记入日志 */ }
-  }
-
-  /* ---------------- 0xA6 跟踪偏移 ---------------- */
-  function updateLeaseFlags() {
-    var axisMask = 0;
-    if (els.leaseYaw.checked) axisMask |= P.AXIS_MASK.YAW;
-    if (els.leasePitch.checked) axisMask |= P.AXIS_MASK.PITCH;
-    if (els.leaseRoll.checked) axisMask |= P.AXIS_MASK.ROLL; /* 保留位，仅用于验证固件不驱动 roll。 */
-    var flags = P.axisMaskToA6Flags(axisMask);
-    if (els.leaseSwitch.checked) flags |= P.A6_FLAG.SWITCH;
-    els.leaseFlags.textContent = P.hexWord(flags);
-    return flags;
-  }
-  function showOffsetError(message) {
-    els.offsetError.textContent = message || '';
-  }
-  function handleObsAutoToggle() {
-    if (els.chkObsAuto.checked) {
-      var current = parseInt(els.offsetObs.value, 10);
-      els.offsetObs.value = String(Number.isFinite(current) ? (current & 0xff) : 0);
-      els.offsetObs.readOnly = true;
-    } else {
-      els.offsetObs.readOnly = false;
-    }
-  }
-  function sendOffsetFrame() {
-    var flags = updateLeaseFlags();
-    var offsetX;
-    var offsetY;
-    var observation;
-    try {
-      offsetX = readInt(els.offsetX.value, 'offsetX', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX);
-      offsetY = readInt(els.offsetY.value, 'offsetY', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX);
-      observation = readInt(els.offsetObs.value, 'observation', 0, 255);
-    } catch (err) {
-      showOffsetError(err.message);
-      return false;
-    }
-    showOffsetError('');
-    var bytes = P.trackOffsetFrame(flags, offsetX, offsetY, observation);
-    if (els.chkObsAuto.checked) els.offsetObs.value = String((observation + 1) & 0xff);
-    sendBytes(bytes, '0xA6 跟踪偏移 flags=' + P.hexWord(flags) + ' offsetX=' + offsetX
-      + ' offsetY=' + offsetY + ' obs=' + observation).catch(function () { /* 失败已记入日志 */ });
-    return true;
-  }
-  function readOffsetHz() {
-    var rate = els.offsetRate.value;
-    if (rate !== 'custom') return Number(rate);
-    var hz = Number(els.offsetHz.value);
-    if (!Number.isFinite(hz) || hz < 0.1 || hz > 100) {
-      showOffsetError('自定义频率需在 0.1–100 Hz 之间');
-      return null;
-    }
-    return hz;
-  }
-  function startOffsetStream() {
-    if (!state.connected) {
-      showOffsetError('请先连接设备');
-      return;
-    }
-    var hz = readOffsetHz();
-    if (hz === null) return;
-    stopOffsetStreamCore();
-    if (!sendOffsetFrame()) {
-      updateOffsetUi();
-      return;
-    }
-    state.offset.running = true;
-    state.offset.hz = hz;
-    state.offset.sent = 1;
-    var intervalMs = Math.max(10, Math.round(1000 / hz));
-    state.offset.timer = setInterval(function () {
-      if (!state.connected) {
-        stopOffsetStream();
-        return;
-      }
-      if (!sendOffsetFrame()) {
-        stopOffsetStream();
-        return;
-      }
-      state.offset.sent++;
-      updateOffsetUi();
-    }, intervalMs);
-    updateOffsetUi();
-    updateConnectionUi();
-  }
-
-  /* ---------------- 0xA0 关键帧轨迹 ---------------- */
-  var TRAJ_PRESETS = {
-    t8: {
-      axis: 0, continuation: false,
-      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 1000, tanIn: 0, tanOut: 0 }]
-    },
-    t9neg: {
-      axis: 1, continuation: false,
-      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: -400, tanIn: 0, tanOut: 0 }]
-    },
-    t9pos: {
-      axis: 1, continuation: false,
-      keyframes: [{ dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 400, tanIn: 0, tanOut: 0 }]
-    },
-    t10rt: {
-      axis: 0, continuation: false,
-      keyframes: [
-        { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 },
-        { dtMs: 1000, posCdeg: 500, tanIn: 0, tanOut: 0 },
-        { dtMs: 2000, posCdeg: 0, tanIn: 0, tanOut: 0 }
-      ]
-    },
-    t10cont: {
-      axis: 0, continuation: true,
-      keyframes: [{ dtMs: 0, posCdeg: 1000, tanIn: 0, tanOut: 0 }, { dtMs: 1000, posCdeg: 2000, tanIn: 0, tanOut: 0 }]
-    }
+  /* 所有入口（包括快捷键、后台与原始帧）共用同一个发送调度器。 */
+  makeCards();
+  fields();
+  $('axes').onchange = $('mode').onchange = $('byRpm').onchange = fields;
+  action('connect', () => connect(false));
+  action('reuse', () => connect(true));
+  action('disconnect', () => close(true));
+  action('open', open);
+  action('close', () => close(false));
+  action('caps', () => query(1));
+  action('all', () => select(7));
+  action('stopAll', () => stop(7));
+  action('stop', () => stop(selection()));
+  action('move', () => move(false));
+  action('home', () => move(true));
+  action('update', () => update(active(selection(), Number($('mode').value))));
+  action('stream', stream);
+  action('query', () => query(3, number('targetId')));
+  action('example', () => {
+    const selected = P.axes(selection());
+    $('points').value = [1000,2000].map(t => [t, ...selected.flatMap(() => [t === 1000 ? 100 : 0,0,0])].join(',')).join('\n');
+  });
+  action('inspect', () => raw(false));
+  action('send', () => raw(true));
+  action('selfTest', () => { $('decoded').textContent = P.selfTest(); });
+  action('copy', () => navigator.clipboard.writeText(messages.join('\n')));
+  action('clear', () => { messages.length = 0; logDirty = true; });
+  $('records').onclick = event => {
+    const id = event.target.dataset.query;
+    if (id) { $('targetId').value = id; $('query').click(); }
   };
-  function addKeyframeRow(kf) {
-    var row = kf || { dtMs: 0, posCdeg: 0, tanIn: 0, tanOut: 0 };
-    var tr = document.createElement('tr');
-    [['dtMs', row.dtMs], ['posCdeg', row.posCdeg], ['tanIn', row.tanIn], ['tanOut', row.tanOut]].forEach(function (pair) {
-      var td = document.createElement('td');
-      var input = document.createElement('input');
-      input.type = 'number';
-      input.dataset.field = pair[0];
-      input.value = String(pair[1]);
-      if (pair[0] === 'dtMs') {
-        input.min = '0';
-        input.max = '4294967295';
-      } else {
-        input.min = '-2147483648';
-        input.max = '2147483647';
-      }
-      td.appendChild(input);
-      tr.appendChild(td);
-    });
-    var opCell = document.createElement('td');
-    var removeBtn = document.createElement('button');
-    removeBtn.type = 'button';
-    removeBtn.className = 'small danger';
-    removeBtn.textContent = '删除';
-    removeBtn.addEventListener('click', function () { tr.remove(); });
-    opCell.appendChild(removeBtn);
-    tr.appendChild(opCell);
-    els.kfBody.appendChild(tr);
+  /* 隐藏时立即停止，避免后台挂起后继续授权。 */
+  function suspend() {
+    if (tx && sid && !closing && !lost) stop(7);
   }
-  function setKeyframes(keyframes) {
-    els.kfBody.innerHTML = '';
-    keyframes.forEach(addKeyframeRow);
-  }
-  function applyPreset(name) {
-    var preset = TRAJ_PRESETS[name];
-    if (!preset) return;
-    els.trajAxis.value = String(preset.axis);
-    els.trajCont.checked = preset.continuation;
-    setKeyframes(preset.keyframes);
-    els.trajError.textContent = '';
-  }
-  function readKeyframes() {
-    var rows = els.kfBody.querySelectorAll('tr');
-    var keyframes = [];
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i];
-      var index = i + 1;
-      keyframes.push({
-        dtMs: readInt(row.querySelector('[data-field="dtMs"]').value, '关键帧 ' + index + ' dtMs', 0, P.MAX_DURATION_MS),
-        posCdeg: readInt(row.querySelector('[data-field="posCdeg"]').value, '关键帧 ' + index + ' posCdeg', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX),
-        tanIn: readInt(row.querySelector('[data-field="tanIn"]').value, '关键帧 ' + index + ' tanIn', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX),
-        tanOut: readInt(row.querySelector('[data-field="tanOut"]').value, '关键帧 ' + index + ' tanOut', P.PROTOCOL_CDEG_MIN, P.PROTOCOL_CDEG_MAX)
-      });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); });
+  window.addEventListener('pagehide', suspend);
+  setInterval(tick, 10);
+  setInterval(() => {
+    if (dirty || sid) { dirty = false; render(); }
+    if (logDirty) {
+      logDirty = false;
+      $('log').textContent = messages.join('\n');
+      $('log').scrollTop = $('log').scrollHeight;
     }
-    return keyframes;
-  }
-  function updateSeqHex() {
-    var text = String(els.trajSeq.value).trim();
-    if (/^\d+$/.test(text) && Number(text) <= 255) els.trajSeqHex.textContent = hex2(Number(text));
-    else els.trajSeqHex.textContent = '—';
-  }
-  function setSeq(value) {
-    var v = ((value % 256) + 256) % 256;
-    els.trajSeq.value = String(v);
-    updateSeqHex();
-  }
-  /* 自动分段时等待每个序号的终态，停止、异常或断连均中止剩余发送。 */
-  async function sendTrajectory() {
-    els.trajError.textContent = '';
-    try {
-      var reason = quickGateReason();
-      if (reason) throw new Error(reason);
-      var axis = Number(els.trajAxis.value);
-      var chunks = P.trajectoryChunks(readSharedSeq(), {
-        axis: axis, continuation: els.trajCont.checked, keyframes: readKeyframes()
-      });
-      for (var i = 0; i < chunks.length; i++) {
-        var chunk = chunks[i];
-        await sendMotion(chunk.bytes, chunk.durationMs, '0xA0 轨迹 seq=' + hex2(chunk.seq)
-          + ' axis' + axis + '×' + chunk.keyframeCount + (i ? '（续传）' : ''));
-      }
-    } catch (err) {
-      els.trajError.textContent = err.message;
-    }
-  }
-  /* 两处停止按钮共用同一个清理路径。 */
-  async function sendTrajectoryStop() {
-    await handleQuickStop();
-  }
-
-  /* 发送用户输入的原始帧。 */
-  function sendRawHex() {
-    if (!state.connected) {
-      els.rawError.textContent = '请先连接设备';
-      return;
-    }
-    var bytes;
-    try {
-      bytes = P.hexToBytes(els.rawHex.value);
-      if (bytes.length > MAX_RAW_BYTES) {
-        throw new Error('长度超过 ' + MAX_RAW_BYTES + ' 字节上限（当前 ' + bytes.length + ' 字节）');
-      }
-    } catch (err) {
-      els.rawError.textContent = err.message;
-      return;
-    }
-    els.rawError.textContent = '';
-    var described = P.describeFrameBytes(bytes);
-    var summary = described ? ('原始帧：' + described.summary) : '原始字节（非完整合法帧）';
-    sendBytes(bytes, summary).catch(function () { /* 失败已记入日志 */ });
-  }
-  function runProtocolSelfTest() {
-    var result = P.runSelfTest();
-    els.selfTestList.innerHTML = '';
-    result.results.forEach(function (item) {
-      var li = document.createElement('li');
-      li.className = item.ok ? 'pass' : 'fail';
-      li.textContent = (item.ok ? '✓ ' : '✗ ') + item.name + (item.detail ? ' — ' + item.detail : '');
-      els.selfTestList.appendChild(li);
-    });
-    els.selfTestSummary.textContent = result.allPassed
-      ? ('全部通过：' + result.passed + '/' + result.total)
-      : ('失败 ' + (result.total - result.passed) + ' 项，通过 ' + result.passed + '/' + result.total);
-    els.selfTestSummary.className = 'status-line ' + (result.allPassed ? 'ok-text' : 'bad-text');
-    log('SYS', null, '协议自检 ' + result.passed + '/' + result.total + (result.allPassed ? ' 全部通过' : ' 存在失败项'));
-    return result;
-  }
-
-  /* ---------------- 事件绑定 ---------------- */
-  function bindEvents() {
-    els.btnConnect.addEventListener('click', function () { connectDevice(false); });
-    els.btnReconnect.addEventListener('click', function () { connectDevice(true); });
-    els.btnDisconnect.addEventListener('click', disconnectDevice);
-    els.btnHeartbeat.addEventListener('click', function () { sendHeartbeat(); });
-    els.chkHeartbeatAuto.addEventListener('change', function () {
-      if (els.chkHeartbeatAuto.checked) {
-        if (state.connected) startHeartbeatAuto();
-        else els.chkHeartbeatAuto.checked = false;
-      } else {
-        stopHeartbeatAuto();
-      }
-      updateBasicUi();
-    });
-    els.btnEnable.addEventListener('click', sendEnable);
-    els.btnSessionOn.addEventListener('click', openTrackingSession);
-    els.btnSessionOff.addEventListener('click', closeTrackingSession);
-    els.chkKeepalive.addEventListener('change', handleKeepaliveToggle);
-    els.btnAcSend.addEventListener('click', sendAcTarget);
-    ['leaseSwitch', 'leaseYaw', 'leasePitch', 'leaseRoll'].forEach(function (key) {
-      els[key].addEventListener('change', updateLeaseFlags);
-    });
-    els.chkObsAuto.addEventListener('change', handleObsAutoToggle);
-    els.btnOffsetSend.addEventListener('click', function () { sendOffsetFrame(); });
-    els.offsetRate.addEventListener('change', updateOffsetUi);
-    els.btnOffsetStart.addEventListener('click', startOffsetStream);
-    els.btnOffsetStop.addEventListener('click', stopOffsetStream);
-    els.trajSeq.addEventListener('input', updateSeqHex);
-    els.btnKfAdd.addEventListener('click', function () { addKeyframeRow(); });
-    els.btnTrajSend.addEventListener('click', sendTrajectory);
-    els.btnTrajStop.addEventListener('click', sendTrajectoryStop);
-    document.querySelectorAll('[data-preset]').forEach(function (btn) {
-      btn.addEventListener('click', function () { applyPreset(btn.dataset.preset); });
-    });
-    els.btnRawSend.addEventListener('click', sendRawHex);
-    els.btnSelfTest.addEventListener('click', runProtocolSelfTest);
-    els.btnLogClear.addEventListener('click', function () { els.logBody.innerHTML = ''; });
-    els.btnPosition.addEventListener('click', sendPosition);
-    els.btnQuickStop.addEventListener('click', handleQuickStop);
-    els.btnDirectAngle.addEventListener('click', sendDirectAngle);
-    els.btnDirectSpeed.addEventListener('click', sendDirectSpeed);
-    els.btnDirectLimit.addEventListener('click', sendDirectSpeedLimit);
-    els.btnDirectStop.addEventListener('click', handleQuickStop);
-    els.quickMoveButtons.forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        if (btn.dataset.quickAxis !== undefined) {
-          handleQuickStep(Number(btn.dataset.quickAxis), Number(btn.dataset.quickDir));
-        } else {
-          handleQuickHome(Number(btn.dataset.quickHome));
-        }
-      });
-    });
-    els.quickStep.addEventListener('change', function () { setQuickError(''); });
-  }
-
-  function init() {
-    els.pageVersion.textContent = '网页版本 ' + PAGE_VERSION;
-    initEnvironmentCheck();
-    applyPreset('t8');
-    setSeq(state.nextSeq);
-    updateLeaseFlags();
-    handleObsAutoToggle();
-    renderTrajAcks();
-    renderFeedback();
-    bindEvents();
-    updateConnectionUi();
-    updateBasicUi();
-    updateSessionUi();
-    updateOffsetUi();
-    renderQuickUi();
-  }
-
-  init();
+  }, 100);
+  log('INIT', 'BLE v3 protocol ready');
+  render();
 })();
 </script>
 </body>
