@@ -44,7 +44,9 @@ typedef enum {
 
 /** 控制遥测快照，由控制任务周期更新。 */
 typedef struct {
-    uint32_t timestamp_ms;        /*!< 采样时间戳，单位 ms。 */
+    uint32_t ble_consumed;        /*!< 控制任务最近实际消费的 BLE 目标或关断序号。 */
+    uint32_t timestamp_ms;        /*!< 遥测发布时刻，单位 ms。 */
+    uint32_t sample_ms;           /*!< 最近有效编码器计数的时间，配置更新不会刷新它。 */
     brushed_mode_t mode;          /*!< 当前控制模式。 */
     brushed_state_t state;        /*!< 当前控制状态。 */
     bool is_enabled;              /*!< 输出是否使能。 */
@@ -59,6 +61,8 @@ typedef struct {
     float current_offset_v;       /*!< CURR 零偏电压，单位 V。 */
     int32_t encoder_count;        /*!< 编码器累计计数（含极性符号）。 */
     bool encoder_ok;              /*!< 本拍编码器计数是否有效。 */
+    bool velocity_valid;          /*!< 速度窗口已积累足够的真实样本。 */
+    bool drive_enabled;           /*!< 桥驱动 EN 命令电平，与控制器运行使能独立。 */
     bool encoder_inverted;        /*!< 编码器极性是否处于翻转状态。 */
     float current_limit_a;        /*!< 过流保护阈值，单位 A。 */
     bool driver_ok;               /*!< 底层驱动是否初始化成功。 */
@@ -78,7 +82,7 @@ esp_err_t brushed_motor_init(void);
 /**
  * @brief 查询电机 3 是否就绪：驱动已初始化且无故障。
  *
- * @return true 表示可用于运动（0x86 ready 与 PTZ 就绪条件之一）。
+ * @return true 表示有刷驱动可用于运动，BLE v3 D2 就绪位还检查反馈与占用状态。
  */
 bool brushed_motor_is_ready(void);
 
@@ -100,6 +104,21 @@ esp_err_t brushed_motor_set_mode(brushed_mode_t mode, double target);
 esp_err_t brushed_motor_set_target(double target);
 
 /**
+ * @brief 提交带消费序号的运行中目标。
+ * @param[in] target 位置 rad 或速度 RPM。
+ * @param[in] token 非零内部序号。
+ * @return ESP_OK 表示排队成功，控制任务实际采用后在遥测中回显。
+ */
+esp_err_t brushed_motor_submit_target(double target, uint32_t token);
+
+/**
+ * @brief 撤销目标，要求控制任务滑行关断并保留故障。
+ * @param[in] token 非零内部确认序号。
+ * @return ESP_OK 表示排队成功，仍须确认控制器关闭及 EN 低。
+ */
+esp_err_t brushed_motor_end_motion(uint32_t token);
+
+/**
  * @brief 设置 VELOCITY 速度闭环 PI 增益（仅 VELOCITY 模式使用）。
  *
  * @param[in] kp 比例增益，范围 0~BRUSHED_VELOCITY_KP_MAX，单位 %/RPM。
@@ -109,7 +128,7 @@ esp_err_t brushed_motor_set_target(double target);
 esp_err_t brushed_motor_set_velocity_pi(float kp, float ki);
 
 /**
- * @brief 设置运行时限幅（BLE 0xB2 与串口速度目标共用，重启恢复默认 16 RPM）。
+ * @brief 设置运行时限幅（BLE v3 C5 与串口速度目标共用，重启恢复默认 16 RPM）。
  *
  * @param[in] limit_rpm 速度限幅绝对值，范围 1~21 RPM。
  * @return 成功返回 `ESP_OK`；参数非法返回 `ESP_ERR_INVALID_ARG`，未初始化返回 `ESP_ERR_INVALID_STATE`。
@@ -205,7 +224,7 @@ uint32_t brushed_motor_get_stack_high_water_mark(void);
  * 用于 VELOCITY 前馈、POSITION 目标速度折算与 PTZ tilt 时长估算，同时作为默认速度限幅。 */
 #define BRUSHED_MAX_SPEED_RPM 16.0f
 #define BRUSHED_LOADED_FULL_SPEED_RAD_S 1.6755f
-/* 运行时限幅范围：默认 16 RPM，硬件空载规格上限 21 RPM（BLE 0xB2 可调，不持久化）。 */
+/* 运行时限幅范围：默认 16 RPM，硬件空载规格上限 21 RPM（BLE v3 C5 可调，不持久化）。 */
 #define BRUSHED_VELOCITY_LIMIT_MIN_RPM 1.0f
 #define BRUSHED_VELOCITY_LIMIT_MAX_RPM 21.0f
 

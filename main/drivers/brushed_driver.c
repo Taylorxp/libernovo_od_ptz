@@ -160,9 +160,10 @@ esp_err_t brushed_driver_init(const brushed_hw_config_t* config, uint32_t pwm_fr
     driver->adc_ok = true;
     driver->current_offset_v = 0.0f;
     driver->is_initialized = true;
-    APP_LOGI(TAG, "brushed driver ready, pwm1=%d pwm2=%d en=%d curr_adc=%d freq=%u",
+    /* 初始化从滑行开始，记录 EN 命令状态供 BLE 现场核对。 */
+    APP_LOGI(TAG, "brushed driver ready, pwm1=%d pwm2=%d en=%d curr_adc=%d freq=%u drive=%u",
              config->pwm1_gpio, config->pwm2_gpio, config->enable_gpio,
-             (int)config->adc_channel, (unsigned)pwm_freq_hz);
+             (int)config->adc_channel, (unsigned)pwm_freq_hz, (unsigned)driver->drive_enabled);
     return ESP_OK;
 }
 
@@ -199,7 +200,10 @@ void brushed_driver_set_output(brushed_driver_t* driver, brushed_output_state_t 
     (void)ledc_set_duty(driver->hw.ledc_speed_mode, driver->hw.ledc_ch2, ch2_ticks);
     (void)ledc_update_duty(driver->hw.ledc_speed_mode, driver->hw.ledc_ch1);
     (void)ledc_update_duty(driver->hw.ledc_speed_mode, driver->hw.ledc_ch2);
-    gpio_set_level(driver->hw.enable_gpio, enable_level ? 1 : 0);
+    /* v3 的停止确认需要区分 EN=1 的刹车和 EN=0 的滑行，写失败时保留上次状态。 */
+    if (gpio_set_level(driver->hw.enable_gpio, enable_level ? 1 : 0) == ESP_OK) {
+        driver->drive_enabled = enable_level;
+    }
 }
 
 float brushed_driver_read_current_a(brushed_driver_t* driver) {

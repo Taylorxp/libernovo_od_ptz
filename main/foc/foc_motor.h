@@ -57,6 +57,7 @@ typedef struct {
 
 /** 控制遥测快照，由控制任务周期更新。 */
 typedef struct {
+    uint32_t ble_consumed;         /*!< 最近实际消费的 BLE 目标或停止序号，零表示未确认。 */
     uint32_t timestamp_ms;         /*!< 采样时间戳，单位 ms（单调运行时间）。 */
     foc_mode_t mode;               /*!< 当前控制模式。 */
     foc_state_t state;             /*!< 当前控制状态。 */
@@ -147,6 +148,31 @@ void foc_motor_heartbeat(uint8_t motor_id);
  *         非运行状态返回 `ESP_ERR_INVALID_STATE`。
  */
 esp_err_t foc_motor_set_target(uint8_t motor_id, double target);
+
+/** @brief BLE 结束动作。是否能保持由控制任务根据本拍反馈和实际模式决定。 */
+typedef enum {
+    FOC_END_MEASURED, /*!< 中止时以新鲜实测角重建位置保持。 */
+    FOC_END_ENDPOINT, /*!< 自然到位时保持已经消费的终点。 */
+    FOC_END_DISABLE,  /*!< 保护或隔离时强制关断。 */
+} foc_end_action_t;
+
+/**
+ * @brief 提交运行中的 BLE 目标，控制任务消费后由遥测回显序号。
+ * @param[in] motor_id 电机索引。
+ * @param[in] target 位置 rad 或速度 RPM。
+ * @param[in] token 非零内部序号。
+ * @return ESP_OK 表示已排队，失败时不更新序号。
+ */
+esp_err_t foc_motor_submit_target(uint8_t motor_id, double target, uint32_t token);
+
+/**
+ * @brief 撤销待执行目标和使能，停止不清保护故障。
+ * @param[in] motor_id 电机索引。
+ * @param[in] action 自然结束、中止或强制关断。
+ * @param[in] token 非零内部确认序号。
+ * @return ESP_OK 表示命令已排队，输出仍需遥测确认。
+ */
+esp_err_t foc_motor_end_motion(uint8_t motor_id, foc_end_action_t action, uint32_t token);
 
 /**
  * @brief 请求停止指定电机：关闭驱动并回到空闲状态。

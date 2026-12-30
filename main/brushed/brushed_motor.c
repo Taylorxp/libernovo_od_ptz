@@ -100,6 +100,8 @@ typedef struct {
     bool request_mode;                /*!< 模式配置请求。 */
     brushed_mode_t request_mode_value;
     double request_mode_target;
+    uint32_t target_token;             /*!< 与目标一同消费的 BLE 样本确认。 */
+    uint32_t disable_token;            /*!< 仅实际关断后才能发布的序号。 */
     bool request_target;              /*!< 目标更新请求。 */
     bool request_precision;           /*!< 仅 BLE 末段目标使用精定位。 */
     bool precision_active;            /*!< 当前目标是否使用点动收尾。 */
@@ -175,6 +177,10 @@ static void prv_reset_velocity_history_locked(void) {
 static void prv_publish_telemetry(void) {
     brushed_telemetry_t* out = &s_brushed.telemetry;
     out->timestamp_ms = (uint32_t)(esp_timer_get_time() / 1000LL);
+    /* v3 到位验收只计有效采样，不能把重复发布遥测当作新反馈。 */
+    out->sample_ms = (uint32_t)(s_brushed.vel_last_sample_us / 1000LL);
+    out->velocity_valid = s_brushed.velocity_valid;
+    out->drive_enabled = s_brushed.driver.drive_enabled;
     out->mode = s_brushed.mode;
     out->state = s_brushed.state;
     out->is_enabled = s_brushed.output_enabled;
@@ -513,16 +519,13 @@ static void prv_control_task(void* argument) {
                     }
                     s_brushed.precision_active = s_brushed.request_precision;
                     s_brushed.target = s_brushed.request_target_value;
+                    s_brushed.telemetry.ble_consumed = s_brushed.target_token;
                 }
             }
             if (s_brushed.request_enable) {
                 s_brushed.request_enable = false;
                 if (s_brushed.enable_value) {
-                    if (s_brushed.state == BRUSHED_STATE_FAULT) {
-                        if (s_brushed.current_a < (s_brushed.current_limit_a * BRUSHED_FAULT_CLEAR_RATIO)) {
-                            prv_enter_idle_locked("fault cleared");
-                        }
-                    }
+                    /* 旧使能不能在保护触发后自动清故障，恢复仍由显式 STOP 处理。 */
                     if (s_brushed.state == BRUSHED_STATE_IDLE) {
                         s_brushed.state = BRUSHED_STATE_RUNNING;
                         s_brushed.output_enabled = true;
@@ -534,6 +537,9 @@ static void prv_control_task(void* argument) {
                 } else {
                     if (s_brushed.state != BRUSHED_STATE_FAULT) {
                         prv_enter_idle_locked("disabled by command");
+                    } else if (s_brushed.driver.drive_enabled) {
+                        /* 关断写入失败时在故障态重试，不改变故障原因。 */
+                        brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_COAST, 0.0f);
                     }
                 }
             }
@@ -565,6 +571,19 @@ static void prv_control_task(void* argument) {
                 }
             }
 
+            /* 同一把锁内确认控制器和桥驱动。关断失败时保持请求，下拍重试。 */
+            if (s_brushed.disable_token != 0U) {
+                if (!s_brushed.output_enabled && !s_brushed.driver.drive_enabled) {
+                    if (s_brushed.telemetry.ble_consumed != s_brushed.disable_token) {
+                        APP_LOGD(TAG, "BLE coast confirmed token=%lu", (unsigned long)s_brushed.disable_token);
+                    }
+                    s_brushed.telemetry.ble_consumed = s_brushed.disable_token;
+                    s_brushed.disable_token = 0U;
+                } else {
+                    s_brushed.request_enable = true;
+                    s_brushed.enable_value = false;
+                }
+            }
             prv_publish_telemetry();
             xSemaphoreGive(s_brushed.lock);
         }
@@ -762,7 +781,7 @@ esp_err_t brushed_motor_get_velocity_limit_rpm(float* limit_rpm) {
 }
 
 /* 缓存目标和采样要求，二者必须由控制任务在同一拍消费。 */
-static esp_err_t prv_queue_target(double target, bool precision) {
+static esp_err_t prv_queue_target(double target, bool precision, uint32_t token) {
     if (!s_brushed.initialized) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -773,12 +792,14 @@ static esp_err_t prv_queue_target(double target, bool precision) {
         return ESP_ERR_INVALID_STATE;
     }
     const bool can_position = (s_brushed.mode == BRUSHED_MODE_POSITION) && s_brushed.position_valid;
-    const bool running = (s_brushed.state == BRUSHED_STATE_RUNNING) && (!precision || can_position);
+    const bool running = (s_brushed.state == BRUSHED_STATE_RUNNING) &&
+                         (s_brushed.disable_token == 0U) && (!precision || can_position);
     if (running) {
         /* 运行中速度目标同样限幅到 ±16 RPM，位置目标保持绝对角度。 */
         if (s_brushed.mode == BRUSHED_MODE_VELOCITY) {
             target = prv_clamp_velocity_target(target);
         }
+        s_brushed.target_token = token;
         s_brushed.request_precision = precision;
         s_brushed.request_target = true;
         s_brushed.request_target_value = target;
@@ -789,12 +810,17 @@ static esp_err_t prv_queue_target(double target, bool precision) {
 
 /* 普通在线目标沿用原有死区。 */
 esp_err_t brushed_motor_set_target(double target) {
-    return prv_queue_target(target, false);
+    return prv_queue_target(target, false, 0U);
+}
+
+/* 后端实际采用时才回显内部序号。 */
+esp_err_t brushed_motor_submit_target(double target, uint32_t token) {
+    return token != 0U ? prv_queue_target(target, false, token) : ESP_ERR_INVALID_ARG;
 }
 
 /* 精定位参数只影响 BLE 末段，停止后仍为 EN=0。 */
 esp_err_t brushed_motor_set_precision_target(double target_rad) {
-    return prv_queue_target(target_rad, true);
+    return prv_queue_target(target_rad, true, 0U);
 }
 
 esp_err_t brushed_motor_set_duty(int8_t direction, float duty_pct) {
@@ -819,7 +845,8 @@ esp_err_t brushed_motor_set_duty(int8_t direction, float duty_pct) {
     return ESP_OK;
 }
 
-esp_err_t brushed_motor_set_enabled(bool enabled) {
+/* 关断命令与其确认序号一次性入槽，普通使能不能抢占待确认的关断。 */
+static esp_err_t prv_queue_enable(bool enabled, uint32_t token) {
     if (!s_brushed.initialized) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -828,9 +855,23 @@ esp_err_t brushed_motor_set_enabled(bool enabled) {
     }
     /* 故障态使能被拒绝且不入队：故障清除需走 STOP（电流回落后）再使能，
      * 避免调用方收到错误后电机仍被队列请求意外启动。 */
-    if (enabled && (s_brushed.state == BRUSHED_STATE_FAULT)) {
+    if (enabled && ((s_brushed.state == BRUSHED_STATE_FAULT) || (s_brushed.disable_token != 0U))) {
         xSemaphoreGive(s_brushed.lock);
         return ESP_ERR_INVALID_STATE;
+    }
+    /* 关断撤销尚未消费的模式与目标，故障恢复仍由显式 STOP 决定。 */
+    if (!enabled) {
+        if (token != 0U) {
+            s_brushed.disable_token = token;
+        }
+        if (s_brushed.request_mode || s_brushed.request_target || s_brushed.request_duty) {
+            APP_LOGD(TAG, "disable cancelled pending commands mode=%u target=%u",
+                     (unsigned)s_brushed.request_mode, (unsigned)s_brushed.request_target);
+        }
+        s_brushed.request_mode = false;
+        s_brushed.request_target = false;
+        s_brushed.request_duty = false;
+        s_brushed.request_brake = false;
     }
     s_brushed.request_enable = true;
     s_brushed.enable_value = enabled;
@@ -838,6 +879,20 @@ esp_err_t brushed_motor_set_enabled(bool enabled) {
     return ESP_OK;
 }
 
+/* 普通启停不改变 BLE 确认序号。 */
+esp_err_t brushed_motor_set_enabled(bool enabled) {
+    return prv_queue_enable(enabled, 0U);
+}
+
+/* 保留保护故障，依靠控制任务实际消费后确认滑行。 */
+esp_err_t brushed_motor_end_motion(uint32_t token) {
+    if (token == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return prv_queue_enable(false, token);
+}
+
+/* 普通运行心跳不能替代 BLE 的会话续期。 */
 void brushed_motor_heartbeat(void) {
     if (s_brushed.lock == NULL) {
         return;

@@ -54,6 +54,7 @@ typedef struct {
     bool adc_ok;                    /*!< ADC 读取是否可用。 */
     float current_offset_v;         /*!< CURR 零偏电压，单位 V。 */
     bool is_initialized;            /*!< 是否已初始化。 */
+    bool drive_enabled;            /*!< 最近成功写入的 EN 电平，区分刹车与滑行。 */
 } brushed_driver_t;
 
 /**

@@ -104,6 +104,9 @@ typedef enum {
 
 /* 控制任务与串口任务共享、由实例互斥锁保护的命令槽。 */
 typedef struct {
+    uint32_t target_token; /*!< 与目标同锁写入，禁止普通目标冒领 BLE 样本。 */
+    uint32_t end_token;    /*!< 非零时本拍优先结束 BLE 运动。 */
+    foc_end_action_t end_action;
     bool stop;            /*!< 请求停止并回到空闲。 */
     bool align;           /*!< 请求重新对齐。 */
     bool mode_valid;      /*!< 模式与目标命令有效。 */
@@ -170,6 +173,9 @@ typedef struct {
     float applied_voltage_limit_v; /*!< 已应用电压限幅。 */
     float applied_velocity_limit_rpm; /*!< 已应用速度限幅，单位 RPM。 */
     float applied_velocity_ramp_v_s; /*!< 已应用电压输出斜坡。 */
+    uint32_t ble_consumed; /*!< 控制任务实际消费的最后一个内部序号。 */
+    uint32_t pending_end;  /*!< 等待本拍实测后再建立保持。 */
+    foc_end_action_t end_action;
 } foc_runtime_t;
 
 /* 暂存的目标命令：模式与目标值。 */
@@ -405,6 +411,7 @@ static void prv_publish_telemetry(foc_motor_instance_t* motor) {
         return;
     }
 
+    motor->telemetry.ble_consumed = motor->runtime.ble_consumed;
     motor->telemetry.timestamp_ms = (uint32_t)(now_us / 1000LL);
     motor->telemetry.mode = motor->runtime.mode;
     motor->telemetry.state = motor->runtime.state;
@@ -753,6 +760,8 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
     foc_command_slot_t command = {0};
     if (xSemaphoreTake(motor->mutex, portMAX_DELAY) == pdTRUE) {
         command = motor->command;
+        motor->command.end_token = 0U;
+        motor->command.target_token = 0U;
         motor->command.stop = false;
         motor->command.align = false;
         motor->command.mode_valid = false;
@@ -766,6 +775,17 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
     const int64_t now_us = esp_timer_get_time();
     if (command.heartbeat && motor->runtime.is_enabled) {
         motor->runtime.last_heartbeat_us = now_us;
+    }
+
+    /* 先锁住收尾动作。本拍不再应用任何旧目标、对齐或使能。 */
+    if (command.end_token != 0U) {
+        motor->runtime.pending_end = command.end_token;
+        motor->runtime.end_action = command.end_action;
+        if (command.stop || (command.enable_valid && !command.enable)) {
+            motor->runtime.end_action = FOC_END_DISABLE;
+        }
+        motor->deferred.valid = false;
+        return;
     }
 
     if (command.stop) {
@@ -807,6 +827,7 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
         if (motor->runtime.state == FOC_STATE_RUNNING) {
             const foc_mode_target_t target_command = {.mode = motor->runtime.mode, .target = command.target};
             prv_apply_live_target(motor, params, &target_command);
+            motor->runtime.ble_consumed = command.target_token;
         } else {
             APP_LOGW(TAG, "motor=%u target command ignored, state=%d", (unsigned)motor->motor_id,
                      (int)motor->runtime.state);
@@ -826,6 +847,9 @@ static void prv_handle_commands(foc_motor_instance_t* motor, const foc_params_t*
         } else if (motor->runtime.state == FOC_STATE_ALIGNING) {
             prv_set_stop_reason(motor, "blocked: aligning");
             APP_LOGW(TAG, "motor=%u enable ignored during alignment", (unsigned)motor->motor_id);
+        } else if (motor->runtime.state == FOC_STATE_FAULT) {
+            /* 命令入队之后发生保护时，旧使能不得跨过故障。 */
+            APP_LOGW(TAG, "motor=%u pending enable discarded on fault", (unsigned)motor->motor_id);
         } else {
             /* 使能前强制刷新一次磁状态，确保预检查使用的是最新读数。 */
             motor->runtime.last_magnet_poll_us = 0;
@@ -1199,6 +1223,36 @@ static void prv_run_tick(foc_motor_instance_t* motor, const foc_params_t* params
     (void)foc_pwm_driver_set_duty(&motor->pwm, &duty);
 }
 
+/* 本拍取样后、计算输出前撤销旧轨迹，故障和关断始终优先于保持。 */
+static void prv_finish_ble_motion(foc_motor_instance_t* motor, bool measured) {
+    foc_runtime_t* runtime = &motor->runtime;
+    const char* reason = NULL;
+    const bool running = runtime->state == FOC_STATE_RUNNING;
+    const bool position = running && runtime->is_enabled && (runtime->mode == FOC_MODE_POSITION);
+    const bool valid = position && measured && prv_can_enable(motor, esp_timer_get_time(), &reason);
+    if (valid && (runtime->end_action != FOC_END_DISABLE)) {
+        if (runtime->end_action == FOC_END_MEASURED) {
+            runtime->target = runtime->control_angle;
+        }
+        /* 保留实测速率和保护窗口，只复位原轨迹及环路累积量。 */
+        foc_motion_reset(&runtime->motion, runtime->control_angle);
+        foc_motion_configure_position(&runtime->motion, runtime->control_angle, runtime->target);
+        runtime->position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
+        (void)foc_pid_reset(&motor->velocity_pid);
+        (void)foc_pid_reset(&motor->angle_pid);
+    } else if (running || (runtime->state == FOC_STATE_ALIGNING)) {
+        const bool invalid = position && !valid;
+        prv_stop_with_reason(motor, invalid ? "invalid hold feedback" : "BLE disable",
+                             invalid ? FOC_STOP_KIND_SAFE_FAULT : FOC_STOP_KIND_COMMAND);
+    }
+    if (runtime->ble_consumed != runtime->pending_end) {
+        APP_LOGD(TAG, "motor=%u BLE end token=%lu state=%u", (unsigned)motor->motor_id,
+                 (unsigned long)runtime->pending_end, (unsigned)runtime->state);
+    }
+    runtime->ble_consumed = runtime->pending_end;
+    runtime->pending_end = 0U;
+}
+
 /* 单台电机控制周期入口：命令处理 -> 测量与磁状态 -> 状态机执行 -> 遥测发布。 */
 static void prv_control_tick(foc_motor_instance_t* motor, const foc_params_t* params, float dt_s) {
     const int64_t now_us = esp_timer_get_time();
@@ -1216,6 +1270,10 @@ static void prv_control_tick(foc_motor_instance_t* motor, const foc_params_t* pa
         if (s_protections_enabled && (motor->runtime.state == FOC_STATE_RUNNING)) {
             prv_stop_with_reason(motor, "fault: feedback timeout", FOC_STOP_KIND_SAFE_FAULT);
         }
+    }
+
+    if (motor->runtime.pending_end != 0U) {
+        prv_finish_ble_motion(motor, measurement_ok);
     }
 
     if (motor->runtime.state == FOC_STATE_ALIGNING) {
@@ -1503,7 +1561,8 @@ esp_err_t foc_motor_set_enabled(uint8_t motor_id, bool enabled) {
             (telemetry->last_sample_age_ms <= (uint32_t)(FOC_FEEDBACK_TIMEOUT_US / 1000));
         const bool magnet_ok = (telemetry->magnet_status != 0xFFU) &&
             ((telemetry->magnet_status & 0xC0U) == 0U) && ((telemetry->magnet_status & 0x20U) != 0U);
-        const bool state_ok = (motor->shared_state != FOC_STATE_ALIGNING);
+        /* 预检到真正使能之间也可能出现保护停机，拒绝把故障态当成空闲。 */
+        const bool state_ok = (motor->shared_state == FOC_STATE_IDLE) || (motor->shared_state == FOC_STATE_RUNNING);
         if (!(aligned_ok && feedback_ok && magnet_ok && state_ok)) {
             result = ESP_ERR_INVALID_STATE;
         } else {
@@ -1511,6 +1570,12 @@ esp_err_t foc_motor_set_enabled(uint8_t motor_id, bool enabled) {
             motor->command.enable = true;
         }
     } else {
+        /* 关断覆盖同一命令槽内尚未消费的准备与目标，防止残留到下一组。 */
+        if (motor->command.mode_valid || motor->command.target_valid) {
+            APP_LOGD(TAG, "motor=%u disable cancelled pending commands", (unsigned)motor_id);
+        }
+        motor->command.mode_valid = false;
+        motor->command.target_valid = false;
         motor->command.enable_valid = true;
         motor->command.enable = false;
     }
@@ -1532,7 +1597,7 @@ void foc_motor_heartbeat(uint8_t motor_id) {
 }
 
 /* 在运行状态下更新目标值。 */
-esp_err_t foc_motor_set_target(uint8_t motor_id, double target) {
+static esp_err_t prv_queue_target(uint8_t motor_id, double target, uint32_t token) {
     /* 在线位置目标更新同样保留双精度。 */
     if (!prv_is_finite_double(target) || (fabs(target) > (double)FLT_MAX)) {
         return ESP_ERR_INVALID_ARG;
@@ -1548,14 +1613,50 @@ esp_err_t foc_motor_set_target(uint8_t motor_id, double target) {
         return ESP_ERR_TIMEOUT;
     }
 
-    if (motor->shared_state != FOC_STATE_RUNNING) {
+    if ((motor->shared_state != FOC_STATE_RUNNING) || (motor->command.end_token != 0U)) {
         result = ESP_ERR_INVALID_STATE;
     } else {
+        motor->command.target_token = token;
         motor->command.target_valid = true;
         motor->command.target = target;
     }
     xSemaphoreGive(motor->mutex);
     return result;
+}
+
+/* 普通在线更新不携带 BLE 确认。 */
+esp_err_t foc_motor_set_target(uint8_t motor_id, double target) {
+    return prv_queue_target(motor_id, target, 0U);
+}
+
+/* 样本与目标使用同一命令槽提交。 */
+esp_err_t foc_motor_submit_target(uint8_t motor_id, double target, uint32_t token) {
+    return token != 0U ? prv_queue_target(motor_id, target, token) : ESP_ERR_INVALID_ARG;
+}
+
+/* 只撤销本次运动的命令，不借用会清故障的串口 STOP。 */
+esp_err_t foc_motor_end_motion(uint8_t motor_id, foc_end_action_t action, uint32_t token) {
+    if ((token == 0U) || ((unsigned)action > FOC_END_DISABLE)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    foc_motor_instance_t* motor = NULL;
+    const esp_err_t result = prv_get_active_motor(motor_id, &motor);
+    if (result != ESP_OK) {
+        return result;
+    }
+    if (xSemaphoreTake(motor->mutex, portMAX_DELAY) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    foc_command_slot_t* command = &motor->command;
+    command->mode_valid = false;
+    command->target_valid = false;
+    command->enable_valid = false;
+    command->time_scale_valid = false;
+    command->heartbeat = false;
+    command->end_action = action;
+    command->end_token = token;
+    xSemaphoreGive(motor->mutex);
+    return ESP_OK;
 }
 
 /* 请求停止指定电机控制。 */
