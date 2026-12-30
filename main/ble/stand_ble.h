@@ -5,10 +5,9 @@
  * @file stand_ble.h
  * @brief 支架 BLE 通道：NimBLE NUS GATT 服务、广播、写特征分发与 Notify 上报。
  *
- * 对外提供 Nordic UART Service（6E400001-...）透明串口，线协议为
- * [0xA5][cmd][len][payload][crc8] 二进制帧（见 main/stand/stand_frame.h）。
+ * Nordic UART Service（6E400001-...）每次写入一条完整 BLE v3 帧。
  * 本模块创建唯一 stand 周期任务：5 ms 节拍解码 RX 环形缓冲、推进运控、
- * 66 Hz 上报 0x85 反馈并冲刷通知事件；不申请动态内存。
+ * 约 66 Hz 上报 D1，优先提交 D0 结果，再发送 D2 详情。
  */
 
 #include <stdbool.h>

@@ -1,373 +1,248 @@
 /**
  * @file stand_frame.c
- * @brief 支架 BLE 线协议纯编解码层实现：CRC-8/MAXIM、帧组包与增量解码。
- *
- * 解码语义与参考包 StandUARTDecoder 对齐：任意分片重组、噪声滑动丢弃、
- * CRC 错误后从下一个同步头重新同步、缓冲以单帧长度为界。
+ * @brief v3 线协议。每次写入独立校验，只有显式的 C2 轨迹片才能跨包重组。
  */
-
 #include "stand_frame.h"
 
 #include <string.h>
 
-/* CRC-8/MAXIM：逐字节反射移位，多项式 0x8C、初值 0、无最终异或。 */
-uint8_t stand_frame_crc8(const uint8_t* data, size_t len) {
-    uint8_t value = 0;
-    for (size_t i = 0; i < len; ++i) {
-        value ^= data[i];
-        for (uint8_t bit = 0; bit < 8; ++bit) {
-            value = (value >> 1) ^ ((value & 0x01) ? 0x8C : 0x00);
-        }
-    }
-    return value;
+/* 取无符号小端短整数，调用方保证源字段长度。 */
+uint16_t stand_read_u16(const uint8_t* data) {
+    return data == NULL ? 0U : (uint16_t)(data[0] | ((uint16_t)data[1] << 8U));
 }
 
-size_t stand_frame_encode(uint8_t* out, uint8_t command, const uint8_t* payload, uint8_t len) {
-    if (out == NULL || (payload == NULL && len > 0)) {
-        return 0;
-    }
-    out[0] = STAND_FRAME_SYNC;
-    out[1] = command;
-    out[2] = len;
-    if (len > 0) {
-        memcpy(&out[3], payload, len);
-    }
-    out[3 + len] = stand_frame_crc8(out, (size_t)len + 3);
-    return (size_t)len + 4;
+/* 在有符号宽类型中完成补码换算。 */
+int16_t stand_read_i16(const uint8_t* data) {
+    const uint16_t raw = stand_read_u16(data);
+    return raw <= INT16_MAX ? (int16_t)raw : (int16_t)((int32_t)raw - 65536);
 }
 
-void stand_decoder_reset(stand_decoder_t* decoder) {
-    if (decoder == NULL) {
-        return;
-    }
-    decoder->pending_len = 0;
-    decoder->checksum_failures = 0;
-}
-
-/* 把 pending 中首个同步头之前的噪声字节丢弃，滑动窗口。 */
-static void prv_slide_to_sync(stand_decoder_t* decoder) {
-    uint16_t start = 0;
-    while (start < decoder->pending_len && decoder->pending[start] != STAND_FRAME_SYNC) {
-        ++start;
-    }
-    if (start > 0) {
-        memmove(decoder->pending, &decoder->pending[start], decoder->pending_len - start);
-        decoder->pending_len -= start;
-    }
-}
-
-void stand_decoder_receive(stand_decoder_t* decoder, const stand_decode_input_t* input,
-                           stand_decode_output_t* output) {
-    if (decoder == NULL || input == NULL || output == NULL || output->frames == NULL) {
-        return;
-    }
-    /* 每次最多交付 capacity 帧，调用方可复用小缓冲，不丢弃同一批中的停止帧。 */
-    output->count = 0;
-    output->consumed = 0;
-    if ((input->data == NULL) && (input->len != 0U)) {
-        return;
-    }
-    while (output->count < output->capacity) {
-        prv_slide_to_sync(decoder);
-        if (decoder->pending_len >= 3U) {
-            const uint16_t frame_len = (uint16_t)decoder->pending[2] + 4;
-            if (decoder->pending_len >= frame_len) {
-                uint16_t removed = 1U;
-                if (stand_frame_crc8(decoder->pending, frame_len - 1U) == decoder->pending[frame_len - 1U]) {
-                    stand_frame_t* frame = &output->frames[output->count];
-                    frame->command = decoder->pending[1];
-                    frame->length = decoder->pending[2];
-                    memcpy(frame->payload, &decoder->pending[3], frame->length);
-                    ++output->count;
-                    removed = frame_len;
-                } else {
-                    ++decoder->checksum_failures;
-                }
-                decoder->pending_len -= removed;
-                memmove(decoder->pending, &decoder->pending[removed], decoder->pending_len);
-                continue;
-            }
-        }
-        /* len 为 u8，完整帧最多 259 字节，满帧一定已在上方消费。 */
-        if (output->consumed == input->len) {
-            break;
-        }
-        decoder->pending[decoder->pending_len++] = input->data[output->consumed++];
-    }
-}
-
-/* 读取小端 u16。 */
-static uint16_t prv_read_le16(const uint8_t* p) {
-    return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
-}
-
-/* 写入小端 i16。 */
-static void prv_write_le16(uint8_t* p, int16_t value) {
-    p[0] = (uint8_t)((uint16_t)value & 0xFF);
-    p[1] = (uint8_t)(((uint16_t)value >> 8) & 0xFF);
-}
-
-/* 读取小端 u32。 */
-static uint32_t prv_read_le32(const uint8_t* p) {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-/* 写入小端 u32。 */
-static void prv_write_le32(uint8_t* p, uint32_t value) {
-    p[0] = (uint8_t)(value & 0xFF);
-    p[1] = (uint8_t)((value >> 8) & 0xFF);
-    p[2] = (uint8_t)((value >> 16) & 0xFF);
-    p[3] = (uint8_t)((value >> 24) & 0xFF);
-}
-
-bool stand_frame_parse_session(const stand_frame_t* frame, bool* enabled) {
-    if (frame == NULL || enabled == NULL || frame->command != STAND_CMD_SESSION ||
-        frame->length != STAND_SESSION_PAYLOAD_LEN) {
-        return false;
-    }
-    if (prv_read_le16(&frame->payload[0]) != 1) {
-        return false;
-    }
-    /* 只接收协议定义的关闭和开启值。 */
-    const uint16_t value = prv_read_le16(&frame->payload[2]);
-    if (value > 1U) {
-        return false;
-    }
-    *enabled = value == 1U;
-    return true;
-}
-
-bool stand_frame_parse_attention(const stand_frame_t* frame, stand_attention_t* attention) {
-    if (frame == NULL || attention == NULL || frame->command != STAND_CMD_SESSION ||
-        frame->length != STAND_ATTENTION_PAYLOAD_LEN) {
-        return false;
-    }
-    if (prv_read_le16(&frame->payload[0]) != 1 || frame->payload[4] != 0x41 || frame->payload[5] != 0x43) {
-        return false;
-    }
-    attention->is_switch = prv_read_le16(&frame->payload[2]) != 0;
-    attention->field_a = (int16_t)prv_read_le16(&frame->payload[6]);
-    attention->field_b = (int16_t)prv_read_le16(&frame->payload[8]);
-    return true;
-}
-
-size_t stand_frame_build_attention_echo(uint8_t* out, const stand_attention_t* attention) {
-    uint8_t payload[STAND_ATTENTION_ECHO_PAYLOAD_LEN];
-    payload[0] = 0x41;
-    payload[1] = 0x43;
-    payload[2] = attention->is_switch ? 0x01 : 0x00;
-    payload[3] = 0x00;
-    payload[4] = 0x00;
-    payload[5] = 0x00;
-    prv_write_le16(&payload[6], attention->field_a);
-    prv_write_le16(&payload[8], attention->field_b);
-    payload[10] = 0x00;
-    return stand_frame_encode(out, STAND_CMD_ATTENTION_ECHO, payload, sizeof(payload));
-}
-
-bool stand_frame_parse_direct_angle(const stand_frame_t* frame, stand_direct_angle_t* command) {
-    if (frame == NULL || command == NULL || frame->command != STAND_CMD_DIRECT_ANGLE ||
-        frame->length != STAND_DIRECT_ANGLE_PAYLOAD_LEN) {
-        return false;
-    }
-    const uint8_t axis = frame->payload[1];
-    const uint8_t flags = frame->payload[2];
-    if ((axis >= STAND_DIRECT_AXIS_COUNT) || ((flags & (uint8_t)~STAND_DIRECT_ANGLE_FLAG_RELATIVE) != 0U)) {
-        return false;
-    }
-    command->sequence = frame->payload[0];
-    command->axis_id = axis;
-    command->relative = (flags & STAND_DIRECT_ANGLE_FLAG_RELATIVE) != 0U;
-    command->value_cdeg = (int32_t)prv_read_le32(&frame->payload[3]);
-    command->duration_ms = prv_read_le32(&frame->payload[7]);
-    return true;
-}
-
-bool stand_frame_parse_direct_speed(const stand_frame_t* frame, stand_direct_speed_t* command) {
-    if (frame == NULL || command == NULL || frame->command != STAND_CMD_DIRECT_SPEED ||
-        frame->length != STAND_DIRECT_SPEED_PAYLOAD_LEN) {
-        return false;
-    }
-    const uint8_t axis = frame->payload[1];
-    if (axis >= STAND_DIRECT_AXIS_COUNT) {
-        return false;
-    }
-    command->sequence = frame->payload[0];
-    command->axis_id = axis;
-    command->rpm = (int16_t)prv_read_le16(&frame->payload[2]);
-    command->duration_ms = prv_read_le32(&frame->payload[4]);
-    return true;
-}
-
-bool stand_frame_parse_speed_limit(const stand_frame_t* frame, stand_speed_limit_t* command) {
-    if (frame == NULL || command == NULL || frame->command != STAND_CMD_SPEED_LIMIT ||
-        frame->length != STAND_SPEED_LIMIT_PAYLOAD_LEN) {
-        return false;
-    }
-    const uint8_t axis = frame->payload[1];
-    if (axis >= STAND_DIRECT_AXIS_COUNT) {
-        return false;
-    }
-    command->sequence = frame->payload[0];
-    command->axis_id = axis;
-    command->limit_rpm = prv_read_le16(&frame->payload[2]);
-    return true;
-}
-
-size_t stand_frame_build_speed_limit_ack(uint8_t* out, const stand_speed_limit_t* command) {
-    if (out == NULL || command == NULL) {
+/* 取小端长整数，避免依赖结构体对齐。 */
+uint32_t stand_read_u32(const uint8_t* data) {
+    if (data == NULL) {
         return 0U;
     }
-    uint8_t payload[STAND_SPEED_LIMIT_PAYLOAD_LEN];
-    payload[0] = command->sequence;
-    payload[1] = command->axis_id;
-    prv_write_le16(&payload[2], (int16_t)command->limit_rpm);
-    return stand_frame_encode(out, STAND_CMD_SPEED_LIMIT_ACK, payload, sizeof(payload));
+    return (uint32_t)stand_read_u16(data) | ((uint32_t)stand_read_u16(data + 2U) << 16U);
 }
 
-bool stand_frame_parse_track_offset(const stand_frame_t* frame, stand_track_offset_t* offset) {
-    if (frame == NULL || offset == NULL || frame->command != STAND_CMD_TRACK_OFFSET ||
-        frame->length != STAND_TRACK_OFFSET_PAYLOAD_LEN) {
+/* 保留 i32 两端的完整数值范围。 */
+int32_t stand_read_i32(const uint8_t* data) {
+    const uint32_t raw = stand_read_u32(data);
+    return raw <= INT32_MAX ? (int32_t)raw : -1 - (int32_t)(UINT32_MAX - raw);
+}
+
+/* 写入低字节和高字节。 */
+void stand_write_u16(uint8_t* data, uint16_t value) {
+    if (data != NULL) {
+        data[0] = (uint8_t)(value & 0xFFU);
+        data[1] = (uint8_t)(value >> 8U);
+    }
+}
+
+/* 低 16 位在前。 */
+void stand_write_u32(uint8_t* data, uint32_t value) {
+    if (data != NULL) {
+        stand_write_u16(data, (uint16_t)(value & 0xFFFFU));
+        stand_write_u16(data + 2U, (uint16_t)(value >> 16U));
+    }
+}
+
+/* CRC 覆盖从同步头开始的全部字节，末尾校验字节除外。 */
+uint8_t stand_frame_crc8(const uint8_t* data, size_t length) {
+    uint8_t crc = 0U;
+    if (data == NULL) {
+        return crc;
+    }
+    for (size_t i = 0U; i < length; ++i) {
+        crc ^= data[i];
+        for (uint8_t bit = 0U; bit < 8U; ++bit) {
+            crc = (uint8_t)((crc >> 1U) ^ (((crc & 1U) != 0U) ? 0x8CU : 0U));
+        }
+    }
+    return crc;
+}
+
+/* 单包失败立即放弃，不在包内搜索第二个同步头。 */
+bool stand_frame_decode(const uint8_t* bytes, size_t length, stand_frame_t* frame) {
+    if ((bytes == NULL) || (frame == NULL) || (length < STAND_OVERHEAD) ||
+        (length > STAND_MAX_WRITE) || (bytes[0] != STAND_SYNC) ||
+        ((size_t)bytes[2] + 4U != length) || (stand_frame_crc8(bytes, length - 1U) != bytes[length - 1U])) {
         return false;
     }
-    offset->lease = prv_read_le16(&frame->payload[0]);
-    offset->offset_x_cdeg = (int32_t)prv_read_le32(&frame->payload[2]);
-    offset->offset_y_cdeg = (int32_t)prv_read_le32(&frame->payload[6]);
+    frame->header = (stand_header_t){
+        .command = bytes[1], .sid = stand_read_u16(bytes + 3U),
+        .id = stand_read_u32(bytes + 5U), .mask = bytes[9],
+    };
+    frame->size = length - STAND_OVERHEAD;
+    frame->body = bytes + STAND_HEAD;
     return true;
 }
 
-bool stand_frame_parse_trajectory_header(const stand_frame_t* frame, stand_trajectory_header_t* header) {
-    if (frame == NULL || header == NULL || frame->command != STAND_CMD_TRAJECTORY) {
-        return false;
+/* 设备只构造 D0、D1、D2 三种通知。 */
+size_t stand_frame_encode(stand_notification_t* out, const stand_header_t* header, size_t body_size) {
+    if ((out == NULL) || (header == NULL) || (body_size > STAND_MAX_TX - STAND_OVERHEAD) ||
+        (header->command < STAND_RESULT) || (header->command > STAND_DETAIL)) {
+        return 0U;
     }
-    if (frame->length == STAND_TRAJECTORY_STOP_PAYLOAD_LEN && frame->payload[0] == STAND_TRAJECTORY_STOP_FLAG) {
-        header->is_stop = true;
-        header->sequence = frame->payload[1];
-        header->axis_mask = frame->payload[2];
-        header->continuation = frame->payload[3];
-        return true;
-    }
-    if (frame->length < STAND_TRAJECTORY_HEADER_LEN + STAND_TRAJECTORY_BLOCK_HEADER_LEN ||
-        frame->payload[0] != STAND_TRAJECTORY_FRAME_FLAG) {
-        return false;
-    }
-    header->is_stop = false;
-    header->sequence = frame->payload[1];
-    header->axis_mask = frame->payload[2];
-    header->continuation = frame->payload[3];
-    return true;
+    uint8_t* bytes = out->bytes;
+    const size_t length = STAND_OVERHEAD + body_size;
+    bytes[0] = STAND_SYNC;
+    bytes[1] = header->command;
+    bytes[2] = (uint8_t)(length - 4U);
+    stand_write_u16(bytes + 3U, header->sid);
+    stand_write_u32(bytes + 5U, header->id);
+    bytes[9] = header->mask;
+    bytes[length - 1U] = stand_frame_crc8(bytes, length - 1U);
+    return length;
 }
 
-bool stand_frame_next_trajectory_block(const stand_frame_t* frame, stand_block_cursor_t* cursor,
-                                       stand_trajectory_block_t* block) {
-    if (frame == NULL || cursor == NULL || block == NULL || frame->command != STAND_CMD_TRAJECTORY ||
-        frame->payload[0] != STAND_TRAJECTORY_FRAME_FLAG) {
-        return false;
-    }
-    const uint8_t* p = frame->payload;
-    const uint8_t total = frame->length;
-    if (total < STAND_TRAJECTORY_HEADER_LEN) {
-        return false;
-    }
-    /* 游标与帧头相加后再比较，避免 u8 回绕。 */
-    const size_t pos = STAND_TRAJECTORY_HEADER_LEN + (size_t)cursor->offset;
-    if (pos == total) {
-        return false; /* 正常遍历结束。 */
-    }
-    if (pos + STAND_TRAJECTORY_BLOCK_HEADER_LEN > total) {
-        return false; /* 帧内布局非法：轴块头不完整。 */
-    }
-    const uint8_t block_axis = p[pos];
-    const uint8_t block_count = p[pos + 1];
-    const size_t block_len =
-        (size_t)STAND_TRAJECTORY_BLOCK_HEADER_LEN + (size_t)block_count * STAND_KEYFRAME_LEN;
-    if (pos + block_len > total || block_count > STAND_TRAJECTORY_MAX_KEYFRAMES) {
-        return false; /* 帧内布局非法：关键帧越界或超出单帧容量。 */
-    }
-    size_t kf_pos = pos + STAND_TRAJECTORY_BLOCK_HEADER_LEN;
-    for (uint8_t i = 0; i < block_count; ++i) {
-        block->keyframes[i].delta_ms = prv_read_le32(&p[kf_pos]);
-        block->keyframes[i].position_cdeg = (int32_t)prv_read_le32(&p[kf_pos + 4]);
-        block->keyframes[i].tangent_in = (int32_t)prv_read_le32(&p[kf_pos + 8]);
-        block->keyframes[i].tangent_out = (int32_t)prv_read_le32(&p[kf_pos + 12]);
-        kf_pos += STAND_KEYFRAME_LEN;
-    }
-    cursor->offset = (uint8_t)(cursor->offset + block_len);
-    block->axis_id = block_axis;
-    block->count = block_count;
-    return true;
+/* 所有变长轴数组只遍历低三位。 */
+uint8_t stand_axis_count(uint8_t mask) {
+    return (uint8_t)((mask & 1U) + ((mask >> 1U) & 1U) + ((mask >> 2U) & 1U));
 }
 
-/* 校验全部轴之后才允许上层装填，游标必须恰好抵达帧尾。 */
-bool stand_frame_validate_trajectory(const stand_frame_t* frame, stand_trajectory_header_t* header) {
-    if (!stand_frame_parse_trajectory_header(frame, header)) {
+/* 持续速度授权按请求号列出，不能有重复、零号或半个编号。 */
+static bool prv_valid_heartbeat(const stand_frame_t* frame) {
+    if ((frame->header.mask != 0U) || (frame->size > 12U) || ((frame->size % 4U) != 0U)) {
         return false;
     }
-    if (header->is_stop) {
-        return (header->axis_mask == 0U) && (header->continuation == 0U);
-    }
-    if ((header->axis_mask == 0U) || (header->axis_mask > 7U) || (header->continuation > 1U)) {
-        return false;
-    }
-    stand_block_cursor_t cursor = {0};
-    stand_trajectory_block_t block;
-    uint8_t seen = 0U;
-    while (stand_frame_next_trajectory_block(frame, &cursor, &block)) {
-        if ((block.axis_id >= 3U) || (block.count < 2U) || (block.keyframes[0].delta_ms != 0U)) {
+    for (size_t i = 0U; i < frame->size; i += 4U) {
+        const uint32_t id = stand_read_u32(frame->body + i);
+        if (id == 0U) {
             return false;
         }
-        const uint8_t bit = (uint8_t)(1U << block.axis_id);
-        if ((seen & bit) != 0U) {
-            return false;
-        }
-        seen |= bit;
-        for (uint8_t i = 1U; i < block.count; ++i) {
-            if (block.keyframes[i].delta_ms <= block.keyframes[i - 1U].delta_ms) {
+        for (size_t j = 0U; j < i; j += 4U) {
+            if (stand_read_u32(frame->body + j) == id) {
                 return false;
             }
         }
     }
-    return (seen == header->axis_mask) && (cursor.offset + STAND_TRAJECTORY_HEADER_LEN == frame->length);
+    return true;
 }
 
-/* 受理回执：seq + 2 字节保留 + u32 预计时长 + 2 字节保留。 */
-size_t stand_frame_build_trajectory_ack(uint8_t* out, uint8_t sequence, uint32_t duration_ms) {
-    uint8_t payload[STAND_ACK_PAYLOAD_LEN] = {sequence, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-    prv_write_le32(&payload[3], duration_ms);
-    return stand_frame_encode(out, STAND_CMD_TRAJECTORY_ACK, payload, sizeof(payload));
-}
-
-size_t stand_frame_build_axis_done(uint8_t* out, uint8_t sequence, uint8_t axis_or_mask) {
-    uint8_t payload[STAND_DONE_PAYLOAD_LEN] = {sequence, 0x00, 0x00, axis_or_mask, 0x00};
-    return stand_frame_encode(out, STAND_CMD_AXIS_DONE, payload, sizeof(payload));
-}
-
-/* 原序号、请求掩码、阶段、原因、触发掩码均占一个字节。 */
-size_t stand_frame_build_motion_error(uint8_t* out, const stand_motion_failure_t* failure) {
-    if ((out == NULL) || (failure == NULL) || (failure->reason <= STAND_ERROR_NONE) ||
-        (failure->reason > STAND_ERROR_RX_OVERFLOW)) {
-        return 0U;
+/* 在访问目标数组前一次校验整组长度。 */
+static uint8_t prv_motion_fields(const stand_frame_t* frame, size_t axes) {
+    const uint8_t* body = frame->body;
+    const size_t length = frame->size;
+    if ((axes == 0U) || (length == 0U)) {
+        return STAND_FORMAT;
     }
-    const uint8_t payload[STAND_MOTION_ERROR_LEN] = {
-        failure->sequence, failure->mask, failure->accepted ? 1U : 0U, (uint8_t)failure->reason, failure->cause_mask,
-    };
-    return stand_frame_encode(out, STAND_CMD_MOTION_ERROR, payload, sizeof(payload));
+    if (frame->header.command == STAND_UPDATE) {
+        if ((length < 5U) || (stand_read_u32(body + 1U) == 0U)) {
+            return STAND_FORMAT;
+        }
+        const bool velocity = (body[0] == STAND_VELOCITY) && (length == 5U + axes * 2U);
+        const bool track = (body[0] == STAND_TRACK) && (length == 5U + axes * 4U);
+        return (velocity || track) ? STAND_OK : STAND_FORMAT;
+    }
+    switch (body[0]) {
+        case STAND_POSITION:
+            if ((length != 6U + axes * 4U) || (body[1] > 1U)) {
+                return STAND_FORMAT;
+            }
+            return stand_read_u32(body + 2U) == 0U ? STAND_RANGE : STAND_OK;
+        case STAND_TRAJECTORY:
+            return length > 5U ? STAND_OK : STAND_FRAGMENT;
+        case STAND_VELOCITY:
+            return length == 5U + axes * 2U ? STAND_OK : STAND_FORMAT;
+        case STAND_TRACK:
+            if (length != 1U) {
+                return STAND_FORMAT;
+            }
+            return frame->header.mask <= STAND_MASK_TRACK ? STAND_OK : STAND_UNSUPPORTED;
+        default:
+            return STAND_FORMAT;
+    }
 }
 
-/* 0x85 反馈：三轴 i32 角度 + u32 剩余时间 + 状态/时钟，支持多圈。 */
-size_t stand_frame_build_feedback(uint8_t* out, const stand_feedback_t* feedback) {
-    if (out == NULL || feedback == NULL) {
-        return 0U;
+/* 全局命令只能使用零掩码，轴详情与限速只能选择一个轴。 */
+uint8_t stand_frame_validate(const stand_frame_t* frame) {
+    if ((frame == NULL) || (frame->body == NULL) || (frame->header.id == 0U) ||
+        (frame->header.mask > STAND_MASK_ALL) || (frame->size > STAND_MAX_WRITE - STAND_OVERHEAD)) {
+        return STAND_FORMAT;
     }
-    uint8_t payload[STAND_FEEDBACK_PAYLOAD_LEN];
-    for (uint8_t axis = 0; axis < 3; ++axis) {
-        prv_write_le32(&payload[axis * 4], (uint32_t)feedback->measured_cdeg[axis]);
-        prv_write_le32(&payload[12 + axis * 4], (uint32_t)feedback->target_cdeg[axis]);
+    const size_t axes = stand_axis_count(frame->header.mask);
+    const size_t length = frame->size;
+    const uint8_t op = length == 0U ? 0U : frame->body[0];
+    switch (frame->header.command) {
+        case STAND_SESSION:
+            if ((axes == 0U) && (op == 1U) && (length == 2U) && (frame->header.sid == 0U)) {
+                return frame->body[1] == STAND_VERSION ? STAND_OK : STAND_BAD_VERSION;
+            }
+            return ((axes == 0U) && (op == 2U) && (length == 1U)) ? STAND_OK : STAND_FORMAT;
+        case STAND_HEARTBEAT:
+            return prv_valid_heartbeat(frame) ? STAND_OK : STAND_FORMAT;
+        case STAND_MOVE:
+        case STAND_UPDATE:
+            return prv_motion_fields(frame, axes);
+        case STAND_STOP:
+            return ((axes != 0U) && (length == 0U)) ? STAND_OK : STAND_FORMAT;
+        case STAND_LIMIT:
+            return ((axes == 1U) && (((op == 1U) && (length == 1U)) ||
+                    ((op == 2U) && (length == 3U)))) ? STAND_OK : STAND_FORMAT;
+        case STAND_QUERY:
+            if ((length == 1U) && (((op == 1U) && (axes == 0U)) || ((op == 2U) && (axes == 1U)))) {
+                return STAND_OK;
+            }
+            return ((op == 3U) && (length == 5U) && (axes == 0U) &&
+                    (stand_read_u32(frame->body + 1U) != 0U)) ? STAND_OK : STAND_FORMAT;
+        default:
+            return STAND_UNSUPPORTED;
     }
-    prv_write_le32(&payload[24], feedback->queue_remaining_ms);
-    payload[28] = feedback->status;
-    payload[29] = 0x00;
-    prv_write_le32(&payload[30], feedback->mcu_clock);
-    payload[34] = 0x00;
-    return stand_frame_encode(out, STAND_CMD_FEEDBACK, payload, sizeof(payload));
+}
+
+/* 总长、组和偏移均匹配才写入静态暂存区，不允许回退覆盖旧数据。 */
+bool stand_upload_append(stand_upload_t* upload, const stand_frame_t* frame) {
+    if ((upload == NULL) || (stand_frame_validate(frame) != STAND_OK) ||
+        (frame->header.command != STAND_MOVE) || (frame->body[0] != STAND_TRAJECTORY)) {
+        return false;
+    }
+    const uint16_t total = stand_read_u16(frame->body + 1U);
+    const uint16_t offset = stand_read_u16(frame->body + 3U);
+    const size_t size = frame->size - 5U;
+    if ((total > sizeof(upload->data)) || ((size_t)offset + size > total)) {
+        return false;
+    }
+    if (upload->header.id == 0U) {
+        if (offset != 0U) {
+            return false;
+        }
+        upload->header = frame->header;
+        upload->total = total;
+        upload->filled = 0U;
+    }
+    if ((upload->header.id != frame->header.id) || (upload->header.mask != frame->header.mask) ||
+        (upload->header.sid != frame->header.sid) || (upload->total != total) || (upload->filled != offset)) {
+        return false;
+    }
+    memcpy(upload->data + offset, frame->body + 5U, size);
+    upload->filled = (uint16_t)(offset + size);
+    return true;
+}
+
+/* 所有轴共享时间点；最后一点没有下一段，出切线必须为零。 */
+bool stand_upload_valid(const stand_upload_t* upload) {
+    if ((upload == NULL) || (upload->header.id == 0U) || (upload->filled != upload->total) ||
+        (upload->header.mask == 0U) || (upload->header.mask > STAND_MASK_ALL)) {
+        return false;
+    }
+    const size_t width = 4U + 12U * stand_axis_count(upload->header.mask);
+    const uint8_t count = upload->data[0];
+    if ((count == 0U) || (count > STAND_MAX_POINTS) || (1U + width * count != upload->total)) {
+        return false;
+    }
+    uint32_t previous = 0U;
+    for (size_t i = 1U; i < upload->total; i += width) {
+        const uint32_t at = stand_read_u32(upload->data + i);
+        if (at <= previous) {
+            return false;
+        }
+        previous = at;
+    }
+    for (size_t i = upload->total - width + 12U; i < upload->total; i += 12U) {
+        if (stand_read_u32(upload->data + i) != 0U) {
+            return false;
+        }
+    }
+    return true;
 }

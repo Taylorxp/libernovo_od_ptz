@@ -57,13 +57,13 @@ void app_main(void) {
         APP_LOGE(TAG, "ptz motion init failed, err=%d", (int)err);
     }
 
-    /* 初始化支架运控层（轴映射/伺服/轨迹状态与互斥锁），供 BLE 通道使用。 */
+    /* 初始化 BLE v3 的固定轴映射与运动组，后续由 stand 任务独占。 */
     err = stand_motion_init();
     if (err != ESP_OK) {
         APP_LOGE(TAG, "stand motion init failed, err=%d", (int)err);
     }
 
-    /* 启动支架 BLE 通道：NUS 线协议与 0x85 反馈上报，失败不影响 USB 调试与 FOC 控制。 */
+    /* 启动 NUS v3 通道与 D1 反馈，失败不影响 USB 调试与 FOC 控制。 */
     err = stand_ble_start();
     if (err != ESP_OK) {
         APP_LOGE(TAG, "stand ble start failed, err=%d", (int)err);

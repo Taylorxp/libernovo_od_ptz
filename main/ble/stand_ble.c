@@ -2,9 +2,8 @@
  * @file stand_ble.c
  * @brief 支架 BLE 通道实现：NimBLE NUS 服务、广播、RX 环形缓冲与 stand 周期任务。
  *
- * 数据路径：写特征回调把原始字节放入 RX 环形缓冲（任务安全）；
- * stand 任务每 5 ms 解码并分发到 stand_motion，随后推进运控、
- * 发送通知事件（0xA1/0xA7/0xA8/0x9B/0x86 应答）并按 66 Hz 上报 0x85 反馈。
+ * 每次 NUS Write 校验为独立帧。普通环形缓冲与短控制帧保留区共用接收时序，
+ * 每轮先撤销失效或被停止的组，再推进其他运动。只有 stand 任务访问运动状态机。
  */
 
 #include "stand_ble.h"
@@ -22,6 +21,7 @@
 #include "nimble/nimble_port_freertos.h"
 #include "os/os_mbuf.h"
 #include "host/ble_hs.h"
+#include "host/ble_att.h"
 #include "host/ble_hs_adv.h"
 #include "host/ble_gatt.h"
 #include "host/util/util.h"
@@ -35,13 +35,16 @@
 
 static const char* TAG = "[stand_ble]";
 
-/* stand 周期任务：5 ms 节拍，3 拍一次 0x85 上报（66 Hz）。 */
+/* stand 周期任务：5 ms 节拍，3 拍一次 D1 上报（66 Hz）。 */
 enum {
     STAND_TASK_STACK_BYTES = 3072,
     STAND_TASK_PRIORITY = 3,
     STAND_TASK_PERIOD_MS = 5,
     STAND_FEEDBACK_EVERY_TICKS = 3,
     STAND_RX_RING_BYTES = 256,
+    /* 一个满长上传包也不能堵住四条 STOP 和一个最大心跳。 */
+    STAND_CONTROL_BYTES = 4 * STAND_OVERHEAD + STAND_OVERHEAD + 12,
+    STAND_RX_PACKETS = (STAND_RX_RING_BYTES + STAND_CONTROL_BYTES) / STAND_OVERHEAD,
     STAND_WATERMARK_LOG_PERIOD_MS = 60000,
 };
 
@@ -74,6 +77,16 @@ typedef struct {
 /* 扩展广播实例编号与使用标志（SDK 开启 EXT_ADV 后旧版广播 API 不可用）。 */
 #define STAND_ADV_INSTANCE 0
 
+/** 两个固定页轮换使用。长度由已验 CRC 的包头给出，时间按写入顺序记录。 */
+typedef struct {
+    uint32_t received_us[STAND_RX_PACKETS];
+    uint8_t data[STAND_RX_RING_BYTES + STAND_CONTROL_BYTES];
+    uint16_t used;
+    uint16_t ordinary;
+    uint8_t count;
+    bool urgent;
+} stand_rx_page_t;
+
 /** BLE 通道全局状态。 */
 static struct {
     stand_gatt_handles_t gatt;
@@ -81,52 +94,78 @@ static struct {
     bool notify_ready;      /*!< 对端已订阅 TX Notify。 */
     bool adv_configured;    /*!< 扩展广播实例已完成配置（数据与扫描响应已写入）。 */
     uint32_t generation;    /*!< 使重连前的残帧失效。 */
-    uint16_t rx_head; /*!< RX 环形缓冲写指针（写回调/Host 任务上下文更新）。 */
-    uint16_t rx_tail; /*!< RX 环形缓冲读指针（stand 任务上下文更新）。 */
-    uint8_t rx_ring[STAND_RX_RING_BYTES]; /*!< 写特征原始字节缓冲，单生产者单消费者。 */
-    TaskHandle_t task;      /*!< stand 周期任务句柄。 */
+    stand_rx_page_t pages[2]; /*!< 双页环形缓冲，每次交换只移交一页所有权。 */
+    uint8_t producer;
+    bool overflow;
+    bool changed;
+    TaskHandle_t task;
 } s_ble = {
     .conn_handle = BLE_HS_CONN_HANDLE_NONE,
 };
 
-/* 仅 Host 任务切换连接代号，清空环形区，并通知运控层使旧会话失效。 */
+/* 清除写页描述符，另一页可能正被 stand 任务读取。 */
+static void prv_clear_rx(void) {
+    stand_rx_page_t* page = &s_ble.pages[s_ble.producer];
+    page->count = 0U;
+    page->used = 0U;
+    page->ordinary = 0U;
+    page->urgent = false;
+}
+
+/* Host 不调用电机接口。即使在两拍之间已重新订阅也要通知 stand 清理旧状态。 */
 static void prv_set_link(uint16_t handle, bool subscribed) {
     portENTER_CRITICAL(&s_rx_lock);
     s_ble.conn_handle = handle;
     s_ble.notify_ready = subscribed;
-    s_ble.rx_head = 0U;
-    s_ble.rx_tail = 0U;
-    const uint32_t generation = ++s_ble.generation;
+    s_ble.changed = true;
+    s_ble.overflow = false;
+    ++s_ble.generation;
+    prv_clear_rx();
     portEXIT_CRITICAL(&s_rx_lock);
-    stand_motion_set_link(subscribed, generation);
 }
 
-/* 单生产者先写空闲区，最后发布 head。容量不足时终止旧运动，避免拼接被截断的指令。 */
+/* NimBLE 的固定回调签名。按完整 Write 校验，错误包不挤占有效帧的容量。 */
 static int prv_on_nus_write(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_access_ctxt* ctxt,
                             void* arg) {
     (void)attr_handle;
     (void)arg;
+    static uint8_t incoming[STAND_MAX_WRITE];
+    const uint32_t received_us = (uint32_t)esp_timer_get_time();
     const uint16_t len = OS_MBUF_PKTLEN(ctxt->om);
-    portENTER_CRITICAL(&s_rx_lock);
-    const bool active = s_ble.notify_ready && (conn_handle == s_ble.conn_handle);
-    const uint16_t head = s_ble.rx_head;
-    const uint16_t free_bytes = (s_ble.rx_tail + STAND_RX_RING_BYTES - head - 1U) % STAND_RX_RING_BYTES;
-    portEXIT_CRITICAL(&s_rx_lock);
-    if (!active || (len == 0U)) {
+    const uint16_t mtu = ble_att_mtu(conn_handle);
+    if ((mtu < STAND_MIN_MTU) || (len > mtu - 3U) || (len > sizeof(incoming))) {
+        return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    }
+    stand_frame_t frame;
+    if ((os_mbuf_copydata(ctxt->om, 0, len, incoming) != 0) ||
+        !stand_frame_decode(incoming, len, &frame) ||
+        (frame.header.command < STAND_SESSION) || (frame.header.command > STAND_QUERY)) {
         return 0;
     }
-    const uint16_t first = len < STAND_RX_RING_BYTES - head ? len : STAND_RX_RING_BYTES - head;
-    if ((len > free_bytes) || (os_mbuf_copydata(ctxt->om, 0, first, &s_ble.rx_ring[head]) != 0) ||
-        ((len > first) && (os_mbuf_copydata(ctxt->om, first, len - first, s_ble.rx_ring) != 0))) {
-        /* 保留当前订阅以便上报原请求失败，但切换接收代号丢弃残帧。 */
-        prv_set_link(conn_handle, true);
-        APP_LOGW(TAG, "RX overflow, motion cancelled and enable reset, bytes=%u", (unsigned)len);
-        return BLE_ATT_ERR_INSUFFICIENT_RES;
-    }
+    const bool stop = (frame.header.command == STAND_STOP) && !stand_frame_validate(&frame);
+    const bool control = stop || ((frame.header.command == STAND_HEARTBEAT) && !stand_frame_validate(&frame));
     portENTER_CRITICAL(&s_rx_lock);
-    s_ble.rx_head = (uint16_t)((head + len) % STAND_RX_RING_BYTES);
+    if (!s_ble.notify_ready || (conn_handle != s_ble.conn_handle)) {
+        portEXIT_CRITICAL(&s_rx_lock);
+        return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
+    }
+    stand_rx_page_t* page = &s_ble.pages[s_ble.producer];
+    const bool full = (page->count >= STAND_RX_PACKETS) || (page->used + len > sizeof(page->data)) ||
+                      (!control && (page->ordinary + len > STAND_RX_RING_BYTES));
+    if (full) {
+        prv_clear_rx();
+        s_ble.overflow = true;
+        ++s_ble.generation;
+    } else {
+        memcpy(page->data + page->used, incoming, len);
+        page->received_us[page->count++] = received_us;
+        page->used += len;
+        page->ordinary += control ? 0U : len;
+        /* 恰在分发期间到达的心跳也要先检查接收时间，不能因本轮到期判定而丢失。 */
+        page->urgent |= control;
+    }
     portEXIT_CRITICAL(&s_rx_lock);
-    return 0;
+    return full ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
 }
 
 /* NUS GATT 服务定义：RX（Write/Write No Response）+ TX（Notify）。 */
@@ -312,7 +351,11 @@ static int prv_on_gap_event(struct ble_gap_event* event, void* arg) {
     switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
-            /* 订阅后再接收运动命令，保证存在回执通道。 */
+            /* 只允许当前控制端订阅，不能由第二条连接覆盖旧会话。 */
+            if (s_ble.conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+                (void)ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                break;
+            }
             prv_set_link(event->connect.conn_handle, false);
             APP_LOGI(TAG, "central connected");
             prv_request_conn_params(event->connect.conn_handle);
@@ -322,12 +365,16 @@ static int prv_on_gap_event(struct ble_gap_event* event, void* arg) {
         }
         break;
     case BLE_GAP_EVENT_DISCONNECT:
+        if (event->disconnect.conn.conn_handle != s_ble.conn_handle) {
+            break;
+        }
         prv_set_link(BLE_HS_CONN_HANDLE_NONE, false);
         APP_LOGI(TAG, "central disconnected, reason=0x%x", event->disconnect.reason);
         prv_advertise();
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
-        if (event->subscribe.attr_handle == s_ble.gatt.notify_handle) {
+        if ((event->subscribe.conn_handle == s_ble.conn_handle) &&
+            (event->subscribe.attr_handle == s_ble.gatt.notify_handle)) {
             const bool subscribed = event->subscribe.cur_notify != 0;
             if (subscribed != s_ble.notify_ready) {
                 prv_set_link(event->subscribe.conn_handle, subscribed);
@@ -364,94 +411,117 @@ static void prv_on_ble_reset(int reason) {
     s_ble.adv_configured = false;
 }
 
-/* 取包与连接代号在同一个临界区内读取，避免新旧连接之间拼帧。 */
-static uint16_t prv_rx_dequeue(uint8_t* out, uint32_t* generation) {
-    uint16_t count = 0U;
-    portENTER_CRITICAL(&s_rx_lock);
-    *generation = s_ble.generation;
-    while (s_ble.rx_tail != s_ble.rx_head) {
-        out[count++] = s_ble.rx_ring[s_ble.rx_tail];
-        s_ble.rx_tail = (uint16_t)((s_ble.rx_tail + 1U) % STAND_RX_RING_BYTES);
-    }
-    portEXIT_CRITICAL(&s_rx_lock);
-    return count;
+/* 从低 32 位还原写入时刻，跨越微秒计数回绕时仍取正确的时间差。 */
+static int64_t prv_received_us(uint32_t stamp) {
+    const int64_t now_us = esp_timer_get_time();
+    return now_us - ((uint32_t)now_us - stamp);
 }
 
-/* 单帧复用解码缓冲，满批后按实际消费字节继续，尾部 STOP 不受前八帧数量限制。 */
-static uint32_t prv_dispatch_rx(void) {
-    static stand_decoder_t decoder;
-    static stand_frame_t frame;
-    static uint8_t chunk[STAND_RX_RING_BYTES];
-    static uint32_t last_generation;
-    uint32_t generation = 0U;
-    const uint16_t n = prv_rx_dequeue(chunk, &generation);
-    if (last_generation != generation) {
-        stand_decoder_reset(&decoder);
-        last_generation = generation;
-    }
-    stand_decode_input_t input = {.data = chunk, .len = n};
-    stand_decode_output_t output = {.frames = &frame, .capacity = 1U};
-    do {
-        stand_decoder_receive(&decoder, &input, &output);
-        if (output.count != 0U) {
-            stand_motion_handle_frame(&frame, generation);
+/* 只扫描已验包头，跳过普通正文。更早的会话切换是屏障，旧号 STOP 不能抢占。 */
+static void prv_preempt_stops(const stand_rx_page_t* page) {
+    const uint8_t* data = page->data;
+    uint32_t highest = 0U;
+    for (uint8_t i = 0; i < page->count; ++i) {
+        const size_t length = data[2] + 4U;
+        stand_frame_t frame;
+        if (stand_frame_decode(data, length, &frame) && stand_motion_owns_transaction(&frame)) {
+            /* 只允许本会话的合法切换成为抢占屏障，其他 sid 不参与排序。 */
+            if ((frame.header.command == STAND_SESSION) && (stand_frame_validate(&frame) == STAND_OK)) {
+                break;
+            }
+            if (frame.header.id > highest) {
+                highest = frame.header.id;
+                if ((frame.header.command == STAND_STOP) && (stand_frame_validate(&frame) == STAND_OK)) {
+                    stand_motion_preempt(&frame, prv_received_us(page->received_us[i]));
+                }
+            }
         }
-        input.data += output.consumed;
-        input.len -= output.consumed;
-    } while (output.count != 0U);
+        data += length;
+    }
+}
+
+/* 原子交接接收页。先登记事务顺序，整页都处理完才允许产生新的电机输出或受理通知。 */
+static uint32_t prv_dispatch_rx(void) {
+    portENTER_CRITICAL(&s_rx_lock);
+    const uint32_t generation = s_ble.generation;
+    const bool subscribed = s_ble.notify_ready;
+    const bool changed = s_ble.changed;
+    const bool overflow = s_ble.overflow;
+    s_ble.changed = false;
+    s_ble.overflow = false;
+    const stand_rx_page_t* page = &s_ble.pages[s_ble.producer];
+    s_ble.producer ^= 1U;
+    prv_clear_rx();
+    portEXIT_CRITICAL(&s_rx_lock);
+    if (changed || overflow) {
+        stand_motion_set_link(subscribed, overflow && !changed);
+    }
+    if (page->urgent) {
+        prv_preempt_stops(page);
+    }
+    const uint8_t* data = page->data;
+    for (uint8_t i = 0; i < page->count; ++i) {
+        const size_t length = data[2] + 4U;
+        const int64_t received_us = prv_received_us(page->received_us[i]);
+        stand_frame_t frame;
+        if (stand_frame_decode(data, length, &frame)) {
+            stand_motion_handle_frame(&frame, received_us);
+        }
+        data += length;
+    }
     return generation;
 }
 
-/**
- * @brief stand 周期任务：解码分发、运控节拍、事件与反馈上报。
- *
- * @param[in] param 未使用。
- */
+/* 分发期间到达的 STOP 和断链优先于本拍运动推进，不等下一次普通队列调度。 */
+static bool prv_urgent(uint32_t generation) {
+    portENTER_CRITICAL(&s_rx_lock);
+    const bool pending = (generation != s_ble.generation) || s_ble.pages[s_ble.producer].urgent;
+    portEXIT_CRITICAL(&s_rx_lock);
+    return pending;
+}
+
+/* 每拍至多提交一个可靠事件，拥塞时保留队首并丢弃低优先级快照。 */
+static void prv_send_notifications(uint32_t generation, bool feedback) {
+    static stand_notification_t packet;
+    const size_t length = stand_motion_peek_event(&packet);
+    if (length) {
+        if (!prv_notify(packet.bytes, (uint8_t)length, generation)) {
+            return;
+        }
+        stand_motion_pop_event();
+    }
+    if (feedback) {
+        const size_t size = stand_motion_build_feedback(&packet);
+        if (size) {
+            (void)prv_notify(packet.bytes, (uint8_t)size, generation);
+        }
+    }
+}
+
+/* 五毫秒独占运控任务。第二轮仍遇到紧急帧时先收尾，再回到下一拍，避免无界循环。 */
 static void prv_stand_task(void* param) {
     (void)param;
-    static TickType_t last_wake;
-    int64_t last_tick_us = esp_timer_get_time();
-    uint32_t tick_count = 0;
-    int64_t last_wm_log_us = last_tick_us;
-    last_wake = xTaskGetTickCount();
+    uint32_t tick_count = 0U;
+    int64_t last_wm_log_us = esp_timer_get_time();
     for (;;) {
-        last_wake = xTaskGetTickCount();
-        /* 先处理本轮全部指令，再以当前单调时间推进 5 ms 运控节拍。 */
-        const uint32_t generation = prv_dispatch_rx();
+        TickType_t last_wake = xTaskGetTickCount();
+        stand_motion_sample();
+        uint32_t generation = prv_dispatch_rx();
+        if (prv_urgent(generation)) {
+            generation = prv_dispatch_rx();
+        }
         const int64_t now_us = esp_timer_get_time();
-        const stand_tick_input_t input = {.now_us = now_us, .dt_s = (float)((now_us - last_tick_us) / 1000000.0)};
-        last_tick_us = now_us;
-        stand_motion_tick(&input);
-        /* 3) 通知事件优先发送：先查看队列头，发送成功后再丢弃。 */
-        portENTER_CRITICAL(&s_rx_lock);
-        const bool subscribed = s_ble.notify_ready && (generation == s_ble.generation);
-        portEXIT_CRITICAL(&s_rx_lock);
-        if (subscribed) {
-            static stand_frame_t event;
-            if (stand_motion_peek_event(&event)) {
-                static uint8_t frame_bytes[STAND_FRAME_MAX_SIZE];
-                const size_t len = stand_frame_encode(frame_bytes, event.command, event.payload, event.length);
-                if (prv_notify(frame_bytes, (uint8_t)len, generation)) {
-                    (void)stand_motion_pop_event(&event);
-                } else {
-                    APP_LOGD(TAG, "event notify deferred");
-                }
-            }
-            /* 4) 每 3 拍上报一次 0x85（66 Hz）。 */
-            ++tick_count;
-            if (tick_count % STAND_FEEDBACK_EVERY_TICKS == 0) {
-                static uint8_t feedback[STAND_FRAME_MAX_SIZE];
-                const size_t len = stand_motion_build_feedback(feedback, now_us);
-                if (len > 0) {
-                    (void)prv_notify(feedback, (uint8_t)len, generation);
-                }
+        if (!prv_urgent(generation)) {
+            stand_motion_tick(now_us);
+            if (!prv_urgent(generation)) {
+                prv_send_notifications(generation, (++tick_count % STAND_FEEDBACK_EVERY_TICKS) == 0U);
             }
         }
         /* 每分钟记录一次本任务栈高水位，便于内存风险核查。 */
         if ((now_us - last_wm_log_us) >= STAND_WATERMARK_LOG_PERIOD_MS * 1000LL) {
             last_wm_log_us = now_us;
             /* 两个任务的最低栈余量和堆统计共用原有的分钟周期。 */
-            APP_LOGD(TAG, "stand_hwm=%u brushed_hwm=%u heap=%u heap_min=%u",
+            APP_LOGI(TAG, "stand_hwm=%u brushed_hwm=%u heap=%u heap_min=%u",
                      (unsigned)stand_ble_get_stack_high_water_mark(),
                      (unsigned)brushed_motor_get_stack_high_water_mark(),
                      (unsigned)esp_get_free_heap_size(), (unsigned)esp_get_minimum_free_heap_size());
@@ -460,6 +530,7 @@ static void prv_stand_task(void* param) {
     }
 }
 
+/* 未启动时返回零，定期日志继续记录内部任务栈和堆余量。 */
 uint32_t stand_ble_get_stack_high_water_mark(void) {
     if (s_ble.task == NULL) {
         return 0;
@@ -487,7 +558,7 @@ static esp_err_t prv_rollback_ble_start(esp_err_t error) {
     return error;
 }
 
-/* 重复启动复用已有任务；没有运控锁时禁止启动 BLE 命令入口。 */
+/* 重复启动复用已有任务；先初始化静态运控状态再开启 BLE 命令入口。 */
 esp_err_t stand_ble_start(void) {
     if (s_ble.task != NULL) {
         return ESP_OK;
@@ -538,7 +609,7 @@ esp_err_t stand_ble_start(void) {
     }
     /* NimBLE Host 任务由协议栈自带，应用任务不得占用其栈。 */
     nimble_port_freertos_init(prv_ble_host_task);
-    APP_LOGI(TAG, "stand ble started, device name %s", STAND_ADV_DEVICE_NAME);
+    APP_LOGI(TAG, "stand BLE v3 started, device=%s rx_page=%u", STAND_ADV_DEVICE_NAME, (unsigned)sizeof(stand_rx_page_t));
     APP_LOGI(TAG, "nus service uuid configured as 6e400001-b5a3-f393-e0a9-e50e24dcca9e");
     return ESP_OK;
 }
