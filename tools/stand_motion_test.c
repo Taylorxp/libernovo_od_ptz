@@ -14,6 +14,8 @@ static brushed_telemetry_t s_brushed;
 static uint32_t s_pending[3];
 static uint32_t s_end_count[3];
 static uint32_t s_heartbeats[3];
+static uint32_t s_align_count[2];
+static uint32_t s_brushed_stop_count;
 
 /* 控制时间由测试显式推进，避免依赖宿主调度。 */
 int64_t esp_timer_get_time(void) {
@@ -136,6 +138,17 @@ esp_err_t foc_motor_end_motion(uint8_t motor_id, foc_end_action_t action, uint32
     return ESP_OK;
 }
 
+/* 记录 C7 触发的 FOC 重新对齐请求。 */
+void foc_motor_request_align(uint8_t motor_id) {
+    assert(motor_id < 2U);
+    ++s_align_count[motor_id];
+}
+
+/* 记录 C7 触发的 M3 故障清除请求，与串口 STOP 共用同一路径。 */
+void brushed_motor_stop(void) {
+    ++s_brushed_stop_count;
+}
+
 /* 仅记下 M3 关断请求。 */
 esp_err_t brushed_motor_end_motion(uint32_t token) {
     ++s_end_count[1];
@@ -192,6 +205,8 @@ static void prv_begin(void) {
     memset(s_pending, 0, sizeof(s_pending));
     memset(s_end_count, 0, sizeof(s_end_count));
     memset(s_heartbeats, 0, sizeof(s_heartbeats));
+    memset(s_align_count, 0, sizeof(s_align_count));
+    s_brushed_stop_count = 0U;
     s_now_us = 1000000;
     s_brushed = (brushed_telemetry_t){ .driver_ok = true, .encoder_ok = true };
     s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .aligned = true, .feedback_valid = true,
@@ -493,6 +508,100 @@ static void prv_check_preparation_cancel(void) {
     assert(!s_foc[0].is_enabled && !s_brushed.is_enabled);
 }
 
+
+/* C7 恢复按轴下发：FOC 重新对齐并作废旧零点，M3 清故障，整批校验不误触发。 */
+static void prv_check_recover(void) {
+    /* FOC 故障触发一次对齐，零点立即失效，重复号只回放原结果。 */
+    prv_begin();
+    s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .state = FOC_STATE_FAULT };
+    stand_motion_sample();
+    assert(!prv_ready(&s_stand.axes[0]));
+    const stand_header_t recover = { .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 1U };
+    prv_send(recover, (const uint8_t[]){0}, 0U);
+    assert((prv_find_result(2U).phase == STAND_DONE) && (prv_find_result(2U).request.mask == 1U));
+    assert((s_align_count[0] == 1U) && !s_stand.axes[0].zero);
+    prv_drain();
+    prv_send(recover, (const uint8_t[]){0}, 0U);
+    assert(prv_find_result(2U).phase == STAND_DONE);
+    assert(s_align_count[0] == 1U);
+    prv_drain();
+
+    /* 对齐中再次恢复或发起运动都必须拒绝，完成后重新捕获零点恢复就绪。 */
+    s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .state = FOC_STATE_ALIGNING };
+    prv_tick(5000);
+    assert(s_stand.axes[0].feedback.aligning);
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 1U },
+             (const uint8_t[]){0}, 0U);
+    assert((prv_find_result(3U).phase == STAND_REJECTED) && (prv_find_result(3U).reason == STAND_BUSY) &&
+           (prv_find_result(3U).cause == 1U));
+    assert(s_align_count[0] == 1U);
+    prv_drain();
+    const uint8_t track[] = { STAND_TRACK };
+    prv_send((stand_header_t){ .command = STAND_MOVE, .sid = 1U, .id = 4U, .mask = 1U }, track, 1U);
+    assert((prv_find_result(4U).phase == STAND_REJECTED) && (prv_find_result(4U).reason == STAND_NOT_READY));
+    prv_drain();
+    s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .aligned = true, .feedback_valid = true,
+                                 .foc_ok = true, .magnet_status = 0x20U };
+    prv_tick(5000);
+    assert(s_stand.axes[0].zero && prv_ready(&s_stand.axes[0]));
+    /* 健康轴恢复为空操作，不重复触发对齐。 */
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 5U, .mask = 1U },
+             (const uint8_t[]){0}, 0U);
+    assert(prv_find_result(5U).phase == STAND_DONE);
+    assert(s_align_count[0] == 1U);
+    prv_drain();
+
+    /* M3 驱动故障通过 STOP 清除；反馈类故障无法由恢复命令修复。 */
+    prv_begin();
+    s_brushed.state = BRUSHED_STATE_FAULT;
+    stand_motion_sample();
+    assert(!prv_ready(&s_stand.axes[1]));
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 2U },
+             (const uint8_t[]){0}, 0U);
+    assert(prv_find_result(2U).phase == STAND_DONE);
+    assert(s_brushed_stop_count == 1U);
+    prv_drain();
+    s_brushed.state = BRUSHED_STATE_IDLE;
+    prv_tick(5000);
+    assert(prv_ready(&s_stand.axes[1]));
+    s_brushed.state = BRUSHED_STATE_FAULT;
+    s_brushed.encoder_ok = false;
+    stand_motion_sample();
+    assert(s_stand.axes[1].feedback.fault == STAND_FEEDBACK);
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 2U },
+             (const uint8_t[]){0}, 0U);
+    assert((prv_find_result(3U).phase == STAND_REJECTED) &&
+           (prv_find_result(3U).reason == STAND_NOT_READY) && (prv_find_result(3U).cause == 2U));
+    assert(s_brushed_stop_count == 1U);
+    prv_drain();
+
+    /* 选中轴被运动组占用时整笔拒绝，不触发其他轴的恢复动作。 */
+    prv_begin();
+    prv_run_group(2U, 1U, STAND_VELOCITY);
+    s_brushed.state = BRUSHED_STATE_FAULT;
+    stand_motion_sample();
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 3U },
+             (const uint8_t[]){0}, 0U);
+    assert((prv_find_result(3U).phase == STAND_REJECTED) && (prv_find_result(3U).reason == STAND_BUSY) &&
+           (prv_find_result(3U).cause == 1U));
+    assert((s_align_count[0] == 0U) && (s_brushed_stop_count == 0U));
+    prv_drain();
+
+    /* 首个有效心跳前与非法正文都拒绝。 */
+    prv_begin();
+    s_stand.beat = 0U;
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 7U },
+             (const uint8_t[]){0}, 0U);
+    assert((prv_find_result(2U).phase == STAND_REJECTED) &&
+           (prv_find_result(2U).reason == STAND_BAD_SESSION));
+    prv_drain();
+    s_stand.beat = 1U;
+    prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 1U },
+             (const uint8_t[]){1U}, 1U);
+    assert((prv_find_result(3U).phase == STAND_REJECTED) && (prv_find_result(3U).reason == STAND_FORMAT));
+    prv_drain();
+}
+
 /* M3 内部正方向已统一为抬头，BLE pitch 必须直接映射命令与反馈。 */
 static void prv_check_pitch_direction(void) {
     const int32_t targets_cdeg[] = { 3000, -3000 };
@@ -532,6 +641,7 @@ int main(void) {
     prv_check_leases();
     prv_check_fault_and_hold();
     prv_check_preparation_cancel();
+    prv_check_recover();
     APP_LOGI(TAG, "%s\n", "BLE v3 motion tests passed");
     return 0;
 }
