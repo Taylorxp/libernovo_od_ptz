@@ -1238,8 +1238,11 @@ static void prv_finish_ble_motion(foc_motor_instance_t* motor, bool measured) {
         foc_motion_reset(&runtime->motion, runtime->control_angle);
         foc_motion_configure_position(&runtime->motion, runtime->control_angle, runtime->target);
         runtime->position_time_scale = FOC_MOTION_TIME_SCALE_MAX;
-        (void)foc_pid_reset(&motor->velocity_pid);
-        (void)foc_pid_reset(&motor->angle_pid);
+        /* 自然到位保留带载保持所需的环路状态；只有中止重建目标时清除旧累积量。 */
+        if (runtime->end_action == FOC_END_MEASURED) {
+            (void)foc_pid_reset(&motor->velocity_pid);
+            (void)foc_pid_reset(&motor->angle_pid);
+        }
     } else if (running || (runtime->state == FOC_STATE_ALIGNING)) {
         const bool invalid = position && !valid;
         prv_stop_with_reason(motor, invalid ? "invalid hold feedback" : "BLE disable",
