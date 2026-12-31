@@ -1,5 +1,11 @@
 # 坑点记录
 
+## 2026-12-31 BLE v3 重复事务回放后又返回 STALE_ID（已修改，待验证）
+
+- 现象与原因　静态审查发现，重复发送已有记录的事务时，`prv_register` 调用 `prv_replay` 后的判断体为空。队列有余量时，同一编号会排入原 D0 和额外的 REJECTED / STALE_ID。原事务尚在等待受理或停止确认时也可能提前收到错误拒绝。
+- 处理与证据　`main/stand/stand_motion.c` 中 `stand_motion_handle_frame → prv_register → prv_replay` 对 OK、BUSY 直接返回 false，阻止继续分发和追加拒绝。只有 NO_RECORD 走旧号拒绝路径。协议依据见 [v3 §2.3 和 §9](../docs/PTZ_STAND_BLE_3AXIS.md)。
+- 验证与遗留风险　已检查 C 语法和分支顺序。主机回归用例通过 `prv_find_result` 检查同号待发结果是否唯一，并核对模拟后端停止次数。用例尚未编译运行。拥塞时回放仍可能无法入队，App 应以新请求号发 C6 查询原号。跨会话或超出最近 8 条终态记录的查询不保证能找回结果。
+
 ## 2026-12-31 仅在 BLE 层反向导致串口网页与 PTZ 方向不统一（已改为 M3 全局坐标，待实机验证）
 
 - 现象与原因　上一笔修改只把 BLE axis1 `sign` 设为 -1，BLE 正值抬头后，`foc_debug.html`、USB M3 和 PTZ 仍使用原 M3 坐标，正值继续低头。根因是方向语义修在单一协议入口，而多个控制入口共用 M3 原始位置、速度和占空比方向。

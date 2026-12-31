@@ -1,5 +1,16 @@
 # 当前状态
 
+## 2026-12-31 BLE v3 重复请求回执一致性（已修改，待主机及实机验证）
+
+- `main/stand/stand_motion.c` 的 `prv_register` 在原结果已入队或暂时无法回放时直接结束处理。仅查无记录的旧号返回 STALE_ID。合法轨迹续片仍先放行，新号 C6 RESULT 查询仍独立处理。`stand_motion_init` 仅初始化时打印回放容量的调试日志。未改线格式、指令集、事件池、任务栈和电机控制。
+- `tools/stand_motion_test.c` 新增 `prv_check_duplicate_requests` 和 `prv_check_replay_history`，扩展 `prv_check_capacity`。覆盖待受理和运行中重复 MOVE、待确认和已完成的重复 STOP、旧请求与新运动隔离、C6 查询、续片、历史淘汰和拥塞恢复。
+- 两个 C 文件已通过 Tree-sitter 语法检查，已静态核对分支顺序、测试入口并执行 `git diff --check`。本次未编译或运行主机用例，未烧录、操作设备或合并。待验证重复请求仅返回原结果、后端动作不重复，以及断连抢停、M3 正方向和 FOC 到位保持。
+
+## 2026-12-31 BLE v3 合入与 App 接入审查（修复前基线）
+
+- GitLab 复核时，`origin/main` 为 `33ad667`，`feat/ble-v3-motion-groups` 本地与远程均为 `466a8f4`。前者是后者的祖先，分支领先 9 笔，可快进。以上提交不含本次工作区修复。
+- [v3 接入文档](../docs/PTZ_STAND_BLE_3AXIS.md) 可用于 App 开发联调。44 条 TX、52 条 RX 示例已离线核对方向、长度与 CRC。固件仅接收 C0～C6，通知为 D0～D2，main 的 14 个旧命令已退出当前接口，迁移见 §13.2。历史记录中的 A6 对应 v3 的 C2 模式 04 和 C3，视觉跟踪仅支持 yaw、pitch。C6 AXIS 返回的 D2 已含当前限速，仅读取时可省略 C5。BLE STOP 不清硬件故障。
+
 ## 2026-12-31 M3 全接口正方向统一为抬头（代码与文档已改，待测试和实机验证）
 
 - 用户确认将 USB 串口 M3、`foc_debug.html`、PTZ tilt 与 BLE pitch 全部统一为正值抬头。本记录取代上一笔“仅 BLE 取反、USB 原始坐标不变”的方向方案；M3 控制层现在直接定义逻辑正方向为抬头，各入口不再分别取反。

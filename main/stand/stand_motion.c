@@ -1206,8 +1206,9 @@ static bool prv_register(const stand_frame_t* frame, bool open) {
         if ((request.command == STAND_MOVE) && (request.id == s_stand.upload.header.id)) {
             return true;
         }
-        const uint8_t replay = prv_replay(request.id);
-        if (replay != STAND_NO_RECORD) {
+        /* 已回放或暂时无法回放的请求都不能再拒绝，只有查无记录的旧号才返回 STALE_ID。 */
+        if (prv_replay(request.id) != STAND_NO_RECORD) {
+            return false;
         }
     }
     if (!prv_queue((stand_event_t){ .request = request, .phase = STAND_REJECTED,
@@ -1747,6 +1748,8 @@ esp_err_t stand_motion_init(void) {
         s_stand.axes[2].sign = 1;
         s_stand.axes[2].track_sign = 1;
         s_stand.initialized = true;
+        /* 只在初始化时记录回放容量，避免重复请求触发高频打印。 */
+        APP_LOGD(TAG, "Duplicate request replay enabled, terminal history=%u", (unsigned)STAND_HISTORY);
         APP_LOGI(TAG, "BLE v3 groups ready, static bytes=%u axis signs=%d/%d/%d",
                  (unsigned)sizeof(s_stand), s_stand.axes[0].sign, s_stand.axes[1].sign,
                  s_stand.axes[2].sign);

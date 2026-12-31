@@ -232,6 +232,82 @@ static void prv_request_stop(uint32_t id, uint8_t mask) {
              (const uint8_t[]){0}, 0U);
 }
 
+/* 从受理到停机重发同一请求。prv_find_result 同时检查该编号只有一条待发回执。 */
+static void prv_check_duplicate_requests(void) {
+    prv_begin();
+    const stand_header_t move = { .command = STAND_MOVE, .sid = 1U, .id = 2U, .mask = 1U };
+    const uint8_t body[] = { STAND_TRACK };
+    prv_send(move, body, sizeof(body));
+    prv_send(move, body, sizeof(body));
+    assert(prv_find_result(move.id).phase == STAND_ACCEPTED);
+    prv_drain();
+    prv_tick(5000);
+    prv_tick(5000);
+    prv_drain();
+
+    /* 活动组只回放受理，不能重新进入准备阶段。 */
+    prv_send(move, body, sizeof(body));
+    assert(prv_find_result(move.id).phase == STAND_ACCEPTED);
+    const stand_group_t* active = prv_group(move.id);
+    assert((active != NULL) && (active->state == STAND_RUNNING));
+    prv_drain();
+    prv_request_stop(3U, 1U);
+    prv_request_stop(3U, 1U);
+    assert(prv_find_result(3U).phase == 0U);
+    assert(s_end_count[0] == 1U);
+    s_foc[0].ble_consumed = s_pending[0];
+    prv_tick(5000);
+    assert(prv_find_result(move.id).phase == STAND_CANCELLED);
+    assert(prv_find_result(3U).phase == STAND_DONE);
+    prv_drain();
+
+    /* 同一轴已接新任务，旧 STOP 只回放原范围，旧 MOVE 只回放原取消原因。 */
+    prv_run_group(4U, 1U, STAND_TRACK);
+    prv_request_stop(3U, 1U);
+    prv_send(move, body, sizeof(body));
+    const stand_event_t stopped = prv_find_result(3U);
+    const stand_event_t cancelled = prv_find_result(move.id);
+    assert((stopped.phase == STAND_DONE) && (stopped.request.mask == 1U));
+    assert((cancelled.phase == STAND_CANCELLED) && (cancelled.reason == STAND_STOPPED));
+    const stand_group_t* next = prv_group(4U);
+    assert((next != NULL) && (next->state == STAND_RUNNING) && (s_end_count[0] == 1U));
+    prv_drain();
+
+    /* 新号查询仍按原运动号返回结果。 */
+    const stand_header_t query = { .command = STAND_QUERY, .sid = 1U, .id = 5U };
+    const uint8_t lookup[] = { 3U, 2U, 0U, 0U, 0U };
+    prv_send(query, lookup, sizeof(lookup));
+    assert(prv_find_result(move.id).phase == STAND_CANCELLED);
+    assert(prv_find_result(query.id).phase == 0U);
+}
+
+/* 首片之后允许插入独立请求。续片沿用旧号，只有终态被淘汰后才拒绝该编号。 */
+static void prv_check_replay_history(void) {
+    prv_begin();
+    const stand_header_t move = { .command = STAND_MOVE, .sid = 1U, .id = 2U, .mask = 1U };
+    /* 单轴单点共 17 字节，第一片仅传点数，第二片传 100 ms 时刻和全零位置、切线。 */
+    const uint8_t first[] = { STAND_TRAJECTORY, 17U, 0U, 0U, 0U, 1U };
+    const uint8_t last[21] = { STAND_TRAJECTORY, 17U, 0U, 1U, 0U, 100U };
+    prv_send(move, first, sizeof(first));
+    assert(prv_find_result(move.id).phase == 0U);
+    prv_request_stop(3U, 4U);
+    prv_send(move, last, sizeof(last));
+    assert(prv_find_result(move.id).phase == STAND_ACCEPTED);
+    prv_request_stop(4U, 1U);
+    assert(prv_find_result(move.id).reason == STAND_STOPPED);
+    prv_drain();
+
+    /* 用独立的空闲停止事务覆盖历史，迟到的首片不能重新开传。 */
+    for (uint32_t id = 5U; id < 5U + STAND_HISTORY; ++id) {
+        prv_request_stop(id, 1U);
+        prv_drain();
+    }
+    prv_send(move, first, sizeof(first));
+    const stand_event_t stale = prv_find_result(move.id);
+    assert((stale.phase == STAND_REJECTED) && (stale.reason == STAND_STALE_ID));
+    assert(s_stand.upload.header.id == 0U);
+}
+
 /* 错号不能抢占登记，五次停止共用后端确认，独立 roll 始终继续。 */
 static void prv_check_overlap(void) {
     prv_begin();
@@ -332,8 +408,10 @@ static void prv_check_tracking(void) {
 /* 通知拥塞不得提交迟到的受理，也不能把失败回放当成功。 */
 static void prv_check_capacity(void) {
     prv_begin();
+    /* 拥塞前后重发完全相同的请求，核对原始超时结果。 */
+    const stand_header_t move = { .command = STAND_MOVE, .sid = 1U, .id = 2U, .mask = 1U };
     const uint8_t body[] = { STAND_TRACK };
-    prv_send((stand_header_t){ .command = STAND_MOVE, .sid = 1U, .id = 2U, .mask = 1U }, body, sizeof(body));
+    prv_send(move, body, sizeof(body));
     prv_tick(500000);
     assert(prv_find_result(2U).reason == STAND_ACK_TIMEOUT);
     assert(s_end_count[0] == 0U);
@@ -343,8 +421,15 @@ static void prv_check_capacity(void) {
         assert(s_stand.event_count <= STAND_EVENTS);
     }
     assert(prv_replay(2U) == STAND_BUSY);
+    /* 拥塞仅阻止回放，不能把已记录的超时改判为旧号或挤占停止名额。 */
+    const uint32_t dropped = s_stand.dropped;
+    prv_send(move, body, sizeof(body));
+    assert((prv_find_result(move.id).phase == 0U) && (s_stand.dropped == dropped));
     prv_request_stop(4U, 1U);
     assert(prv_find_result(4U).phase == STAND_DONE);
+    prv_drain();
+    prv_send(move, body, sizeof(body));
+    assert(prv_find_result(move.id).reason == STAND_ACK_TIMEOUT);
 }
 
 /* 单组授权和全局心跳分别到期，迟到的同号心跳不得复活会话。 */
@@ -434,6 +519,10 @@ static void prv_check_pitch_direction(void) {
 
 /* 每个用例重置模拟时钟、控制端和后端。 */
 int main(void) {
+    /* 先核对原号回放和历史淘汰，再验证其他运动路径。 */
+    prv_check_duplicate_requests();
+    prv_check_replay_history();
+    APP_LOGI(TAG, "%s\n", "BLE v3 duplicate request and replay history checks passed");
     prv_check_pitch_direction();
     prv_check_overlap();
     prv_check_generation();
