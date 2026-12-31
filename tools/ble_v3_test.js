@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const base = path.resolve(__dirname, '..');
 const doc = fs.readFileSync(path.join(base, 'docs/PTZ_STAND_BLE_3AXIS.md'), 'utf8');
 const frames = Array.from(doc.matchAll(/^(TX|RX)  (A5[ 0-9A-F]+)\r?$/gm));
-assert.equal(frames.length, 96);
+assert.equal(frames.length, 100);
 
 /* 从实际页面提取纯协议层，逐字节比对生成值和规范向量。 */
 function checkPage(file) {
@@ -59,8 +59,8 @@ function checkPage(file) {
     bytes[bytes.length - 1] ^= 1;
     assert.throws(() => p.unpack(bytes));
   }
-  assert.equal(tx,44);
-  assert.equal(rx,52);
+  assert.equal(tx,46);
+  assert.equal(rx,54);
   assert.equal(fragments,4);
   const max = p.move({mode:2,mask:7,inputs:Array.from({length:8}, (_, i) => [i+1,...Array(9).fill(0)])});
   assert.equal(max.length,14);
@@ -71,7 +71,11 @@ function checkPage(file) {
   assert.throws(() => p.move({mode:2,mask:1,inputs:[[100,0,0,1]]}));
   assert.throws(() => p.move({mode:2,mask:1,inputs:[[100,0,0,0],[99,1,0,0]]}));
   assert.throws(() => p.i32(2147483648));
-  console.log('%s passed: %d TX, %d RX, %d maximum-size fragments', file, tx, rx, max.length);
+  const recover = p.decode(p.parseHex('A5 D0 0B 34 12 5B 00 00 00 01 C7 02 00 00 BC'));
+  assert.equal(recover.original, p.C.RECOVER);
+  assert.equal(recover.phase, 2);
+  assert.equal(p.hex(p.encode({cmd:p.C.RECOVER,sid:4660,id:91,mask:1})), 'A5 C7 07 34 12 5B 00 00 00 01 89');
+  console.log('%s passed: %d TX, %d RX, %d maximum-size fragments, C7 recover', file, tx, rx, max.length);
   return core;
 }
 /* 执行页面自己的收发、调度和状态机。只替换 DOM、单调时钟和蓝牙写端，无第三方依赖。 */
@@ -97,7 +101,7 @@ function controller(file) {
     tx = write;
     rx = {};
     window.test = {open, start, stop, close, tick, heartbeat, update, reset, blocked, requests, queries, archive,
-      setLimit, details, renderAxis, records, query, unknown, limitPending, ready, sendNotification(bytes) {
+      setLimit, recover, details, renderAxis, records, query, unknown, limitPending, ready, sendNotification(bytes) {
         rx.value = bytes;
         receive({target:rx});
       }};
@@ -301,6 +305,22 @@ async function checkLimits(file) {
   assert.ok(!c.ready());
 }
 
+/* C7 恢复只发送轴掩码，收到 DONE 即结束本事务，最终状态由轴详情确认。 */
+async function checkRecover(file) {
+  const c = controller(file);
+  await c.handshake();
+  c.recover(7);
+  await c.flush();
+  const wire = c.writes.at(-1);
+  assert.equal(wire.cmd,c.p.C.RECOVER);
+  assert.equal(wire.mask,7);
+  assert.equal(wire.body.length,0);
+  c.result(wire,2);
+  assert.equal(c.requests.get(wire.id).phase,'DONE');
+  assert.throws(() => c.recover(0));
+  assert.throws(() => c.recover(8));
+}
+
 /* 新 STOP 先确认时，旧事务后到的失败仍展示，但不能重新锁住已经确认的范围。 */
 async function checkOutOfOrder(file) {
   const c = controller(file);
@@ -378,7 +398,8 @@ async function main() {
     await checkResults(file);
     await checkLimits(file);
     await checkOutOfOrder(file);
-    console.log('%s passed: 105 stop combinations, queue errors, result locks, limits, snapshots',file);
+    await checkRecover(file);
+    console.log('%s passed: 105 stop combinations, queue errors, result locks, limits, snapshots, C7 recover',file);
   }
   await checkChoreo();
   console.log('Desktop choreography isolation passed');
