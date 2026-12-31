@@ -1,5 +1,12 @@
 # 当前状态
 
+## 2026-12-31 BLE pitch 实机方向修正（代码与文档已改，待主机测试和实机验证）
+
+- 用户接入机构后实测 BLE pitch `+30°` 低头、`-30°` 抬头，与协议“正角度抬头”的定义相反。`stand_motion_init` 现将 axis1 的电机坐标系数改为 `-1`，位置/速度目标、实测位置和实测速度继续共用该系数；M3 PWM 真值表、编码器默认 `inv=1` 和位置闭环均未修改，USB PTZ/M3 原始坐标也不变。
+- `stand_axis_t` 新增独立的 `track_sign`，避免电机坐标取反连带改变 A6 视觉方向。yaw/pitch/roll 的跟踪系数分别为 `-1/+1/+1`，保持 offY>0 时 pitch 协议角增大并抬头。每轴新增 1 字节声明，三轴合计 3 字节，结构体对齐后的实际静态区变化以初始化日志和 map 为准；未新增任务、队列、锁或动态内存。
+- `tools/stand_motion_test.c` 新增 `prv_check_pitch_direction`，覆盖 BLE pitch ±30° 到 M3 内部 ∓0.5235987756 rad 的转换及反向反馈换算；现有 `prv_check_tracking` 继续约束 offY>0 时 pitch 跟踪目标增大。按项目约定本轮未编译或运行测试，未烧录、监视或操作设备。
+- 同步更新 `AGENTS.md`、`docs/PTZ_STAND_BLE_3AXIS.md` 和 `docs/PTZ_STAND_BLE_NRF_CONNECT_TEST.md` 的 pitch 映射说明。待主机运动测试、固件构建和实机小角度验证：先用 ±1° 或 ±5° 确认正角度抬头且反馈增大、负角度低头且反馈减小，同时复测 A6 offY>0 抬头，再验证 ±30°。
+
 ## 2026-12-30 BLE v3 控制一致性复查（15 项已按确认方案修改，固件待编译和实测）
 
 - 保持 [BLE v3 线协议](../docs/PTZ_STAND_BLE_3AXIS.md) 和 USB 文本接口不变。以下记录取代上一轮对停止确认、事件容量、样本回显及内存的估计。

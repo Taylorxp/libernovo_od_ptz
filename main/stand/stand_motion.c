@@ -98,7 +98,8 @@ typedef struct {
     uint32_t last_sample_ms;
     uint32_t signature;
     uint16_t limit;
-    int8_t sign;
+    int8_t sign;                /*!< 协议位置/速度与电机坐标之间的方向系数。 */
+    int8_t track_sign;          /*!< 视觉偏差与协议角速度之间的独立方向系数。 */
     uint8_t bit;
     uint8_t motor_id;
     uint8_t count;
@@ -162,7 +163,7 @@ static uint32_t prv_now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000LL);
 }
 
-/* 从电机坐标换算到协议坐标，M1 只在设备端取反。 */
+/* 从电机坐标换算到协议坐标，M1 与 M3 按实机方向在设备端取反。 */
 static double prv_measured(const stand_axis_t* axis) {
     return axis->sign * (axis->feedback.angle_rad - axis->zero_rad) * STAND_RAD_TO_CDEG;
 }
@@ -951,7 +952,8 @@ static void prv_integrate_track(stand_group_t* group, int64_t until_us) {
             continue;
         }
         const double cap = fmin(3800.0, axis->limit * 600.0);
-        const double speed = fmax(-cap, fmin(cap, axis->sign * 2.5 * offset));
+        /* 跟踪偏差方向独立于电机坐标映射，pitch 取反后仍保持 offY>0 抬头。 */
+        const double speed = fmax(-cap, fmin(cap, axis->track_sign * 2.5 * offset));
         axis->track_cdeg += speed * seconds;
     }
 }
@@ -1734,14 +1736,20 @@ esp_err_t stand_motion_init(void) {
         /* 静态区已清零，只填硬件映射，避免在栈上产生整轴临时副本。 */
         s_stand.axes[0].bit = 1U;
         s_stand.axes[0].sign = -1;
+        s_stand.axes[0].track_sign = -1;
         s_stand.axes[1].bit = 2U;
         s_stand.axes[1].is_brushed = true;
-        s_stand.axes[1].sign = 1;
+        /* 实机 M3 编码器正向对应低头，BLE pitch 正方向统一定义为抬头。 */
+        s_stand.axes[1].sign = -1;
+        s_stand.axes[1].track_sign = 1;
         s_stand.axes[2].bit = 4U;
         s_stand.axes[2].motor_id = 1U;
         s_stand.axes[2].sign = 1;
+        s_stand.axes[2].track_sign = 1;
         s_stand.initialized = true;
-        APP_LOGI(TAG, "BLE v3 groups ready, static bytes=%u", (unsigned)sizeof(s_stand));
+        APP_LOGI(TAG, "BLE v3 groups ready, static bytes=%u axis signs=%d/%d/%d",
+                 (unsigned)sizeof(s_stand), s_stand.axes[0].sign, s_stand.axes[1].sign,
+                 s_stand.axes[2].sign);
     }
     return ESP_OK;
 }

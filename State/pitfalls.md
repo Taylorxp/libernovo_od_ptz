@@ -1,5 +1,12 @@
 # 坑点记录
 
+## 2026-12-31 BLE pitch 电机坐标与机构抬头方向相反（已修改，待实机验证）
+
+- 现象与原因　用户接入机构后实测 BLE pitch `+30°` 低头、`-30°` 抬头。原 `stand_motion_init` 将 axis1 `sign` 设为 `+1`，而当前机构中 M3 编码器正向对应低头，导致协议正方向与抬头定义相反；M3 位置环仍按编码器误差正常闭环，不是需要单独翻转 PWM 或编码器的故障。
+- 解决过程　仅在 BLE 坐标边界将 axis1 `sign` 改为 `-1`，使命令和反馈同时反向，保留 `brushed_driver`、`brushed_encoder` 与位置闭环不变。完整链路复查发现 A6 跟踪曾复用该 `sign` 计算视觉偏差，故新增独立 `track_sign`，保持 offY>0 时 pitch 协议目标增大，避免修复定位方向时反转视觉跟踪。
+- 证据与验证　命令换算见 `prv_apply_axis`，反馈换算见 `prv_measured`，跟踪换算见 `prv_integrate_track`。新增 `prv_check_pitch_direction` 覆盖 ±30° 命令与反馈符号，现有 `prv_check_tracking` 覆盖跟踪方向；按项目约定尚未编译运行这些测试，实际机构方向仍待小角度验证。
+- 当前状态与风险　代码、协议文档和测试已修改，未烧录或操作设备。只翻转 PWM 或只执行 `M3 ENCINV` 会破坏输出与反馈的符号一致性，可能形成位置正反馈，禁止用它们代替本次协议映射修改。USB PTZ/M3 原始坐标保持原义，本次仅改变 BLE pitch 坐标。
+
 ## 2026-12-30 BLE v3 一致性检查 P0、P1、P2（已修改，尚未进行固件运行验证）
 
 - P0-1　旧 CLOSE 收尾可能清除溢出后重开的 sid。原来完成停止时直接释放当前会话。现在以订阅切换清理、旧组收尾屏障、原 sid 匹配和有效组心跳校验共同隔离。证据见 `stand_motion_set_link`、`prv_open`、`prv_finish_stop` 和主机用例 `prv_check_generation`。

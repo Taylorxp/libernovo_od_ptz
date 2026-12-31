@@ -408,8 +408,33 @@ static void prv_check_preparation_cancel(void) {
     assert(!s_foc[0].is_enabled && !s_brushed.is_enabled);
 }
 
+/* pitch 协议正方向必须对应抬头，防止实机方向标定被后续轴映射修改破坏。 */
+static void prv_check_pitch_direction(void) {
+    const int32_t targets_cdeg[] = { 3000, -3000 };
+    const double motor_targets_rad[] = { -0.5235987756, 0.5235987756 };
+    for (uint8_t i = 0U; i < 2U; ++i) {
+        prv_begin();
+        uint8_t body[10] = { STAND_POSITION, 1U, 100U, 0U, 0U, 0U };
+        stand_write_u32(body + 6U, (uint32_t)targets_cdeg[i]);
+        prv_send((stand_header_t){ .command = STAND_MOVE, .sid = 1U, .id = 2U, .mask = 2U },
+                 body, sizeof(body));
+        assert(prv_find_result(2U).phase == STAND_ACCEPTED);
+        prv_drain();
+        prv_tick(5000);
+        prv_tick(5000);
+        assert(prv_group(2U) && (prv_group(2U)->state == STAND_RUNNING));
+        prv_tick(100000);
+        assert(fabs(s_stand.axes[1].demand - targets_cdeg[i]) < 0.001);
+        assert(fabs(s_brushed.target - motor_targets_rad[i]) < 1.0e-6);
+        s_brushed.position_rad = motor_targets_rad[i];
+        stand_motion_sample();
+        assert(fabs(prv_measured(&s_stand.axes[1]) - targets_cdeg[i]) < 0.001);
+    }
+}
+
 /* 每个用例重置模拟时钟、控制端和后端。 */
 int main(void) {
+    prv_check_pitch_direction();
     prv_check_overlap();
     prv_check_generation();
     prv_check_deadlines();

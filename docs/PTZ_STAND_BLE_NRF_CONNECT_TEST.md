@@ -20,7 +20,7 @@
 | NUS Service | `6E400001-B5A3-F393-E0A9-E50E24DCCA9E` |
 | Write（RX）特征 | `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`（Write / Write Without Response） |
 | Notify（TX）特征 | `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`（Notify） |
-| 轴映射 | axis0/yaw → M1（pan），符号取反；axis1/pitch → M3（tilt），axis2/roll → M2（roll），二者直接映射 |
+| 轴映射 | axis0/yaw → M1（pan），符号取反；axis1/pitch → M3（tilt），符号取反且协议正向为抬头；axis2/roll → M2（roll），直接映射 |
 | 线协议帧 | `[0xA5][cmd:u8][len:u8][payload:len][crc8:u8]`，CRC-8/MAXIM（多项式 0x8C、初值 0、无最终异或） |
 
 单位：位置 `cdeg`（100 cdeg = 1°），角速度 `cdps`（cdeg/s），所有多字节字段小端。
