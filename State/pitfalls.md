@@ -1,5 +1,11 @@
 # 坑点记录
 
+## 2026-12-31 纯 BLE 场景下电机故障/未对齐无恢复入口（已新增 C7 RECOVER，待实机验证）
+
+- 现象与原因　上电或运行后 FOC/M3 进入 FAULT、对齐失败或尚未捕获零点时，`prv_ready` 为 false；BLE v3 只调用 `foc_motor_end_motion`/`set_enabled(false)`/`brushed_motor_end_motion` 等保留故障的接口，重新探测对齐全在 `foc_motor_request_align`，M3 清故障在 `brushed_motor_stop`，此前仅串口和 PTZ 编排调用。
+- 处理　新增 C7 RECOVER：FOC 未就绪轴请求重新对齐并立即清除协议零点；M3 可清除故障请求 `brushed_motor_stop`；健康轴跳过。整笔先检查占用/隔离/对齐中（BUSY）和 M3 不可恢复反馈故障（NOT_READY）。D0 DONE 只表示动作已下发，App 须继续看 D2/C6 直到 ready=1 或新 fault。
+- 风险与边界　FOC 重新对齐约 2.7 s 且会实际转动电机，App 必须先确认机械余量；M3 电流未回落时保持 FAULT；底层驱动/编码器初始化失败仍需重启或检修，C7 不能恢复。重复请求号只回放原 DONE，不重复触发。验证见 `State/current.md` 对应条目。
+
 ## 2026-12-31 BLE v3 重复事务回放后又返回 STALE_ID（已修改，待验证）
 
 - 现象与原因　静态审查发现，重复发送已有记录的事务时，`prv_register` 调用 `prv_replay` 后的判断体为空。队列有余量时，同一编号会排入原 D0 和额外的 REJECTED / STALE_ID。原事务尚在等待受理或停止确认时也可能提前收到错误拒绝。

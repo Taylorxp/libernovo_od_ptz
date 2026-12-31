@@ -1,5 +1,13 @@
 # 当前状态
 
+## 2026-12-31 新增 BLE v3 C7 RECOVER 恢复命令（已修改，待编译和实机验证）
+
+- 问题：上电或运行后轴处于 FAULT、未对齐或零点未建立时，BLE v3 没有恢复路径；原有恢复入口只在 USB 串口（`M1/M2 ALIGN`、`M1/M2 STOP`、`M3 STOP`），BLE STOP 明确保留硬件故障。
+- 协议：新增 `C7 RECOVER`（0xC7），`mask=01~07`、正文为空、整帧 11 B，需首个有效心跳。整批原子校验：轴被运动组占用/停止中/隔离/对齐中返回 `REJECTED / BUSY`，M3 无可清除故障（`FEEDBACK` 或未故障）返回 `REJECTED / NOT_READY`，均不触发其他轴。FOC 未就绪轴调用 `foc_motor_request_align` 并立即作废旧零点；M3 可清除故障调用 `brushed_motor_stop`；健康轴跳过。成功只回 D0 DONE（表示动作已下发，不代表就绪），最终状态看 D2 AXIS / C6 AXIS 的 ready、zero、state、fault。
+- 固件：`main/stand/stand_frame.h/.c` 增加命令字和帧校验；`main/stand/stand_motion.c` 新增 `prv_recover`，`stand_motion_handle_frame` 放行 C7 并加入首心跳门槛；`main/ble/stand_ble.c` 写入入口的上限同步放行到 `STAND_RECOVER`，否则 C7 会被 BLE 回调静默丢弃。不改运动组、STOP 语义和现有零点捕获。
+- 文档与工具：`docs/PTZ_STAND_BLE_3AXIS.md` 新增 §10 C7（原 §10~§13 顺延为 §11~§14，并同步代码注释和文内引用），示例增至 46 TX / 54 RX；两份 `tools/ble_debug.html` 支持 C7 编解码、原始帧发送和每轴“恢复”按钮；`tools/ble_v3_test.js` 增加 C7 向量和控制器用例；`tools/stand_motion_test.c` 增加 `prv_check_recover` 及恢复 API 桩。
+- 验证：`node tools/ble_v3_test.js` 离线通过（两份页面 46 TX/54 RX 向量、控制器 C7 用例、105 停止组合与既有回归）；两份页面内联脚本 `node --check` 通过；`git diff --check` 通过。未编译或运行 C 主机用例，未烧录或操作设备。待验证真实 BLE 下 C7 触发 FOC 对齐、M3 故障清除、拒绝路径和 D2/D1 状态变化。
+
 ## 2026-12-31 BLE v3 重复请求回执一致性（已修改，待主机及实机验证）
 
 - `main/stand/stand_motion.c` 的 `prv_register` 在原结果已入队或暂时无法回放时直接结束处理。仅查无记录的旧号返回 STALE_ID。合法轨迹续片仍先放行，新号 C6 RESULT 查询仍独立处理。`stand_motion_init` 仅初始化时打印回放容量的调试日志。未改线格式、指令集、事件池、任务栈和电机控制。
