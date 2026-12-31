@@ -6,7 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-#include "../main/stand/stand_motion.c"
+#include "../components/application/domain/stand_motion.c"
 
 static int64_t s_now_us;
 static foc_telemetry_t s_foc[2];
@@ -189,8 +189,8 @@ static void prv_drain(void) {
 /* 读取未发的业务回执，主动 D2 不参与判断。 */
 static stand_event_t prv_find_result(uint32_t id) {
     stand_event_t found = {0};
-    for (uint8_t i = 0; i < s_stand.event_count; ++i) {
-        const stand_event_t* event = &s_stand.slots[i].event;
+    for (uint8_t i = 0; i < stand_.event_count; ++i) {
+        const stand_event_t* event = &stand_.slots[i].event;
         if (!event->detail && (event->request.id == id)) {
             assert(found.request.id == 0U);
             found = *event;
@@ -201,7 +201,7 @@ static stand_event_t prv_find_result(uint32_t id) {
 
 /* 每个用例都从新订阅及有效首个心跳开始。 */
 static void prv_begin(void) {
-    memset(&s_stand, 0, sizeof(s_stand));
+    memset(&stand_, 0, sizeof(stand_));
     memset(s_pending, 0, sizeof(s_pending));
     memset(s_end_count, 0, sizeof(s_end_count));
     memset(s_heartbeats, 0, sizeof(s_heartbeats));
@@ -216,7 +216,7 @@ static void prv_begin(void) {
     stand_motion_set_link(true, false);
     stand_motion_sample();
     prv_session_open(1U);
-    assert(s_stand.sid == 1U);
+    assert(stand_.sid == 1U);
     prv_send((stand_header_t){ .command = STAND_HEARTBEAT, .sid = 1U, .id = 1U }, (const uint8_t[]){0}, 0U);
     prv_drain();
 }
@@ -320,7 +320,7 @@ static void prv_check_replay_history(void) {
     prv_send(move, first, sizeof(first));
     const stand_event_t stale = prv_find_result(move.id);
     assert((stale.phase == STAND_REJECTED) && (stale.reason == STAND_STALE_ID));
-    assert(s_stand.upload.header.id == 0U);
+    assert(stand_.upload.header.id == 0U);
 }
 
 /* 错号不能抢占登记，五次停止共用后端确认，独立 roll 始终继续。 */
@@ -368,9 +368,9 @@ static void prv_check_generation(void) {
     prv_tick(5000);
     assert(s_heartbeats[0] == before);
     prv_session_open(5U);
-    assert(s_stand.sid == 2U);
+    assert(stand_.sid == 2U);
     prv_tick(1000000);
-    assert(s_stand.sid == 0U);
+    assert(stand_.sid == 0U);
 }
 
 /* 自然收尾被主动停止命中，未回传序号必须等待完整期限。 */
@@ -386,11 +386,11 @@ static void prv_check_deadlines(void) {
     prv_tick(1);
     assert(prv_find_result(3U).reason == STAND_STOP_UNCONFIRMED);
     assert(prv_find_result(3U).cause == 2U);
-    assert(s_stand.axes[1].isolated);
-    assert(!s_stand.axes[0].isolated);
+    assert(stand_.axes[1].isolated);
+    assert(!stand_.axes[0].isolated);
     s_brushed.ble_consumed = s_pending[1];
     prv_tick(5000);
-    assert(!s_stand.axes[1].isolated);
+    assert(!stand_.axes[1].isolated);
 }
 
 /* 相邻样本分段积分，同组两个后端都消费后才能回显第一份样本。 */
@@ -416,8 +416,8 @@ static void prv_check_tracking(void) {
     prv_tick(5000);
     assert(prv_group(2U)->applied == 1U);
     assert(s_pending[1] != first);
-    assert(fabs(s_stand.axes[1].demand - 22.0) < 0.001);
-    assert(fabs(s_stand.axes[0].demand + 22.0) < 0.001);
+    assert(fabs(stand_.axes[1].demand - 22.0) < 0.001);
+    assert(fabs(stand_.axes[0].demand + 22.0) < 0.001);
 }
 
 /* 通知拥塞不得提交迟到的受理，也不能把失败回放当成功。 */
@@ -433,13 +433,13 @@ static void prv_check_capacity(void) {
     prv_drain();
     const stand_header_t query = { .command = STAND_QUERY, .sid = 1U, .id = 3U, .mask = 1U };
     while (prv_detail(query, 2U)) {
-        assert(s_stand.event_count <= STAND_EVENTS);
+        assert(stand_.event_count <= STAND_EVENTS);
     }
     assert(prv_replay(2U) == STAND_BUSY);
     /* 拥塞仅阻止回放，不能把已记录的超时改判为旧号或挤占停止名额。 */
-    const uint32_t dropped = s_stand.dropped;
+    const uint32_t dropped = stand_.dropped;
     prv_send(move, body, sizeof(body));
-    assert((prv_find_result(move.id).phase == 0U) && (s_stand.dropped == dropped));
+    assert((prv_find_result(move.id).phase == 0U) && (stand_.dropped == dropped));
     prv_request_stop(4U, 1U);
     assert(prv_find_result(4U).phase == STAND_DONE);
     prv_drain();
@@ -465,10 +465,10 @@ static void prv_check_leases(void) {
     prv_tick(5000);
     assert(prv_find_result(2U).reason == STAND_AUTH_TIMEOUT);
     prv_tick(495000);
-    assert(s_stand.sid == 0U);
-    assert(s_stand.axes[2].owner->reason == STAND_HEARTBEAT_TIMEOUT);
+    assert(stand_.sid == 0U);
+    assert(stand_.axes[2].owner->reason == STAND_HEARTBEAT_TIMEOUT);
     prv_send(beat, keep, sizeof(keep));
-    assert(!s_stand.sid);
+    assert(!stand_.sid);
 }
 
 /* 局部故障优先于 STOP，正常保持和孤立组不受影响。 */
@@ -487,8 +487,8 @@ static void prv_check_fault_and_hold(void) {
     assert(prv_find_result(2U).phase == STAND_FAILED);
     assert(prv_find_result(2U).cause == 2U);
     assert(prv_find_result(4U).phase == STAND_DONE);
-    assert(s_stand.axes[0].holding);
-    assert(fabs(s_stand.axes[0].motor_target - 0.6) < 0.001);
+    assert(stand_.axes[0].holding);
+    assert(fabs(stand_.axes[0].motor_target - 0.6) < 0.001);
     assert(prv_group(3U)->state == STAND_RUNNING);
 }
 
@@ -503,7 +503,7 @@ static void prv_check_preparation_cancel(void) {
     assert(prv_find_result(3U).request.mask == 0U);
     prv_drain();
     prv_tick(5000);
-    assert(!s_stand.axes[0].owner && !s_stand.axes[1].owner);
+    assert(!stand_.axes[0].owner && !stand_.axes[1].owner);
     assert(!s_end_count[0] && !s_end_count[1]);
     assert(!s_foc[0].is_enabled && !s_brushed.is_enabled);
 }
@@ -515,11 +515,11 @@ static void prv_check_recover(void) {
     prv_begin();
     s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .state = FOC_STATE_FAULT };
     stand_motion_sample();
-    assert(!prv_ready(&s_stand.axes[0]));
+    assert(!prv_ready(&stand_.axes[0]));
     const stand_header_t recover = { .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 1U };
     prv_send(recover, (const uint8_t[]){0}, 0U);
     assert((prv_find_result(2U).phase == STAND_DONE) && (prv_find_result(2U).request.mask == 1U));
-    assert((s_align_count[0] == 1U) && !s_stand.axes[0].zero);
+    assert((s_align_count[0] == 1U) && !stand_.axes[0].zero);
     prv_drain();
     prv_send(recover, (const uint8_t[]){0}, 0U);
     assert(prv_find_result(2U).phase == STAND_DONE);
@@ -529,7 +529,7 @@ static void prv_check_recover(void) {
     /* 对齐中再次恢复或发起运动都必须拒绝，完成后重新捕获零点恢复就绪。 */
     s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .state = FOC_STATE_ALIGNING };
     prv_tick(5000);
-    assert(s_stand.axes[0].feedback.aligning);
+    assert(stand_.axes[0].feedback.aligning);
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 1U },
              (const uint8_t[]){0}, 0U);
     assert((prv_find_result(3U).phase == STAND_REJECTED) && (prv_find_result(3U).reason == STAND_BUSY) &&
@@ -543,7 +543,7 @@ static void prv_check_recover(void) {
     s_foc[0] = (foc_telemetry_t){ .sensor_present = true, .aligned = true, .feedback_valid = true,
                                  .foc_ok = true, .magnet_status = 0x20U };
     prv_tick(5000);
-    assert(s_stand.axes[0].zero && prv_ready(&s_stand.axes[0]));
+    assert(stand_.axes[0].zero && prv_ready(&stand_.axes[0]));
     /* 健康轴恢复为空操作，不重复触发对齐。 */
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 5U, .mask = 1U },
              (const uint8_t[]){0}, 0U);
@@ -555,7 +555,7 @@ static void prv_check_recover(void) {
     prv_begin();
     s_brushed.state = BRUSHED_STATE_FAULT;
     stand_motion_sample();
-    assert(!prv_ready(&s_stand.axes[1]));
+    assert(!prv_ready(&stand_.axes[1]));
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 2U },
              (const uint8_t[]){0}, 0U);
     assert(prv_find_result(2U).phase == STAND_DONE);
@@ -563,11 +563,11 @@ static void prv_check_recover(void) {
     prv_drain();
     s_brushed.state = BRUSHED_STATE_IDLE;
     prv_tick(5000);
-    assert(prv_ready(&s_stand.axes[1]));
+    assert(prv_ready(&stand_.axes[1]));
     s_brushed.state = BRUSHED_STATE_FAULT;
     s_brushed.encoder_ok = false;
     stand_motion_sample();
-    assert(s_stand.axes[1].feedback.fault == STAND_FEEDBACK);
+    assert(stand_.axes[1].feedback.fault == STAND_FEEDBACK);
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 2U },
              (const uint8_t[]){0}, 0U);
     assert((prv_find_result(3U).phase == STAND_REJECTED) &&
@@ -589,13 +589,13 @@ static void prv_check_recover(void) {
 
     /* 首个有效心跳前与非法正文都拒绝。 */
     prv_begin();
-    s_stand.beat = 0U;
+    stand_.beat = 0U;
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 2U, .mask = 7U },
              (const uint8_t[]){0}, 0U);
     assert((prv_find_result(2U).phase == STAND_REJECTED) &&
            (prv_find_result(2U).reason == STAND_BAD_SESSION));
     prv_drain();
-    s_stand.beat = 1U;
+    stand_.beat = 1U;
     prv_send((stand_header_t){ .command = STAND_RECOVER, .sid = 1U, .id = 3U, .mask = 1U },
              (const uint8_t[]){1U}, 1U);
     assert((prv_find_result(3U).phase == STAND_REJECTED) && (prv_find_result(3U).reason == STAND_FORMAT));
@@ -618,11 +618,11 @@ static void prv_check_pitch_direction(void) {
         prv_tick(5000);
         assert(prv_group(2U) && (prv_group(2U)->state == STAND_RUNNING));
         prv_tick(100000);
-        assert(fabs(s_stand.axes[1].demand - targets_cdeg[i]) < 0.001);
+        assert(fabs(stand_.axes[1].demand - targets_cdeg[i]) < 0.001);
         assert(fabs(s_brushed.target - motor_targets_rad[i]) < 1.0e-6);
         s_brushed.position_rad = motor_targets_rad[i];
         stand_motion_sample();
-        assert(fabs(prv_measured(&s_stand.axes[1]) - targets_cdeg[i]) < 0.001);
+        assert(fabs(prv_measured(&stand_.axes[1]) - targets_cdeg[i]) < 0.001);
     }
 }
 
