@@ -33,7 +33,7 @@ flowchart LR
 
 | GPIO | 信号 / 功能 | 方向 | 外设资源 | 说明 | 代码来源 |
 | --- | --- | --- | --- | --- | --- |
-| GPIO1 | M3 编码器 ENC_A | 输入 | PCNT（通道 A 边沿） | 内部上拉（集电极开路输入），默认 ENC_A 超前为正方向 | `main/brushed/brushed_encoder.h` |
+| GPIO1 | M3 编码器 ENC_A | 输入 | PCNT（通道 A 边沿） | 内部上拉；当前机构 PWM2 抬头时原始计数增加，上电默认 `inv=0` | `main/brushed/brushed_encoder.h` |
 | GPIO2 | M3 编码器 ENC_B | 输入 | PCNT（通道 B 边沿） | 内部上拉，与 ENC_A 组成正交四倍频 | `main/brushed/brushed_encoder.h` |
 | GPIO3 | M2 AS5600 I2C SDA | 双向 | I2C port 1 | 与 GPIO8 组成独立 I2C 总线，400 kHz，从地址 0x36 | `main/foc_config.c` |
 | GPIO4 | M1 AS5600 I2C SCL | 输出 | I2C port 0 | 与 GPIO5 组成独立 I2C 总线，400 kHz，从地址 0x36 | `main/foc_config.c` |
@@ -83,14 +83,15 @@ flowchart LR
 | EN（GPIO40） | PWM1（GPIO42） | PWM2（GPIO41） | 电机状态 |
 | --- | --- | --- | --- |
 | 0 | 任意 | 任意 | 滑行（输出关断） |
-| 1 | 占空比 D | 0 | 正转 |
-| 1 | 0 | 占空比 D | 反转 |
+| 1 | 占空比 D | 0 | 驱动正转（当前机构低头） |
+| 1 | 0 | 占空比 D | 驱动反转（当前机构抬头） |
 | 1 | 0 | 0 | 刹车 |
 
 - PWM 频率 8 kHz（资料推荐 5–10 kHz），占空比范围 0–97%（硬限幅，不允许 100%）。
 - 控制任务 100 Hz；支持 DUTY（直接占空比）、VELOCITY（编码器实测 RPM 闭环 PI：前馈×0.82 标定 + PI，默认 Kp=1.2、Ki=50.0，目标钳制 ±16 RPM，条件抗饱和 + 4 RPM 积分分离，输出 0~97%）、POSITION（编码器实测位置 P 闭环，Kp=8 /s，速度上限使用运行时速度限幅默认 16 RPM/最大 21 RPM，普通死区 0.005 rad，BLE 轨迹末段 ±0.20°，到位后滑行）三种模式。VELOCITY 速度反馈为实际采样时间 + 约 50 ms 滑动窗口（约 0.267 RPM/count）；目标 0/正反转/停止/关闭输出/故障/模式切换时滑行并复位积分；VELOCITY/POSITION 运行中编码器失效进入 `encoder unavailable` 故障滑行，DUTY 仍可开环。对外速度统一用 RPM（`M3 MODE VELOCITY`/`TARGET`、`TELE id=3`/`M3 GET`/`M3 ENC` 的 `vel`、调试网页速度磁贴），位置与角度仍用 rad；内部位置/速度环保持 rad/s。
 - 编码器：180B AB 双相增量磁性霍尔，集电极开路 + 内部上拉，3 PPR × 374 减速比 × PCNT 四倍频 = **4488 counts/转**（输出轴约 0.08°/count）；毛刺滤波 1 µs。COM3 实机（默认 `Kp=1.2/Ki=50.0`，前馈×0.82，输出轴 RPM，100 Hz 遥测）速度闭环稳态误差 ≤0.06 RPM，阶跃首次进入 ±10% 稳态带约 0.063~0.091 s、≤0.17 s 内完全保持，瞬态过冲 0.70~1.56 RPM、无持续振荡。
-- 增量编码器无绝对零点：上电初始化或空闲态显式 `M3 ZERO` 时清零，运行与重新使能保留计数；`M3 ENCINV` 可在运行时翻转极性，不持久化。
+- 控制层逻辑正方向统一为抬头：`M3 FWD`、正位置目标、正速度目标和正编码器计数均对应 PWM2 抬头；负方向对应 PWM1 低头。驱动真值表本身不变。
+- 增量编码器无绝对零点：上电初始化或空闲态显式 `M3 ZERO` 时清零，运行与重新使能保留计数；上电默认 `inv=0`，`M3 ENCINV` 可在运行时翻转极性，不持久化。
 - 电流采样：0–3.48 V ↔ 0–10 A 线性换算并扣除零偏；12 dB 衰减下约 8.9 A 以上饱和。
 
 ## 4. 控制通道
@@ -135,7 +136,7 @@ flowchart LR
 | 控制入口 | 逻辑轴 | 电机 | 符号 | 角度范围 |
 | --- | --- | --- | --- | --- |
 | 串口 PTZ | pan（水平） | M1（FOC，motor_id=0） | — | 任意有限 rad，由 FOC 限幅与保护约束 |
-| 串口 PTZ | tilt（俯仰） | M3（YF-80 有刷，位置闭环） | — | 任意有限 rad，编码器多圈实测 |
+| 串口 PTZ | tilt（俯仰） | M3（YF-80 有刷，位置闭环） | +1（正值抬头） | 任意有限 rad，编码器多圈实测 |
 | BLE 协议 | axis0 yaw | M1（FOC pan） | −1（`offX > 0` 驱动 yaw 负向） | i32 cdeg 多圈，无软件包络 |
 | BLE 协议 | axis1 pitch | M3（有刷 tilt） | +1（`offY > 0` 抬头） | i32 cdeg 多圈，无软件包络 |
 | BLE 协议 | axis2 roll | M2（FOC roll） | +1（直接映射） | i32 cdeg 多圈，无软件包络 |

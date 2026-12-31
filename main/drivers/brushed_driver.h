@@ -7,8 +7,8 @@
  *
  * 输出状态与 YF-80 资料真值表一一对应：
  * - EN=0：滑行（输出关断）；
- * - EN=1 且仅 PWM1 有占空比：正转；
- * - EN=1 且仅 PWM2 有占空比：反转；
+ * - EN=1 且仅 PWM1 有占空比：驱动正转（当前机构低头）；
+ * - EN=1 且仅 PWM2 有占空比：驱动反转（当前机构抬头）；
  * - EN=1 且双 PWM 均为 0：刹车。
  * PWM 频率落在资料推荐 5~10 kHz，占空比硬限幅 97%（资料要求不能 100%）。
  */
@@ -41,8 +41,8 @@ typedef struct {
 /** 驱动输出状态，语义与 YF-80 真值表一致。 */
 typedef enum {
     BRUSHED_OUTPUT_COAST = 0,   /*!< 滑行：EN=0，输出关断。 */
-    BRUSHED_OUTPUT_FORWARD = 1, /*!< 正转：EN=1，仅 PWM1 输出占空比。 */
-    BRUSHED_OUTPUT_REVERSE = 2, /*!< 反转：EN=1，仅 PWM2 输出占空比。 */
+    BRUSHED_OUTPUT_FORWARD = 1, /*!< 驱动正转：EN=1，仅 PWM1 输出占空比（当前机构低头）。 */
+    BRUSHED_OUTPUT_REVERSE = 2, /*!< 驱动反转：EN=1，仅 PWM2 输出占空比（当前机构抬头）。 */
     BRUSHED_OUTPUT_BRAKE = 3,   /*!< 刹车：EN=1，双 PWM 均为 0。 */
 } brushed_output_state_t;
 

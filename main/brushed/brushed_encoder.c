@@ -163,12 +163,12 @@ esp_err_t brushed_encoder_init(void) {
         goto init_fail;
     }
 
-    /* COM3 实机标定：当前接线 FWD 使原始计数减小，默认翻转极性使 FWD 对应位置/速度正向。 */
-    s_encoder.inverted = true;
+    /* 当前机构 PWM2 抬头时原始计数增大，默认不翻转即可保持全接口正值抬头。 */
+    s_encoder.inverted = false;
     s_encoder.initialized = true;
-    APP_LOGI(TAG, "encoder ready, enc_a=IO%d enc_b=IO%d, %d counts/rev",
+    APP_LOGI(TAG, "encoder ready, enc_a=IO%d enc_b=IO%d, %d counts/rev inverted=%u",
              BRUSHED_ENCODER_A_GPIO, BRUSHED_ENCODER_B_GPIO,
-             BRUSHED_ENCODER_COUNTS_PER_REV);
+             BRUSHED_ENCODER_COUNTS_PER_REV, s_encoder.inverted ? 1U : 0U);
     return ESP_OK;
 
 init_fail:

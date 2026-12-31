@@ -81,7 +81,7 @@ COM3 实机（默认参数，输出轴 RPM，100 Hz 遥测）参考：0→±5、
 - 「三电机快捷调试」区域：M1/M2/M3 三张卡片，每张显示当前状态、模式、位置/占空比、目标与使能摘要，并提供常用快捷按钮。
   - M1/M2 快捷按钮：`速度 +10`、`速度 -10`、`速度 0`（RPM）、`位置 0°`、`位置 90°`、`位置 180°`（rad 绝对目标）、`停止`。点击时若未使能先发送 `M<n> MODE`，就绪后自动补发 `ENABLE`；未就绪仅设置模式并提示；运行中同模式仅更新 `TARGET`，切换模式会提示先停止。
   - M3 快捷按钮：`位置 0`、`位置 +0.1 rad`、`位置 -0.1 rad`、`速度 +10`、`速度 -10`、`速度 0`、`正转 30%`、`反转 30%`、`停止`。未使能时先发 `M3 MODE`（位置/速度）或 `M3 FWD/REV`（占空比），驱动就绪时自动补发 `M3 ENABLE`；运行中同模式仅更新 `M3 TARGET`，占空比直接发 `M3 FWD/REV`。
-  - M3 编码器仅上电初始化或空闲态点击「位置归零 ZERO」时清零，`MODE`/使能保持上电后的绝对零参考（实机默认 `inv=1`）；M3 停止为滑行（无带电保持）。
+  - M3 编码器仅上电初始化或空闲态点击「位置归零 ZERO」时清零，`MODE`/使能保持上电后的绝对零参考（当前机构默认 `inv=0`）；M3 停止为滑行（无带电保持）。位置、速度、计数与 `FWD` 的逻辑正方向统一为抬头（PWM2），负方向为低头（PWM1）。
 - 目标滑块：拖动后松开下发 `TARGET`（仅运行状态生效）。
 - 「全部停止 STOP ALL」：同时停止电机 1、电机 2 与电机 3。
 - 「导出日志」：下载当前日志为 `foc_debug_log.txt`，便于记录调参过程。
@@ -92,7 +92,7 @@ COM3 实机（默认参数，输出轴 RPM，100 Hz 遥测）参考：0→±5、
 
 如果需要用串口终端（115200-8-N-1）调试，命令必须带 `M1`、`M2` 或 `M3` 前缀，分别控制 M1 pan（FOC）、M2 roll（FOC）与 M3 tilt（YF-80 有刷）；以下以 `M1` 为例，第二路将前缀替换为 `M2`：
 
-M3 有刷专用命令：`M3 MODE VELOCITY <rpm>` / `M3 MODE POSITION <rad>`、`M3 TARGET <v>`、`M3 PID VEL <kp> <ki>`（速度环 PI，Kp 0~100、Ki 0~1000，默认 1.2/50.0；成功返回 `OK M3 PID VEL p=... i=...`）、`M3 FWD|REV <duty>`（0–100%，硬限幅 97%）、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、`M3 ZERO`（空闲态显式清零编码器零参考）、`M3 ENC`、`M3 ENCINV`、`M3 GET`；`M3 SPEED` 已退役。VELOCITY 为编码器实测 RPM 闭环 PI，目标钳制 ±16 RPM；POSITION 仍为 P 位置环 + 开环占空比折算，DUTY 为直接占空比。M3 运动速度统一使用 RPM：速度模式目标、`TELE id=3` 的 `vel`、`M3 GET` 与 `M3 ENC` 的 `vel` 均为 RPM；位置始终为 rad。`OK M3 PARAMS` 末尾追加 `vp`/`vi`。M3 遥测行 `TELE id=3` 字段：`t mode state dir duty pos vel tgt curr cnt enc inv en drv fault stop`（`pos` 为 rad，`vel` 为 RPM，`tgt` 在速度模式为 RPM、位置模式为 rad、占空比模式为 %）。`STATS` 返回 `OK STATS foc_hwm=... console_hwm=... brushed_hwm=... heap=... heap_min=...`。
+M3 有刷专用命令：`M3 MODE VELOCITY <rpm>` / `M3 MODE POSITION <rad>`、`M3 TARGET <v>`、`M3 PID VEL <kp> <ki>`（速度环 PI，Kp 0~100、Ki 0~1000，默认 1.2/50.0；成功返回 `OK M3 PID VEL p=... i=...`）、`M3 FWD|REV <duty>`（0–100%，硬限幅 97%）、`M3 ENABLE/DISABLE/STOP/BRAKE/HEARTBEAT`、`M3 CAL`（电流零偏）、`M3 ZERO`（空闲态显式清零编码器零参考）、`M3 ENC`、`M3 ENCINV`、`M3 GET`；`M3 SPEED` 已退役。VELOCITY 为编码器实测 RPM 闭环 PI，目标钳制 ±16 RPM；POSITION 仍为 P 位置环 + 开环占空比折算，DUTY 为直接占空比。M3 运动速度统一使用 RPM：速度模式目标、`TELE id=3` 的 `vel`、`M3 GET` 与 `M3 ENC` 的 `vel` 均为 RPM；位置始终为 rad，且 M3 的位置、速度、计数和 `FWD` 正方向均定义为抬头，负方向为低头。`OK M3 PARAMS` 末尾追加 `vp`/`vi`。M3 遥测行 `TELE id=3` 字段：`t mode state dir duty pos vel tgt curr cnt enc inv en drv fault stop`（`pos` 为 rad，`vel` 为 RPM，`tgt` 在速度模式为 RPM、位置模式为 rad、占空比模式为 %）。`STATS` 返回 `OK STATS foc_hwm=... console_hwm=... brushed_hwm=... heap=... heap_min=...`。
 
 M1/M2 FOC 命令：
 
@@ -149,7 +149,7 @@ M1/M2 FOC 命令：
 ### 8.1 命令列表
 
 - 协调位置运动：`PTZ MOVE <pan_rad> <tilt_rad> [vel_rpm] [accel_rpm_s]`
-  - 角度单位 rad，相对对齐零点；速度/加速度省略或填 0 时取 M1 与 M3 当前限幅的较小值（M3 按满速规格估算）。
+  - 角度单位 rad，相对对齐零点；tilt 正值抬头、负值低头。速度/加速度省略或填 0 时取 M1 与 M3 当前限幅的较小值（M3 按满速规格估算）。
   - 两轴同时启动，并按公共总时长同时到达目标；返回 `OK PTZ MOVE dur=... k_pan=... k_tilt=...`。
 - 双轴独立速度：`PTZ VEL <pan_rpm> <tilt_rpm>`（同时进入速度闭环并使能；也可继续用 `M1/M2 MODE VELOCITY` 分别下发）。
 - 状态查询：`PTZ GET`，返回 `state=idle|moving|holding|fault`、两轴角度/目标/跟踪误差、公共时长与时间缩放系数。

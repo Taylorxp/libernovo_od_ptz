@@ -50,7 +50,7 @@ typedef struct {
     brushed_mode_t mode;          /*!< 当前控制模式。 */
     brushed_state_t state;        /*!< 当前控制状态。 */
     bool is_enabled;              /*!< 输出是否使能。 */
-    int8_t direction;             /*!< 当前方向：-1 反转、0 停止、+1 正转。 */
+    int8_t direction;             /*!< 当前逻辑方向：-1 低头、0 停止、+1 抬头。 */
     float duty_pct;               /*!< 当前占空比，0~97。 */
     double position_rad;          /*!< 编码器实测位置，单位 rad（仅初始化时清零，跨运动保持绝对位置）。 */
     float velocity_rad_s;         /*!< 编码器实测速度（实际时间差 50 ms 窗口），单位 rad/s（输出轴）。 */
@@ -157,7 +157,7 @@ esp_err_t brushed_motor_set_precision_target(double target_rad);
 /**
  * @brief 直接占空比命令：设置方向与占空比并进入 DUTY 模式执行。
  *
- * @param[in] direction +1 正转、-1 反转，其它值视为 0（停止）。
+ * @param[in] direction +1 抬头、-1 低头，其它值视为 0（停止）。
  * @param[in] duty_pct 占空比 0~97，越界钳制。
  * @return 成功返回 `ESP_OK`。
  */

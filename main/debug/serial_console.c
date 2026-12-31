@@ -614,7 +614,7 @@ static void prv_dispatch_brushed_command(char* const args[], int argc) {
     }
 
     if (strcmp(command, "ENCINV") == 0) {
-        /* 一键翻转极性：运行时生效、不持久化（上电恢复默认 ENC_A 超前为正）。 */
+        /* 一键翻转极性：运行时生效、不持久化（上电恢复 inv=0，M3 FWD 抬头且计数增加）。 */
         const bool next = !brushed_encoder_is_inverted();
         brushed_encoder_set_inverted(next);
         prv_reply("OK M3 ENCINV inv=%d\r\n", next ? 1 : 0);

@@ -344,10 +344,11 @@ static void prv_apply_output_locked(float dt_s) {
     s_brushed.duty_pct = duty;
     s_brushed.direction = direction;
 
+    /* 全接口统一逻辑坐标：正值抬头使用 PWM2，负值低头使用 PWM1；编码器极性同步配套。 */
     if (direction > 0) {
-        brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_FORWARD, duty);
-    } else if (direction < 0) {
         brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_REVERSE, duty);
+    } else if (direction < 0) {
+        brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_FORWARD, duty);
     } else {
         /* 到位或零目标：按停止语义进入滑行（EN=0）。 */
         brushed_driver_set_output(&s_brushed.driver, BRUSHED_OUTPUT_COAST, 0.0f);
@@ -483,7 +484,7 @@ static void prv_control_task(void* argument) {
                 s_brushed.request_duty = false;
                 s_brushed.mode = BRUSHED_MODE_DUTY;
                 prv_reset_velocity_pi_locked();
-                /* 方向语义与驱动注释一致：仅 +1/-1 输出，0 视为停止。 */
+                /* 逻辑方向与接口一致：+1 抬头、-1 低头，0 视为停止。 */
                 const double sign = (s_brushed.request_duty_dir > 0)
                                         ? 1.0
                                         : ((s_brushed.request_duty_dir < 0) ? -1.0 : 0.0);
@@ -652,6 +653,7 @@ esp_err_t brushed_motor_init(void) {
              (double)BRUSHED_MAX_SPEED_RPM, (double)BRUSHED_DUTY_LIMIT_PCT,
              (double)(BRUSHED_NO_LOAD_MAX_SPEED_RAD_S / FOC_RPM_TO_RAD_S),
              (double)BRUSHED_POSITION_KP_PER_S, (double)BRUSHED_POSITION_MIN_DUTY_PCT);
+    APP_LOGI(TAG, "logical direction: positive=up(PWM2), negative=down(PWM1)");
     APP_LOGI(TAG, "precision positioning tolerance=%d cdeg, pulse=1 tick coast=3 ticks",
              BRUSHED_PRECISION_TOLERANCE_CDEG);
     APP_LOGI(TAG, "velocity closed-loop enabled, window=%lldms kp=%.2f ki=%.2f",

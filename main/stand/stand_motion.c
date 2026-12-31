@@ -163,7 +163,7 @@ static uint32_t prv_now_ms(void) {
     return (uint32_t)(esp_timer_get_time() / 1000LL);
 }
 
-/* 从电机坐标换算到协议坐标，M1 与 M3 按实机方向在设备端取反。 */
+/* 从电机坐标换算到协议坐标，M1 取反；M3 内部正方向已统一为抬头。 */
 static double prv_measured(const stand_axis_t* axis) {
     return axis->sign * (axis->feedback.angle_rad - axis->zero_rad) * STAND_RAD_TO_CDEG;
 }
@@ -1739,8 +1739,8 @@ esp_err_t stand_motion_init(void) {
         s_stand.axes[0].track_sign = -1;
         s_stand.axes[1].bit = 2U;
         s_stand.axes[1].is_brushed = true;
-        /* 实机 M3 编码器正向对应低头，BLE pitch 正方向统一定义为抬头。 */
-        s_stand.axes[1].sign = -1;
+        /* M3 控制层已统一正方向为抬头，BLE pitch 直接映射命令与反馈。 */
+        s_stand.axes[1].sign = 1;
         s_stand.axes[1].track_sign = 1;
         s_stand.axes[2].bit = 4U;
         s_stand.axes[2].motor_id = 1U;

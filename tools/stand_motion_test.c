@@ -408,10 +408,10 @@ static void prv_check_preparation_cancel(void) {
     assert(!s_foc[0].is_enabled && !s_brushed.is_enabled);
 }
 
-/* pitch 协议正方向必须对应抬头，防止实机方向标定被后续轴映射修改破坏。 */
+/* M3 内部正方向已统一为抬头，BLE pitch 必须直接映射命令与反馈。 */
 static void prv_check_pitch_direction(void) {
     const int32_t targets_cdeg[] = { 3000, -3000 };
-    const double motor_targets_rad[] = { -0.5235987756, 0.5235987756 };
+    const double motor_targets_rad[] = { 0.5235987756, -0.5235987756 };
     for (uint8_t i = 0U; i < 2U; ++i) {
         prv_begin();
         uint8_t body[10] = { STAND_POSITION, 1U, 100U, 0U, 0U, 0U };

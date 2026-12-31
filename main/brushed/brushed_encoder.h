@@ -24,7 +24,7 @@ extern "C" {
 
 /** 编码器引脚（用户 2026-12-25 确认：gpio20 与 USB-JTAG 控制台冲突弃用）。 */
 enum {
-    BRUSHED_ENCODER_A_GPIO = 1, /*!< ENC_A（实机默认翻转极性，使 FWD 计数增加）。 */
+    BRUSHED_ENCODER_A_GPIO = 1, /*!< ENC_A（当前机构 PWM2 抬头时原始计数增加，默认 inv=0）。 */
     BRUSHED_ENCODER_B_GPIO = 2, /*!< ENC_B。 */
 };
 
@@ -52,7 +52,7 @@ esp_err_t brushed_encoder_read_count(int32_t* count);
 /** 清零累计计数，重建零参考。 */
 void brushed_encoder_reset(void);
 
-/** 设置极性翻转（运行时生效、不持久化，上电恢复实机标定默认 inv=1）。 */
+/** 设置极性翻转（运行时生效、不持久化，上电恢复当前机构标定默认 inv=0）。 */
 void brushed_encoder_set_inverted(bool invert);
 
 /** 读取当前极性翻转状态。 */
