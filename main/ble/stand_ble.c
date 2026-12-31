@@ -139,7 +139,7 @@ static int prv_on_nus_write(uint16_t conn_handle, uint16_t attr_handle, struct b
     stand_frame_t frame;
     if ((os_mbuf_copydata(ctxt->om, 0, len, incoming) != 0) ||
         !stand_frame_decode(incoming, len, &frame) ||
-        (frame.header.command < STAND_SESSION) || (frame.header.command > STAND_QUERY)) {
+        (frame.header.command < STAND_SESSION) || (frame.header.command > STAND_RECOVER)) {
         return 0;
     }
     const bool stop = (frame.header.command == STAND_STOP) && !stand_frame_validate(&frame);

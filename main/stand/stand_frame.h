@@ -33,7 +33,7 @@ enum {
     STAND_MIN_MTU = 43,
 };
 
-/** C0～C6 由主机写入，D0～D2 由设备通知。 */
+/** C0～C7 由主机写入，D0～D2 由设备通知。 */
 enum {
     STAND_SESSION = 0xC0,
     STAND_HEARTBEAT,
@@ -42,6 +42,7 @@ enum {
     STAND_STOP,
     STAND_LIMIT,
     STAND_QUERY,
+    STAND_RECOVER,
     STAND_RESULT = 0xD0,
     STAND_STATE,
     STAND_DETAIL,
@@ -64,7 +65,7 @@ enum {
     STAND_CANCELLED,
 };
 
-/** D0 原因码与 D2 当前故障码，数值固定为协议 §10.2 的顺序。 */
+/** D0 原因码与 D2 当前故障码，数值固定为协议 §11.2 的顺序。 */
 enum {
     STAND_OK = 0,
     STAND_FORMAT,

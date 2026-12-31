@@ -1121,6 +1121,53 @@ static void prv_fragment(const stand_frame_t* frame, int64_t received_us) {
     }
 }
 
+/* 按轴校验并下发恢复动作：FOC 重新探测对齐，M3 清除可恢复故障。 */
+static void prv_recover(const stand_frame_t* frame) {
+    const stand_header_t request = frame->header;
+    uint8_t busy = 0U;
+    uint8_t unavailable = 0U;
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+        const stand_axis_t* axis = &s_stand.axes[i];
+        if (!(request.mask & axis->bit)) {
+            continue;
+        }
+        const stand_snapshot_t* fb = &axis->feedback;
+        if (axis->owner || axis->isolated || fb->aligning || (fb->running && !axis->holding)) {
+            busy |= axis->bit;
+        } else if (!prv_ready(axis) && axis->is_brushed &&
+                   ((fb->fault == 0U) || (fb->fault == STAND_FEEDBACK))) {
+            /* 有刷轴没有对齐步骤，仅故障码可由 STOP 清除；反馈无效时清状态也无法恢复。 */
+            unavailable |= axis->bit;
+        }
+    }
+    /* 冲突或容量不足优先，整笔请求不触发任何轴。 */
+    if (busy || !prv_room(2U + STAND_CONTROL_RESERVE)) {
+        prv_reject(request, STAND_BUSY, busy);
+        return;
+    }
+    if (unavailable) {
+        prv_reject(request, STAND_NOT_READY, unavailable);
+        return;
+    }
+    for (uint8_t i = 0; i < STAND_AXIS_COUNT; ++i) {
+        stand_axis_t* axis = &s_stand.axes[i];
+        if (!(request.mask & axis->bit) || prv_ready(axis)) {
+            continue;
+        }
+        axis->holding = false;
+        if (axis->is_brushed) {
+            /* 与串口 M3 STOP 共用路径，电流回落后才允许清故障。 */
+            brushed_motor_stop();
+        } else {
+            /* 立即作废旧零点，对齐成功后由采样任务重新捕获。 */
+            axis->zero = false;
+            foc_motor_request_align(axis->motor_id);
+        }
+    }
+    APP_LOGI(TAG, "recover requested id=%lu mask=%u", (unsigned long)request.id, (unsigned)request.mask);
+    prv_result((stand_event_t){ .request = request, .phase = STAND_DONE });
+}
+
 /* 写配置只影响单轴。后端成功后重新读取实际值用于 D2。 */
 static void prv_configure(const stand_frame_t* frame) {
     const stand_header_t request = frame->header;
@@ -1240,7 +1287,7 @@ bool stand_motion_owns_transaction(const stand_frame_t* frame) {
 void stand_motion_handle_frame(const stand_frame_t* frame, int64_t received_us) {
     const stand_header_t request = frame->header;
     const uint8_t command = request.command;
-    if (!s_stand.subscribed || (command < STAND_SESSION) || (command > STAND_QUERY)) {
+    if (!s_stand.subscribed || (command < STAND_SESSION) || (command > STAND_RECOVER)) {
         return;
     }
     prv_expire(received_us);
@@ -1282,7 +1329,8 @@ void stand_motion_handle_frame(const stand_frame_t* frame, int64_t received_us) 
         prv_open(request, received_us);
     } else if ((command == STAND_SESSION) || (command == STAND_STOP)) {
         prv_stop_request(request, received_us);
-    } else if (!s_stand.beat && ((command == STAND_MOVE) || ((command == STAND_LIMIT) && (op == 2U)))) {
+    } else if (!s_stand.beat && ((command == STAND_MOVE) || ((command == STAND_LIMIT) && (op == 2U)) ||
+                                 (command == STAND_RECOVER))) {
         prv_reject(request, STAND_BAD_SESSION, 0U);
     } else if ((command == STAND_MOVE) && (op == STAND_TRAJECTORY)) {
         prv_fragment(frame, received_us);
@@ -1290,6 +1338,8 @@ void stand_motion_handle_frame(const stand_frame_t* frame, int64_t received_us) 
         prv_accept(frame);
     } else if (command == STAND_LIMIT) {
         prv_configure(frame);
+    } else if (command == STAND_RECOVER) {
+        prv_recover(frame);
     } else if (op == 3U) {
         const uint8_t result = prv_replay(stand_read_u32(frame->body + 1U));
         if (result != STAND_OK) {
@@ -1565,7 +1615,7 @@ void stand_motion_tick(int64_t now_us) {
     }
 }
 
-/* 数据区对应协议 §12.1，每个 16 位能力值都按小端写入。 */
+/* 数据区对应协议 §13.1，每个 16 位能力值都按小端写入。 */
 static size_t prv_caps(uint8_t* body) {
     static const uint16_t values[] = {
         STAND_BEAT_MS, STAND_LEASE_MS, STAND_LEASE_MS, STAND_WAIT_MS,

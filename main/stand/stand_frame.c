@@ -180,6 +180,9 @@ uint8_t stand_frame_validate(const stand_frame_t* frame) {
         case STAND_LIMIT:
             return ((axes == 1U) && (((op == 1U) && (length == 1U)) ||
                     ((op == 2U) && (length == 3U)))) ? STAND_OK : STAND_FORMAT;
+        case STAND_RECOVER:
+            /* 恢复只携带轴掩码，正文必须为空。 */
+            return ((axes != 0U) && (length == 0U)) ? STAND_OK : STAND_FORMAT;
         case STAND_QUERY:
             if ((length == 1U) && (((op == 1U) && (axes == 0U)) || ((op == 2U) && (axes == 1U)))) {
                 return STAND_OK;
