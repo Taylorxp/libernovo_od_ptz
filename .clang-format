@@ -1,0 +1,129 @@
+---
+# LLVM/Clang 配置文件
+# 基于 Linux 内核代码风格，针对嵌入式 C 语言优化
+# 使用空格缩进，1个Tab = 4个空格
+
+BasedOnStyle: LLVM
+
+# 语言设置
+Language: Cpp
+
+# 缩进 - 使用空格
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+IndentCaseLabels: false
+
+# 指针对齐方式 - Linux 风格：指针靠近变量名
+PointerAlignment: Right
+DerivePointerAlignment: false
+
+# 对齐 - 启用变量、赋值、注释对齐
+AlignAfterOpenBracket: AlwaysBreak
+AlignConsecutiveAssignments: true
+AlignConsecutiveDeclarations: true
+AlignConsecutiveMacros: true
+AlignEscapedNewlines: Left
+AlignOperands: true
+AlignTrailingComments: true
+
+# 函数参数
+AllowAllParametersOfDeclarationOnNextLine: false
+
+# 函数声明和定义
+AllowShortBlocksOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+# 其他设置
+AlwaysBreakAfterReturnType: None
+AlwaysBreakBeforeMultilineStrings: false
+
+# 函数调用对齐
+BinPackArguments: true
+BinPackParameters: true
+
+# 大括号风格 - Linux 内核风格 (函数大括号换行)
+BraceWrapping:
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterFunction: true
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  BeforeCatch: false
+  BeforeElse: false
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+BreakBeforeBraces: Linux
+
+# 二进制运算符换行
+BreakBeforeBinaryOperators: None
+BreakBeforeTernaryOperators: true
+
+# 注释格式
+# false：保持注释既有的断行结构，不自动合并/拆分；
+# 防止旧版 clang-format（如编辑器扩展自带版本）把多行 Doxygen 合并回单行
+ReflowComments: false
+
+# 包含区块排序
+SortIncludes: true
+IncludeBlocks: Preserve
+
+# 空行和空格
+KeepEmptyLinesAtTheStartOfBlocks: false
+MaxEmptyLinesToKeep: 1
+
+# 列宽限制
+ColumnLimit: 120
+
+# 结构体初始化 - 每个成员单独一行
+# 使用 false 以确保 } 总是在新的一行（即使最后一个元素没有逗号）
+Cpp11BracedListStyle: false
+# 强制结构体成员在多行时对齐
+AlignArrayOfStructures: Left
+AlignConsecutiveBitFields: true
+
+# 结构体初始化列表格式
+# 使用继承的缩进风格，使得嵌套结构体更易读
+# 指定初始化器每个字段一行
+IndentWrappedFunctionNames: false
+
+# 宏定义
+AllowShortEnumsOnASingleLine: false
+
+# 代码格式化 - 空格设置
+SpaceAfterCStyleCast: false
+SpaceAfterLogicalNot: false
+SpaceAfterTemplateKeyword: true
+SpaceBeforeAssignmentOperators: true
+SpaceBeforeCpp11BracedList: false
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+SpaceBeforeParens: ControlStatements
+SpaceBeforeRangeBasedForLoopColon: true
+SpaceInEmptyParentheses: false
+SpacesBeforeTrailingComments: 2
+SpacesInAngles: false
+SpacesInCStyleCastParentheses: false
+SpacesInContainerLiterals: false
+SpacesInParentheses: false
+SpacesInSquareBrackets: false
+
+# 标签对齐
+IndentGotoLabels: true
+
+# 其他
+PenaltyBreakAssignment: 2
+PenaltyBreakBeforeFirstCallParameter: 19
+PenaltyBreakComment: 300
+PenaltyBreakFirstLessLess: 120
+PenaltyBreakString: 1000
+PenaltyExcessCharacter: 1000000
+PenaltyReturnTypeOnItsOwnLine: 60
