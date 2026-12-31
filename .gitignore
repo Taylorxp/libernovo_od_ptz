@@ -36,3 +36,7 @@ sdkconfig.old
 .comet/
 .codex/
 docs/comet/
+
+# Python bytecode cache
+__pycache__/
+*.pyc
